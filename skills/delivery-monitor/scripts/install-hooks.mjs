@@ -59,7 +59,7 @@ export function installClaude(repo, rel, { local = false, remove = false } = {})
   const problem = settingsProblem(file); if (problem) throw new Error(`${file} ${problem}`);
   const existed = existsSync(file);
   const settings = readJson(file, {}); settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
-  for (const [event, script, flag] of [['SubagentStop', 'dispatch-hook.mjs', ' --stop'], ['PreToolUse', 'budget-hook.mjs', '']]) {
+  for (const [event, script, flag] of [['SubagentStop', 'dispatch-hook.mjs', ' --stop'], ['Stop', 'dispatch-hook.mjs', ' --session-stop'], ['PreToolUse', 'budget-hook.mjs', '']]) {
     const kept = (Array.isArray(settings.hooks[event]) ? settings.hooks[event] : []).filter(e => !e || !e[MARKER]);
     if (!remove) kept.push({ matcher: '*', hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/${posix(join(rel, 'hooks', script))}"${flag}`, timeout: 30 }], [MARKER]: true });
     if (kept.length) settings.hooks[event] = kept; else delete settings.hooks[event];
@@ -298,7 +298,7 @@ export function doctorReport(repo, rel, opts = {}) {
 const SWITCHES = ['--doctor', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host'];
 const USAGE_TEXT = `Usage: node install-hooks.mjs [--repo <dir>] [--local] [--no-submodule] [--remove] [--doctor]
 
-With no flag: wires the SubagentStop capture hook and the PreToolUse budget hook into .claude/settings.json of the
+With no flag: wires the SubagentStop and Stop capture hooks and the PreToolUse budget hook into .claude/settings.json of the
 project, adds the managed .gitignore blocks, and sets up the shared telemetry submodule.
 
   --repo <dir>     the project to write to (default: CLAUDE_PROJECT_DIR, else the working directory)

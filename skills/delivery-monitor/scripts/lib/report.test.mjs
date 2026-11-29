@@ -619,15 +619,15 @@ test('DORA block is labelled as task-level proxies in Markdown, HTML and the JSO
 test('report costs say they cover subagent dispatches only: Markdown Cost section, HTML Cost panel and a JSON label', () => {
   const repo = tmp(); seed(repo);
   const doc = assemble(repo, { now: NOW });
-  assert.equal(doc.envelope.policy.labels.spend, 'subagent dispatches only; the orchestrating session is not counted');
+  assert.equal(doc.envelope.policy.labels.spend, 'subagent dispatches and the orchestrating session; a task is charged for its subagents only');
   assert.ok(renderMarkdown(doc).includes('## Cost\n\n- basis: '));
-  assert.match(renderMarkdown(doc), /## Cost\n\n- basis: [^\n]*\n- scope: subagent dispatches only; the orchestrating session is not counted\n/);
+  assert.match(renderMarkdown(doc), /## Cost\n\n- basis: [^\n]*\n- scope: subagent dispatches and the orchestrating session; a task is charged for its subagents only\n/);
   assert.ok(renderHtml(doc).includes('Subagent dispatches only; the orchestrating session is not counted.'));
 });
 test('status prints the budget guard note with its four limits; report --json carries it as budget.guard', () => {
   const repo = tmp(); seed(repo);
   const doc = assemble(repo, { now: NOW, costs: false });
-  const NOTE = 'best effort, not a ceiling: it fails open when it cannot read its evidence; it counts subagent dispatches only, not the orchestrating session; subagents working on the same task at the same time do not see each other\'s live spend; a refused tool call is not verified to end all spending';
+  const NOTE = 'best effort, not a ceiling: it fails open when it cannot read its evidence; it charges a task for its subagent dispatches only, never the orchestrating session; subagents working on the same task at the same time do not see each other\'s live spend; a refused tool call is not verified to end all spending';
   assert.equal(doc.budget.guard, NOTE);
   assert.ok(renderStatus(doc).split('\n').includes(`BUDGET guard: ${NOTE}`));
 });

@@ -17,6 +17,9 @@ const nullableString = (v) => v === null || typeof v === 'string';
 const validRef = (v) => typeof v === 'string' && v.length >= 2 && v.length <= 24 && IDENTIFIER.test(v);
 const validRefs = (v) => Array.isArray(v) && v.length <= 32 && v.every(validRef);
 const validKey = (v) => typeof v === 'string' && /^claude:[^\s:/\\]+:[^\s:/\\]+$/.test(v);
+/** The orchestrating session's keys (`main-session.mjs`): a step, never a task's dispatch. */
+export const isMainKey = (key) => /^claude:[^\s:/\\]+:main\./.test(key);
+const validIntervals = (v) => Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2 && date(p[0]) && date(p[1]) && Date.parse(p[0]) <= Date.parse(p[1]));
 const onlyKeys = (v, keys) => object(v) && Object.keys(v).every((k) => keys.includes(k));
 const zero = () => Object.fromEntries(COUNTERS.map((k) => [k, 0]));
 const copyUsage = (u) => Object.fromEntries(COUNTERS.map((k) => [k, u?.[k] ?? 0]));
@@ -101,8 +104,10 @@ function problem(r) {
   if (!object(r) || ![VERSION,'dispatch.v2'].includes(r.v) || !validKey(r.dispatch_key)) return 'invalid dispatch version or key';
   if (r.retracted === true) return onlyKeys(r, ['v', 'dispatch_key', 'retracted', 'reason', 'at']) && typeof r.reason === 'string' && r.reason.trim() && date(r.at) ? null : 'invalid dispatch tombstone';
   if (r.gap === true) return onlyKeys(r, ['v', 'dispatch_key', 'gap', 'at']) && date(r.at) ? null : 'invalid dispatch gap';
-  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'capture', 'captured_at', 'writer', 'prompts'])) return 'undeclared dispatch field';
+  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent'])) return 'undeclared dispatch field';
   if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `claude:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
+  // Human and agent time: [start, end] intervals on the main session's keys only, never a person's name or account.
+  for (const f of ['human', 'agent']) if (f in r && !(isMainKey(r.dispatch_key) && validIntervals(r[f]))) return `invalid dispatch ${f} intervals`;
   if (![r.agent_type, r.branch, r.stage, r.last_uuid].every(nullableString)) return 'invalid dispatch evidence scalar';
   if (!nullableDate(r.started_at) || !nullableDate(r.last_at) || !date(r.captured_at)) return 'invalid dispatch timestamp';
   if (!integer(r.records) || typeof r.complete !== 'boolean' || typeof r.torn !== 'boolean') return 'invalid dispatch completion evidence';
@@ -249,6 +254,8 @@ export function reduce(input) {
     const evidence_conflict = evidence_conflicts.length > 0;
     const timestamps = (field) => all.map((s) => s[field]).filter((v) => v !== null).sort((a, b) => Date.parse(a) - Date.parse(b) || a.localeCompare(b));
     const starts = timestamps('started_at'), ends = timestamps('last_at');
+    // A main key's deltas each carry their own intervals: joined, one copy per distinct snapshot (a line written twice counts once).
+    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); list.push(...s[field]); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
       dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars,
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,
@@ -258,6 +265,7 @@ export function reduce(input) {
       follow_ups: follow.values.map((f) => JSON.parse(f)), messages, exact_usage, anon, usage,
       identity_uncertain, model_conflict, evidence_conflict, evidence_conflicts,
       flags: [identity_uncertain && 'identity-uncertain', model_conflict && 'model-conflict', evidence_conflict && 'evidence-conflict'].filter(Boolean).sort(),
+      ...(isMainKey(key) ? { human: joined('human'), agent: joined('agent') } : {}),
     });
   }
   return out;

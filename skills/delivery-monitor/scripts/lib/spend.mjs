@@ -6,8 +6,8 @@ import { resolveObservations } from './events.mjs';
 import { readDispatches, reduce } from './dispatches.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { cliError, deliveryDir, sha256 } from './paths.mjs';
-/** What every total in this skill covers. The hook and the transcript backfill capture subagent transcripts only. */
-export const SPEND_SCOPE = 'subagent dispatches only; the orchestrating session is not counted';
+/** What every total in this skill covers. The Stop hook records the orchestrating session; task costs leave it out. */
+export const SPEND_SCOPE = 'subagent dispatches and the orchestrating session; a task is charged for its subagents only';
 const round = (n) => Math.round(n * 1e6) / 1e6;
 const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
 const COUNTERS = new Set(['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read']);

@@ -40,7 +40,7 @@ export function budgetInputs(repo, { runs = budgetRuns(repo) } = {}) {
   return { runs, resolved, profile, prices: loaded.prices };
 }
 /** What the budget feature is, printed wherever a budget line is: a guard that works when it can, not a spending limit. */
-export const BUDGET_GUARD_NOTE = 'best effort, not a ceiling: it fails open when it cannot read its evidence; it counts subagent dispatches only, not the orchestrating session; subagents working on the same task at the same time do not see each other\'s live spend; a refused tool call is not verified to end all spending';
+export const BUDGET_GUARD_NOTE = 'best effort, not a ceiling: it fails open when it cannot read its evidence; it charges a task for its subagent dispatches only, never the orchestrating session; subagents working on the same task at the same time do not see each other\'s live spend; a refused tool call is not verified to end all spending';
 export const BUDGET_CHECK_WINDOW_DAYS = 7;
 /** Whether the hook recently allowed work it could not evaluate. The hook writes one `budget-check-unavailable` diagnostic per
  * session and nothing when it works, so this reports the latest such line of the last 7 days (its time, reason and session)

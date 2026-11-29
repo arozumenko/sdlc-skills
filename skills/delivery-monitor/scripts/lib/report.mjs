@@ -66,9 +66,9 @@ function readAllRunFiles(repo) {
   });
 }
 
-const DIAG_KINDS = ['unbound-session', 'unknown-role', 'no-transcript', 'incomplete-transcript', 'invalid-roster', 'task-crossing', 'budget-check-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'malformed'];
+const DIAG_KINDS = ['unbound-session', 'unknown-role', 'no-transcript', 'incomplete-transcript', 'invalid-roster', 'task-crossing', 'budget-check-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'main-session-capture-failed', 'malformed'];
 // Kinds added after the first report format: the Markdown line shows them only when counted, so older output keeps its bytes.
-const DIAG_WHEN_COUNTED = new Set(['budget-check-unavailable', 'stop-hook-failed', 'stop-without-transcript']);
+const DIAG_WHEN_COUNTED = new Set(['budget-check-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'main-session-capture-failed']);
 /** F19: hook capture-loss diagnostics — `.agents/telemetry/delivery/diagnostics-*.jsonl`, one JSON
  * object per line, `{at, kind, session, agent_id, detail}`. Never landed as a writer in this task; this
  * is a read-only, best-effort reader — a missing directory/file is zero counts, not an error, and any

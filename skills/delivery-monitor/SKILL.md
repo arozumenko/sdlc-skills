@@ -76,8 +76,8 @@ record: a crash, two writers at the same time, or an older installed copy can le
 changes what a command or hook does. A command prints one `WARN history not recorded: <reason>` line on stderr. Nothing reads
 the file yet. After upgrading, run `history snapshot` once to log the files as they are now.
 
-`spend` works without a plan. Every total covers subagent dispatches only: the orchestrating session's own usage is not
-captured and not counted, and `spend`, `status` and the report say so next to the total. It counts each dispatch once, using
+`spend` works without a plan. Totals cover subagent dispatches and the orchestrating session (`main.*` keys); task costs,
+budgets and calibration leave the session out, as `spend`, `status` and the report say. It counts each dispatch once, using
 the greater of captured usage cost and active legacy `dispatch_ended` usage cost, repriced with the current price table. Its classes are `item` (allocated to a task or other item),
 `plan` (allocated without an item), and `not-in-ledger` (captured with no active allocation). Withdrawing an observation
 removes that allocation; captured spend remains visible as unattributed. Output includes unpriced dispatches (including partly
@@ -125,7 +125,7 @@ limit. It refuses tool calls when it can show that a task's recorded cost is ove
 
 - It fails open. When it cannot read its evidence (run files, events ledger, profile, price table, a live transcript), the
   work proceeds.
-- It counts subagent dispatches only. The orchestrating session's own usage is not counted.
+- It charges a task for its subagent dispatches only, never the orchestrating session.
 - Two subagents working on the same task at the same time do not see each other's live spend. Each adds only its own live
   usage to the task cost recorded at its first tool call.
 - A refused tool call is not verified on a real host to end all spending. The refused subagent still writes a final message,

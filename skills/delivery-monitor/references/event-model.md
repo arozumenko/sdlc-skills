@@ -201,3 +201,7 @@ it, a repeated failure of the same agent is written again, so the count can be h
 `detail` is the first line of the error. The hook still returns normally. That subagent's dispatch
 may not be in the ledger, so its spend can be missing from the totals. `doctor` prints the count on its `diagnostics:` line,
 and the report counts it in `coverage.diagnostics`.
+
+`main-session-capture-failed` has the same shape, with `agent_id: null`: at most one line per session within that window,
+when the Claude Stop hook (`dispatch-hook.mjs --session-stop`) cannot record the main session. Its cursor does not move, so
+the next Stop reads the same turns again.

@@ -339,7 +339,7 @@ test('run from a linked worktree, the hook command points at the main checkout\'
   // The worktree's own installed copy of the real skill runs the install, as an agent in that worktree would.
   execFileSync('cp', ['-R', `${fileURLToPath(new URL('..', import.meta.url))}/.`, join(wt, REL)]);
   execFileSync('node', [join(wt, REL, 'scripts', 'install-hooks.mjs'), '--no-submodule'], { cwd: wt, env: { ...process.env, CLAUDE_PROJECT_DIR: wt } });
-  const cmds = hookCommands(repo); assert.equal(cmds.length, 2);
+  const cmds = hookCommands(repo); assert.equal(cmds.length, 3);
   for (const c of cmds) { assert.ok(c.includes(`\${CLAUDE_PROJECT_DIR}/${REL}/hooks/`), c); assert.ok(!c.includes('..'), c); }
 });
 
@@ -403,7 +403,7 @@ test('a settings file whose top level is not an object is refused; a missing or 
   for (const body of [null, '', ' \n']) {
     const repo = stubHooks(tmp()); mkdirSync(join(repo, '.claude'), { recursive: true }); if (body != null) writeFileSync(join(repo, '.claude', 'settings.json'), body);
     const r = runScript(['--no-submodule', '--repo', repo], { cwd: repo, env: isolated(repo) });
-    assert.equal(r.code, 0, r.err); assert.equal(hookCommands(repo).length, 2);
+    assert.equal(r.code, 0, r.err); assert.equal(hookCommands(repo).length, 3);
   }
 });
 
