@@ -12,7 +12,7 @@ import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
 import { listRuns, loadRun } from '../scripts/lib/plan.mjs';
 import { git } from '../scripts/lib/git.mjs';
 import { validRoster } from '../scripts/lib/roster.mjs';
-import { gap, ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
+import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
 import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
@@ -251,7 +251,7 @@ function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
   const none = { wrote: [], diagnostic: null };
   if (!payload?.session_id || !payload?.agent_id) return none;
   const child = findChildTranscript(payload);
-  if (!child) { try { gap(repo, `claude:${payload.session_id}:${payload.agent_id}`, { now }); } catch { /* best effort */ } return none; }
+  if (!child) { try { diagnose(repo, whoAmI(repo).slug, 'stop-without-transcript', payload, 'no child transcript for this agent id', now); } catch { /* best effort */ } return none; }
   let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')) ?? {}; } catch { /* optional metadata */ }
   const tr = parseTranscript(child.path);
   // Evidence is independent of attribution admission. A failed capture must not suppress legacy observations.

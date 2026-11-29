@@ -8,6 +8,7 @@ export function legacyCommand(command) {
       for (const plan of doc.plans) delete plan.budget;
       delete doc.envelope.coverage?.diagnostics?.['budget-check-unavailable'];
       delete doc.envelope.coverage?.diagnostics?.['stop-hook-failed'];
+      delete doc.envelope.coverage?.diagnostics?.['stop-without-transcript'];
       stdout = `${JSON.stringify(doc, null, 2)}\n`;
     }
   } catch { /* text output */ }

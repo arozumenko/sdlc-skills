@@ -39,12 +39,13 @@ for (const guard of ['no-plan', 'unbound', 'closed', 'non-roster']) test(`hook c
  assert.equal(readDispatches(repo).snapshots.length, 1); assert.equal(readDispatches(repo).snapshots[0].branch, 'recorded/branch');
  assert.deepEqual(result.wrote, []); assert.equal(resolveObservations(repo).active.length, 0); if (guard === 'non-roster') assert.equal(result.diagnostic, null);
 });
-test('no-child records one gap per identity before admission and emits no per-agent missing transcript diagnostics', () => {
+test('no-child writes a stop-without-transcript diagnostic per stop and no gap record', () => {
  const repo = tmp(); plan(repo); const p = { session_id: 's1', agent_id: 'missing' };
  handleStop(p, { repo, now: Date.parse(at) }); handleStop(p, { repo, now: Date.parse(at) + 1000 });
- assert.deepEqual([...readDispatches(repo).gaps], ['claude:s1:missing']);
+ assert.deepEqual([...readDispatches(repo).gaps], []);
  const files = readdirSync(deliveryDir(repo)); const diagnostics = files.filter((f) => f.startsWith('diagnostics-')).flatMap((f) => readFileSync(join(deliveryDir(repo), f), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse));
  assert.ok(!diagnostics.some((d) => ['no-transcript', 'unknown-role'].includes(d.kind)));
- const gapLines = files.filter((f) => f.startsWith('dispatches-')).flatMap((f) => readFileSync(join(deliveryDir(repo), f), 'utf8').trim().split('\n').map(JSON.parse)).filter((r) => r.gap);
- assert.equal(gapLines.length, 2);
+ assert.equal(diagnostics.filter((d) => d.kind === 'stop-without-transcript').length, 2);
+ const gapLines = files.filter((f) => f.startsWith('dispatches-')).flatMap((f) => readFileSync(join(deliveryDir(repo), f), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)).filter((r) => r.gap);
+ assert.equal(gapLines.length, 0);
 });
