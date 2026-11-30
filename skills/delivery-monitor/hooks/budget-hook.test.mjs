@@ -199,13 +199,13 @@ test('an uninteresting call does not load the engine; an interesting call does',
  mkdirSync(hooks);mkdirSync(lib,{recursive:true});copyFileSync(SCRIPT,join(hooks,'budget-hook.mjs'));
  const stub=name=>`import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(name+'\n')});\n`;
  writeFileSync(join(hooks,'dispatch-hook.mjs'),stub('dispatch-hook'));
- for(const name of ['budget','paths','task-costs','transcript-usage']) writeFileSync(join(lib,`${name}.mjs`),stub(name));
+ for(const name of ['budget','paths','task-costs','transcript-usage','codex-import']) writeFileSync(join(lib,`${name}.mjs`),stub(name));
  const run=payload=>{rmSync(marker,{force:true});const p=spawnSync(process.execPath,[join(hooks,'budget-hook.mjs')],{input:typeof payload==='string'?payload:JSON.stringify(payload),encoding:'utf8',cwd:dir,env:{...process.env,CLAUDE_PROJECT_DIR:dir}});
   assert.deepEqual([p.status,p.stdout,p.stderr],[0,'',''],JSON.stringify(payload));return existsSync(marker)?readFileSync(marker,'utf8').trim().split('\n'):[];};
- const quiet=[{tool_name:'Bash',session_id:'s'},{tool_name:'Read',session_id:'s',tool_input:{file_path:'x'}},{tool_name:'Agent',session_id:'s',host:'codex'},{tool_name:'Bash',agent_id:'a',session_id:'s',host:'codex'},{tool_name:'Agent'},{tool_name:'Bash',agent_id:'a'},'not json',''];
+ const quiet=[{tool_name:'Bash',session_id:'s'},{tool_name:'Read',session_id:'s',tool_input:{file_path:'x'}},{tool_name:'Agent',session_id:'s',host:'codex'},{tool_name:'Bash',agent_id:'a',session_id:'s',host:'codex'},{tool_name:'Agent'},{tool_name:'Bash',agent_id:'a'},{tool_name:'Bash',session_id:'s',tool_input:{command:"grep 'codex exec' f"}},{tool_name:'Bash',session_id:'s',tool_input:{command:'echo codex exec'}},{tool_name:'Bash',tool_input:{command:'codex exec x'}},{tool_name:'Bash',session_id:'s',host:'codex',tool_input:{command:'codex exec x'}},'not json',''];
  for(const payload of quiet) assert.deepEqual(run(payload),[],`engine loaded for ${JSON.stringify(payload)}`);
- for(const payload of [{tool_name:'Agent',session_id:'s'},{tool_name:'Task',session_id:'s'},{tool_name:'Bash',agent_id:'a',session_id:'s'},{tool_name:'Agent',session_id:'s',host:'claude'}])
-  assert.deepEqual(run(payload),['dispatch-hook','budget','paths','task-costs','transcript-usage'],`engine not loaded for ${JSON.stringify(payload)}`);
+ for(const payload of [{tool_name:'Agent',session_id:'s'},{tool_name:'Task',session_id:'s'},{tool_name:'Bash',agent_id:'a',session_id:'s'},{tool_name:'Agent',session_id:'s',host:'claude'},{tool_name:'Bash',session_id:'s',tool_input:{command:'codex exec -m gpt-6.1-sol "Build T"'}}])
+  assert.deepEqual(run(payload),['dispatch-hook','budget','paths','task-costs','transcript-usage','codex-import'],`engine not loaded for ${JSON.stringify(payload)}`);
  // With no engine beside it at all, an interesting call cannot load it: still no decision, exit 0.
  const alone=mkdtempSync(join(tmpdir(),'dm-budget-lone-')),lone=join(alone,'budget-hook.mjs');copyFileSync(SCRIPT,lone);
  const p=spawnSync(process.execPath,[lone],{input:JSON.stringify({tool_name:'Agent',session_id:'s'}),encoding:'utf8',cwd:alone,env:{...process.env,CLAUDE_PROJECT_DIR:alone}});
@@ -298,4 +298,48 @@ test('a bound session with a plan file or a ledger that cannot be read: a dispat
  assert.deepEqual(hook(f,pre()),{});assert.deepEqual(hook(f,pre()),{});assert.deepEqual(hook(f,{...pre(),tool_name:'Task'}),{});
  assert.equal(unavailable(f),1,'broken ledger');
  assert.equal(budgets(f).length,0);
+});
+// A Codex run that Claude starts through Bash: the launch is recorded before the run, so the importer can link the run to it.
+const launch=(f,command,id='toolu_1')=>({hook_event_name:'PreToolUse',tool_name:'Bash',tool_use_id:id,tool_input:{command},session_id:'s',cwd:f.repo});
+const launches=f=>resolveObservations(f.repo).active.filter(o=>String(o.source_record_id).startsWith('codex-launch:'));
+test('Bash "codex exec -m gpt-6.1-sol …" in a bound session records dispatched with a codex-launch id',()=>{
+ const f=fixture();
+ assert.deepEqual(hook(f,launch(f,'codex exec -m gpt-6.1-sol "Build T, then report"')),{});
+ const [o]=launches(f);assert.ok(o,'launch recorded');
+ assert.equal(o.event,'dispatched');assert.equal(o.host,'claude');assert.equal(o.source,'hook');assert.equal(o.source_record_id,'codex-launch:s:toolu_1');
+ assert.equal(o.item_id,`${R}/task-T`);assert.equal(o.level,'task');assert.equal(o.session,'s');
+ assert.equal(o.meta.launch.cwd,f.repo);assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
+ assert.doesNotMatch(JSON.stringify(o),/report/,'the command text is not stored');
+ // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no budgeted
+ // task (or a task in hours) is recorded at plan level.
+ assert.deepEqual(hook(f,launch(f,'cd x\nOPENAI_LOG=1 codex exec "tidy the docs"','toolu_2')),{});
+ assert.deepEqual(hook(f,launch(f,'codex exec "Build H"','toolu_3')),{});
+ const plan=launches(f).filter(o=>o.source_record_id!=='codex-launch:s:toolu_1');
+ assert.deepEqual(plan.map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_2',`${R}/campaign`,'campaign'],['codex-launch:s:toolu_3',`${R}/campaign`,'campaign']]);
+ assert.equal(budgets(f).length,0);
+});
+test('a codex launch for a task above the guard threshold is refused, with a pre-dispatch stop on record',()=>{
+ const f=fixture();stop(f,child(f,'a',9.01));
+ const r=hook(f,launch(f,'codex exec "Build T"','toolu_9'));
+ assert.equal(denied(r),true);assert.equal(r.hookSpecificOutput.permissionDecisionReason,'T: task cost USD 9.01 exceeds the budget guard threshold USD 9');
+ assert.equal(denied(hook(f,launch(f,'codex exec "Build U"','toolu_10'))),false,'another task is not refused');
+});
+test('Bash "grep \'codex exec\' f" and "echo codex exec" are not launches',()=>{
+ const f=fixture();
+ for(const command of ["grep 'codex exec' f",'echo codex exec','git log --grep="codex exec"','mycodex exec x','codex execute','# codex exec']) assert.deepEqual(hook(f,launch(f,command)),{},command);
+ assert.equal(launches(f).length,0);
+});
+test('unbound session: launch writes nothing',()=>{
+ const f=fixture();rmSync(sessionPath(f.repo,'claude','s'));
+ assert.deepEqual(hook(f,launch(f,'codex exec "Build T"')),{});
+ assert.equal(launches(f).length,0);assert.equal(readdirSync(f.d).some(n=>n.startsWith('events-')),false);
+ // A session bound to a closed plan is outside the factory as well.
+ const g=fixture();g.run.status='closed';g.run.updated_at='2026-11-19T00:00:00Z';saveRun(g.repo,g.run);
+ assert.deepEqual(hook(g,launch(g,'codex exec "Build T"')),{});assert.equal(launches(g).length,0);
+});
+test('a subagent\'s codex launch is recorded under its agent and its own in-run check still runs',()=>{
+ const f=fixture();stop(f,child(f,'a',2.5));const c=child(f,'b',7);
+ const r=hook(f,{...c.payload,tool_use_id:'toolu_s',tool_input:{command:'codex exec "Build U"'}});
+ const [o]=launches(f);assert.equal(o.source_record_id,'codex-launch:s:toolu_s');assert.equal(o.agentId,'b');assert.equal(o.item_id,`${R}/task-U`);
+ assert.equal(denied(r),true,'the subagent works on T, now above its guard threshold');
 });

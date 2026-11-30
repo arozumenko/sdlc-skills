@@ -254,3 +254,10 @@ test('optional malformed evidence is dropped field by field without losing valid
  assert.equal(s.branch,null); assert.equal(s.last_uuid,null); assert.equal(s.agent_type,null);
  assert.deepEqual(s.follow_ups,[{at:null,refs:['T2']},{at,refs:['T3']}].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
 });
+test('a codex key is admitted only as a codex import, and a claude key never as one', (t) => {
+  const dir = repo(t), s = snapshotFromTranscript(parsed({ firstUserText: '' }), { session: 'thread-a', agent_id: 'toolu_1', agent_type: 'codex', capture: 'codex-import', host: 'codex', now: Date.parse(at) });
+  assert.equal(s.dispatch_key, 'codex:thread-a:toolu_1'); assert.equal(s.writer.kind, 'cli');
+  assert.equal(ingestDispatch(dir, s).result, 'ingested'); assert.ok(reduce(readDispatches(dir)).has('codex:thread-a:toolu_1'));
+  for (const bad of [{ ...s, capture: 'hook' }, { ...s, dispatch_key: 'claude:thread-a:toolu_1', capture: 'codex-import' }, { ...s, dispatch_key: 'codex:thread-b:toolu_1' }, { ...s, dispatch_key: 'other:thread-a:toolu_1' }, { ...s, human: [] }])
+    assert.throws(() => ingestDispatch(dir, bad), /SCHEMA-INVALID/, JSON.stringify(bad.dispatch_key));
+});

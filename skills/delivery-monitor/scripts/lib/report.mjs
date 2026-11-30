@@ -170,7 +170,8 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
   // every dispatch in the whole ledger regardless of `--plan`/`--since`/`--cutoff` would make the
   // share answer a question nobody asked.
   const inScope = (o) => runs.some((r) => r.run === o.plan) && o.at < end;
-  const dispatches = occurrences.filter((o) => o.event === 'dispatched' && inScope(o));
+  // A Codex launch is not a sub-agent dispatch: the share leaves it out, as the spend share leaves out Codex runs.
+  const dispatches = occurrences.filter((o) => o.event === 'dispatched' && !o.meta?.launch && inScope(o));
   const unattributedDispatches = dispatches.filter((o) => o.item_id === null && o.meta?.unattributed === true).length;
   const attributedDispatches = dispatches.length - unattributedDispatches;
   const unattributedShare = attributedDispatches + unattributedDispatches ? Math.round((unattributedDispatches / (attributedDispatches + unattributedDispatches)) * 10000) / 10000 : null;

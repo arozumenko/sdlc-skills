@@ -130,8 +130,8 @@ limit. It refuses tool calls when it can show that a task's recorded cost is ove
   usage to the task cost recorded at its first tool call.
 - A refused tool call is not verified on a real host to end all spending. The refused subagent still writes a final message,
   and the orchestrator continues.
-- It judges the task's whole recorded cost, whichever host produced it. A key recorded for another host and attributed to
-  the task (a `codex:` key, for example) counts toward the threshold, although a Codex dispatch is itself never refused.
+- It judges the task's sub-agent cost. A `codex:` key (a Codex run, imported by `backfill --codex [--codex-dir <dir>]`)
+  does not count; it reaches attribution through its launch's item. A `codex exec` launch naming a budgeted task is checked.
 - It is not a security control. A subagent's transcript is the evidence for its own live usage, so a subagent that writes
   usage lines into its transcript raises its own task's cost. That can only refuse later work on that task, and a
   retraction removes it.

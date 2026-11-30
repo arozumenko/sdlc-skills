@@ -16,7 +16,10 @@ const nullableDate = (v) => v === null || date(v);
 const nullableString = (v) => v === null || typeof v === 'string';
 const validRef = (v) => typeof v === 'string' && v.length >= 2 && v.length <= 24 && IDENTIFIER.test(v);
 const validRefs = (v) => Array.isArray(v) && v.length <= 32 && v.every(validRef);
-const validKey = (v) => typeof v === 'string' && /^claude:[^\s:/\\]+:[^\s:/\\]+$/.test(v);
+/** `claude:<session>:<agent>` for Claude's sub-agents and main session; `codex:<codex session>:<launch tool_use_id | none>` for a
+ * Codex run that `codex-import.mjs` read from Codex's own rollout files. */
+const validKey = (v) => typeof v === 'string' && /^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(v);
+const hostOf = (key) => key.slice(0, key.indexOf(':'));
 /** The orchestrating session's keys (`main-session.mjs`): a step, never a task's dispatch. */
 export const isMainKey = (key) => /^claude:[^\s:/\\]+:main\./.test(key);
 /** Steps outside the sub-agent dispatch set: the orchestrating session (`main.*`) and Codex runs (`codex:*`). */
@@ -69,7 +72,7 @@ function stageOf(text) {
 function policy(repo) { try { return repo ? JSON.parse(readFileSync(profilePath(repo), 'utf8')) ?? {} : {}; } catch { return {}; } }
 
 /** Shared hook/backfill adapter. Transcripts supply identities and token counters; today's checkout supplies no evidence. */
-export function snapshotFromTranscript(parsed, { session, agent_id, agent_type = null, description = '', capture = 'hook', repo, now = Date.now() } = {}) {
+export function snapshotFromTranscript(parsed, { session, agent_id, agent_type = null, description = '', capture = 'hook', host = 'claude', repo, now = Date.now() } = {}) {
   const p = policy(repo), enabled = p.captureRefs !== false;
   const desc = enabled ? captureRefs(description) : { refs: [], truncated: false };
   const msg = enabled ? captureRefs(parsed.firstUserText) : { refs: [], truncated: false };
@@ -81,7 +84,7 @@ export function snapshotFromTranscript(parsed, { session, agent_id, agent_type =
   const follow = capped(followUps.map((f) => JSON.stringify(canonical(f))));
   const descriptionStage = stageOf(description);
   const out = {
-    v: VERSION, dispatch_key: `claude:${session}:${agent_id}`, session, agent_id, agent_type: nullableString(agent_type) ? agent_type : null,
+    v: VERSION, dispatch_key: `${host}:${session}:${agent_id}`, session, agent_id, agent_type: nullableString(agent_type) ? agent_type : null,
     started_at: date(parsed.firstTs) ? parsed.firstTs : null, last_at: date(parsed.lastRecordAt ?? parsed.lastTs) ? (parsed.lastRecordAt ?? parsed.lastTs) : null,
     complete: parsed.complete === true, torn: parsed.torn === true, last_uuid: nullableString(parsed.last_uuid) ? parsed.last_uuid : null,
     stage: descriptionStage === 'other' ? stageOf(parsed.firstUserText || '') : descriptionStage, branch: p.captureBranch === false ? null : typeof parsed.branch === 'string' ? parsed.branch : null,
@@ -107,13 +110,13 @@ function problem(r) {
   if (r.retracted === true) return onlyKeys(r, ['v', 'dispatch_key', 'retracted', 'reason', 'at']) && typeof r.reason === 'string' && r.reason.trim() && date(r.at) ? null : 'invalid dispatch tombstone';
   if (r.gap === true) return onlyKeys(r, ['v', 'dispatch_key', 'gap', 'at']) && date(r.at) ? null : 'invalid dispatch gap';
   if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent'])) return 'undeclared dispatch field';
-  if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `claude:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
+  if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `${hostOf(r.dispatch_key)}:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
   // Human and agent time: [start, end] intervals on the main session's keys only, never a person's name or account.
   for (const f of ['human', 'agent']) if (f in r && !(isMainKey(r.dispatch_key) && validIntervals(r[f]))) return `invalid dispatch ${f} intervals`;
   if (![r.agent_type, r.branch, r.stage, r.last_uuid].every(nullableString)) return 'invalid dispatch evidence scalar';
   if (!nullableDate(r.started_at) || !nullableDate(r.last_at) || !date(r.captured_at)) return 'invalid dispatch timestamp';
   if (!integer(r.records) || typeof r.complete !== 'boolean' || typeof r.torn !== 'boolean') return 'invalid dispatch completion evidence';
-  if (!['hook', 'transcript-backfill'].includes(r.capture) || !onlyKeys(r.writer, ['kind', 'pid']) || !['hook', 'cli'].includes(r.writer.kind) || !integer(r.writer.pid)) return 'invalid dispatch writer';
+  if (!['hook', 'transcript-backfill', 'codex-import'].includes(r.capture) || (hostOf(r.dispatch_key) === 'codex') !== (r.capture === 'codex-import') || !onlyKeys(r.writer, ['kind', 'pid']) || !['hook', 'cli'].includes(r.writer.kind) || !integer(r.writer.pid)) return 'invalid dispatch writer';
   if (!onlyKeys(r.refs, ['desc', 'msg', 'truncated']) || !validRefs(r.refs.desc) || !validRefs(r.refs.msg) || typeof r.refs.truncated !== 'boolean') return 'invalid dispatch refs';
   if (!Array.isArray(r.follow_ups) || r.follow_ups.length > 32 || !r.follow_ups.every((f) => onlyKeys(f, ['at', 'refs']) && nullableDate(f.at) && validRefs(f.refs))) return 'invalid dispatch follow-ups';
   if (!object(r.messages) || !Object.entries(r.messages).every(([id, m]) => id.length > 0 && object(m) && typeof m.model === 'string' && m.model.length > 0 && validUsage(m, true))) return 'invalid dispatch message usage';

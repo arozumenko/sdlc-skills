@@ -22,6 +22,7 @@ import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
+import { defaultCodexDir, importCodex } from './lib/codex-import.mjs';
 
 export const SKILL_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI_EVENTS = ['dispatched', 'done', 'cancelled', 'blocked', 'unblocked', 'reopened', 'review_requested', 'review_returned', 'review_approved', 'first_commit', 'defect_found', 'defect_fixed'];
@@ -600,6 +601,13 @@ function cmdSpend(repo, p, io) {
  * cliError → exit 2. */
 function cmdBackfill(repo, p, io, now) {
   const f = p.flags;
+  if (f.codex) {
+    if (f.transcripts || f.git || f.pr) throw cliError('USAGE', '--codex, --transcripts, --git and --pr are exclusive');
+    const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
+    const result = importCodex(repo, { codexDir, now });
+    out(io, `BACKFILL codex imported=${result.imported} skipped=${result.skipped}`);
+    return 0;
+  }
   if (f.transcripts) {
     if (f.git || f.pr) throw cliError('USAGE', '--transcripts, --git and --pr are exclusive');
     const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
@@ -609,7 +617,7 @@ function cmdBackfill(repo, p, io, now) {
     return 0;
   }
   if (f.git && f.pr) throw cliError('USAGE', '--git and --pr are exclusive');
-  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run]');
+  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run] | backfill --codex [--codex-dir <dir>]');
   const planFlag = f.plan != null ? requireValue(f, 'plan') : null;
   const run = resolveRun(repo, planFlag);
   const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
