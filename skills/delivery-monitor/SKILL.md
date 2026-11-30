@@ -83,7 +83,7 @@ the greater of captured usage cost and active legacy `dispatch_ended` usage cost
 removes that allocation; captured spend remains visible as unattributed. Output includes unpriced dispatches (including partly
 priced ones), store/legacy discrepancies, inconsistent legacy allocations, observation conflicts and legacy starts without an end.
 Anonymous estimates are shown apart from exact spend. Inputs include file hashes. The unattributed share is `(plan + not-in-ledger)
-/ total` by spend, null for a zero total; above 10% it prints `FLAG`.
+/ total` of subagent spend, null when zero; above 10% it prints `FLAG`.
 
 `spend` appends an `ATTRIBUTION` block for dispatches outside the ledger. Exact task or mission refs in the description
 win. The first brief is used only when the description has no matching refs. A standalone campaign code can restrict

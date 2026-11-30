@@ -19,6 +19,8 @@ const validRefs = (v) => Array.isArray(v) && v.length <= 32 && v.every(validRef)
 const validKey = (v) => typeof v === 'string' && /^claude:[^\s:/\\]+:[^\s:/\\]+$/.test(v);
 /** The orchestrating session's keys (`main-session.mjs`): a step, never a task's dispatch. */
 export const isMainKey = (key) => /^claude:[^\s:/\\]+:main\./.test(key);
+/** Steps outside the sub-agent dispatch set: the orchestrating session (`main.*`) and Codex runs (`codex:*`). */
+export const isOrchestratorOrExternalKey = (key) => isMainKey(key) || String(key).startsWith('codex:');
 const validIntervals = (v) => Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2 && date(p[0]) && date(p[1]) && Date.parse(p[0]) <= Date.parse(p[1]));
 const onlyKeys = (v, keys) => object(v) && Object.keys(v).every((k) => keys.includes(k));
 const zero = () => Object.fromEntries(COUNTERS.map((k) => [k, 0]));

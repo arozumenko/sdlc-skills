@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeObservation, appendObservation } from './events.mjs';
 import { deliveryDir } from './paths.mjs';
-import { snapshotFromTranscript, ingestDispatch, tombstone } from './dispatches.mjs';
+import { snapshotFromTranscript, ingestDispatch, tombstone, isOrchestratorOrExternalKey } from './dispatches.mjs';
 const module = await import('./spend.mjs').catch(() => ({}));
 const report = (...args) => { assert.equal(typeof module.spendReport, 'function', 'spendReport implemented'); return module.spendReport(...args); };
 const T = '2026-11-01T00:00:00.000Z';
@@ -42,3 +42,14 @@ test('spend: the report and its text say the total covers subagent dispatches on
   assert.match(module.statusSpend(r,{now:Date.parse('2026-11-02T00:00:00Z')}),/^SPEND 7d: total_usd=3\.000000 unattributed_share=1 unpriced=0 FLAG unattributed spend exceeds 10% \(subagent dispatches and the orchestrating session; a task is charged for its subagents only\)\n$/);
   // An archived spend document from before the field renders the same line.
   const old={...d};delete old.scope;assert.equal(module.renderSpend(old),module.renderSpend(d));});
+
+test('spend: main-session spend is in the total but not in the unattributed share or its flag',()=>{const r=repo();snapshot(r,2);allocation(r,{n:2});
+  const before=report(r);assert.equal(before.unattributed_share,0);assert.equal(before.flag,false);
+  ingestDispatch(r,snapshotFromTranscript({firstTs:T,lastRecordAt:T,records:2,complete:true,last_uuid:'u',messages:{big:{model:'m',...usage(50).m}},anon:{records:0,usage:{}}},{repo:r,session:'s',agent_id:'main.unbound',agent_type:'orchestrator'}));
+  const after=report(r);assert.equal(after.total_usd,52);assert.ok(after.keys.some(k=>k.dispatch_key==='claude:s:main.unbound'&&k.usd===50));
+  assert.equal(after.unattributed_share,before.unattributed_share);assert.equal(after.flag,false);
+  assert.doesNotMatch(module.statusSpend(r,{now:Date.parse('2026-11-02T00:00:00Z')}),/FLAG/);
+  // With an unattributed sub-agent as well, the share is the sub-agent-only value.
+  snapshot(r,2,'b');assert.equal(report(r).unattributed_share,0.5);
+  assert.ok(isOrchestratorOrExternalKey('claude:s:main.0a1b2c3d'));assert.ok(isOrchestratorOrExternalKey('codex:thread:none'));
+  assert.ok(!isOrchestratorOrExternalKey('claude:s:agent-main.x'));assert.ok(!isOrchestratorOrExternalKey('claude:s:a'));});
