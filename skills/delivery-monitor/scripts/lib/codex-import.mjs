@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as zlib from 'node:zlib';
 import { appendObservation, makeObservation, resolveObservations } from './events.mjs';
-import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript } from './dispatches.mjs';
+import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript, tombstone } from './dispatches.mjs';
 import { git } from './git.mjs';
 import { nowIso, resolveOwnerRepo, sha256 } from './paths.mjs';
 
@@ -142,8 +142,9 @@ const hasUsage = (r) => [...Object.values(r.messages), ...Object.values(r.anon.u
 /** Imports the Codex rollouts that ran in the repo or one of its worktrees, once per rollout content (a rollout that grew is
  * imported again under its key; `reduce` keeps each response's maximum). A top-level rollout links to the latest launch from the
  * same folder that precedes its start by at most 120 s, else `none`; a child rollout (Codex's own sub-agent) takes its root's
- * link, and a child whose root is not among the imported rollouts is `none`. A rollout already in the store keeps the link it
- * was stored under. `skipped`: rollouts of the repo not written (unchanged, retracted, no usage, unreadable). */
+ * link, and a child whose root is not among the imported rollouts is `none`. A rollout stored under a launch keeps that link; one
+ * stored as `none` that now matches a launch is re-linked (`relinked`: `none` keys retracted). `skipped`: rollouts of the repo
+ * not written (unchanged, retracted, no usage, unreadable). */
 export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now() } = {}) {
   const owner = resolveOwnerRepo(repo), roots = checkouts(owner), out = { imported: 0, skipped: 0 };
   if (!existsSync(codexDir)) return out;
@@ -168,14 +169,26 @@ export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now
     while (cur.meta.parent) { if (guard.has(cur.meta.id)) return 'none'; guard.add(cur.meta.id); cur = found.get(cur.meta.parent); if (!cur) return 'none'; }
     return ownLink(cur);
   };
+  // What the store holds per Codex session: its linked key (any state; one per session), whether a `none` key is live, retracted.
   const store = readDispatches(owner), index = dispatchIndex(store), stored = new Map();
-  for (const key of [...index.keys.keys(), ...store.tombstones]) { const [host, session, link] = key.split(':'); if (host === 'codex') stored.set(session, link); }
+  const entry = (session) => stored.get(session) ?? stored.set(session, { linked: null, none: null }).get(session);
+  for (const key of new Set([...index.keys.keys(), ...store.tombstones])) {
+    const [host, session, link] = key.split(':'); if (host !== 'codex') continue;
+    if (link !== 'none') entry(session).linked ??= link;
+    else entry(session).none = store.tombstones.has(key) ? 'retracted' : 'live';
+  }
+  const unlink = (session) => { if (tombstone(owner, `codex:${session}:none`, 'relinked to its Codex launch', { now }).result === 'tombstoned') out.relinked = (out.relinked ?? 0) + 1; };
   for (const r of found.values()) {
     if (!hasUsage(r)) { out.skipped++; continue; }
-    const link = stored.get(r.meta.id) ?? linkOf(r);
+    const had = stored.get(r.meta.id);
+    // A linked key is kept for good. A `none` key the owner retracted stays retracted. A live `none` key moves to the launch the
+    // rollout now matches (its launch reached the ledger after the first import): the linked key is written first, then the `none`
+    // key is retracted, so a run cut short between the two is finished by the next import and the run never counts twice.
+    const link = had?.linked ?? (had?.none === 'retracted' ? 'none' : linkOf(r));
     const { prompts, ...snapshot } = snapshotFromTranscript({ firstTs: r.meta.timestamp, lastRecordAt: r.lastAt ?? r.meta.timestamp, records: r.records, complete: !r.torn, torn: r.torn,
       last_uuid: null, branch: r.meta.branch, messages: r.messages, anon: r.anon }, { session: r.meta.id, agent_id: link, agent_type: 'codex', capture: 'codex-import', host: 'codex', repo: owner, now });
     if (ingestDispatch(owner, snapshot, { index }).result === 'ingested') out.imported++; else out.skipped++;
+    if (link !== 'none' && had?.none === 'live') unlink(r.meta.id);
   }
   return out;
 }

@@ -603,9 +603,11 @@ function cmdBackfill(repo, p, io, now) {
   const f = p.flags;
   if (f.codex) {
     if (f.transcripts || f.git || f.pr) throw cliError('USAGE', '--codex, --transcripts, --git and --pr are exclusive');
+    // The import has no dry run and no window: a flag it would ignore is refused rather than run without it.
+    for (const flag of ['dry-run', 'since']) if (f[flag] != null) throw cliError('USAGE', `backfill --codex does not take --${flag}`);
     const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
     const result = importCodex(repo, { codexDir, now });
-    out(io, `BACKFILL codex imported=${result.imported} skipped=${result.skipped}`);
+    out(io, `BACKFILL codex imported=${result.imported} skipped=${result.skipped}${result.relinked ? ` relinked=${result.relinked}` : ''}`);
     return 0;
   }
   if (f.transcripts) {
@@ -713,7 +715,7 @@ function cmdRetract(repo, p, io, now) {
     const key = requireValue(f, 'dispatch'), reason = requireValue(f, 'reason');
     if (agent || oid) throw cliError('USAGE', '--dispatch, --agent and --observation are exclusive');
     if (!reason || !String(reason).trim()) throw cliError('USAGE', 'retract --dispatch <key> requires --reason <reason>');
-    if (!/^claude:[^\s:/\\]+:[^\s:/\\]+$/.test(key)) throw cliError('USAGE', 'invalid dispatch key');
+    if (!/^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(key)) throw cliError('USAGE', 'invalid dispatch key');
     if (f['dry-run']) out(io, `WOULD-RETRACT ${key}`);
     else { const result = tombstone(repo, key, reason, { now }); out(io, `${result.result === 'unchanged' ? 'SKIP' : 'RETRACT'} ${key}`); }
     return 0;

@@ -114,7 +114,7 @@ selects children whose last record is at or after that time; `--dry-run` counts 
 interrupted calls, unreadable children and oldest transcript date. Missing transcripts remain unresolved gaps until captured.
 
 To exclude a dispatch from all spend totals permanently, run
-`delivery.mjs retract --dispatch claude:<session>:<agent> --reason "<why>" [--dry-run]`. This appends a tombstone; future
+`delivery.mjs retract --dispatch claude|codex:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
 captures of the key are ignored. Use the existing `--agent` or `--observation` mode to withdraw task allocations instead.
 Profile `captureRefs: false` disables identifier refs and follow-up refs; `captureBranch: false` disables branch evidence.
 Both default to true. Refs use a capped identifier grammar, which can still capture sensitive identifiers.

@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { importCodex } from './codex-import.mjs';
 import { handleBudget } from '../../hooks/budget-hook.mjs';
 import { handleStop } from '../../hooks/dispatch-hook.mjs';
-import { readDispatches, reduce } from './dispatches.mjs';
+import { readDispatches, reduce, tombstone } from './dispatches.mjs';
+import { appendObservation, resolveObservations } from './events.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { saveRun } from './plan.mjs';
 import { makeRoster } from './roster.mjs';
@@ -112,6 +113,44 @@ test('importCodex: a launch from "cd <worktree> &&" or "-C <dir>" links the roll
   rollout(f, { id: 'thread-root', at: NOW + 10_000, records: [['resp-root', usage(10, 0, 0, 1)]] });
   importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
   assert.deepEqual(codexKeys(f), ['codex:thread-root:none', 'codex:thread-sub:toolu_sub', 'codex:thread-wt:toolu_wt']);
+});
+
+test('importCodex: a stored :none run that now matches a launch is re-linked once; a linked run is never downgraded', () => {
+  const f = fixture();
+  rollout(f, { id: 'thread-r', at: NOW + 30_000 });
+  rollout(f, { id: 'thread-r-child', at: NOW + 40_000, parent: 'thread-r', records: [['resp-c', usage(10, 0, 0, 1)]] });
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }), { imported: 2, skipped: 0 });
+  assert.deepEqual(codexKeys(f), ['codex:thread-r-child:none', 'codex:thread-r:none']);
+  // The launch reaches the ledger after that import (another checkout's events, a late sync): the next import re-links.
+  assert.deepEqual(launch(f, 'codex exec "Build T"', 'toolu_1'), {});
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW + 1000 }), { imported: 2, skipped: 0, relinked: 2 });
+  assert.deepEqual(codexKeys(f), ['codex:thread-r-child:toolu_1', 'codex:thread-r:toolu_1']);
+  const tombstones = [...readDispatches(f.repo).tombstones].sort();
+  assert.deepEqual(tombstones, ['codex:thread-r-child:none', 'codex:thread-r:none']);
+  assert.equal(store(f).get('codex:thread-r:toolu_1').usage['gpt-6.1-sol'].output, 50, 'counted once, under the linked key');
+  const file = join(f.d, readdirSync(f.d).find((n) => n.startsWith('dispatches-'))), lines = () => readFileSync(file, 'utf8').trim().split('\n');
+  const before = lines().length;
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW + 2000 }), { imported: 0, skipped: 2 });
+  assert.equal(lines().length, before, 'idempotent');
+  // Cut short between the linked write and the tombstone: the next import finishes the tombstone.
+  writeFileSync(file, `${lines().filter((l) => !(JSON.parse(l).retracted && JSON.parse(l).dispatch_key === 'codex:thread-r:none')).join('\n')}\n`);
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW + 3000 }), { imported: 0, skipped: 2, relinked: 1 });
+  assert.deepEqual(codexKeys(f), ['codex:thread-r-child:toolu_1', 'codex:thread-r:toolu_1']);
+  // The launch is withdrawn: the linked runs keep their link, no :none key comes back.
+  const [o] = resolveObservations(f.repo).active.filter((x) => x.source_record_id === 'codex-launch:s:toolu_1');
+  appendObservation(f.repo, { ...o, revision: o.revision + 1, status: 'retracted' }, { now: NOW });
+  importCodex(f.repo, { codexDir: f.codexDir, now: NOW + 4000 });
+  assert.deepEqual(codexKeys(f), ['codex:thread-r-child:toolu_1', 'codex:thread-r:toolu_1']);
+});
+
+test('importCodex: a :none run the owner retracted stays retracted when a launch appears', () => {
+  const f = fixture();
+  rollout(f, { id: 'thread-x', at: NOW + 30_000 });
+  importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
+  tombstone(f.repo, 'codex:thread-x:none', 'not ours', { now: NOW });
+  assert.deepEqual(launch(f, 'codex exec "Build T"', 'toolu_1'), {});
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW + 1000 }), { imported: 0, skipped: 1 });
+  assert.deepEqual(codexKeys(f), []);
 });
 
 test('importCodex: a child rollout inherits its root\'s launch; a child of a none root is none', () => {

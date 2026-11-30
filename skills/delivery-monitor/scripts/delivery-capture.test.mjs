@@ -4,6 +4,7 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writ
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { main } from './delivery.mjs';
+import { readDispatches } from './lib/dispatches.mjs';
 import { deliveryDir, profilePath } from './lib/paths.mjs';
 import { saveRun } from './lib/plan.mjs';
 
@@ -93,8 +94,16 @@ test('retract --dispatch requires reason, works without a plan, and is permanent
   assert.equal(JSON.parse((await run(repo, ['spend', '--json'])).stdout).total_usd, 0);
 });
 
+test('retract --dispatch takes a codex: key', async () => {
+  const repo = temp(), first = { ...snapshot('a'), dispatch_key: 'codex:thread-a:none', session: 'thread-a', agent_id: 'none' };
+  store(repo, [first]);
+  const r = await run(repo, ['retract', '--dispatch', 'codex:thread-a:none', '--reason', 'not ours']);
+  assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /^RETRACT codex:thread-a:none$/m);
+  assert.deepEqual([...readDispatches(repo).tombstones], ['codex:thread-a:none']);
+});
+
 test('dispatch retraction selectors and backfill modes are exclusive', async () => {
-  for (const args of [['retract', '--dispatch', 'claude:s1:a', '--agent', 'a', '--reason', 'x'], ['backfill', '--transcripts', '--git'], ['backfill', '--transcripts', '--pr'], ['backfill', '--codex', '--transcripts'], ['backfill', '--codex', '--git'], ['backfill', '--codex', '--pr']]) {
+  for (const args of [['retract', '--dispatch', 'claude:s1:a', '--agent', 'a', '--reason', 'x'], ['backfill', '--transcripts', '--git'], ['backfill', '--transcripts', '--pr'], ['backfill', '--codex', '--transcripts'], ['backfill', '--codex', '--git'], ['backfill', '--codex', '--pr'], ['backfill', '--codex', '--dry-run'], ['backfill', '--codex', '--since', '2026-11-01'], ['retract', '--dispatch', 'codex:thread-a', '--reason', 'x'], ['retract', '--dispatch', 'gemini:s:a', '--reason', 'x']]) {
     const r = await run(temp(), args); assert.equal(r.code, 2); assert.match(r.stderr, /^USAGE/);
   }
 });
