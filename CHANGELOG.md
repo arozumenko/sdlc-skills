@@ -12,6 +12,8 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
 - `init` and `init --update` now wire the `delivery-monitor` tracking hooks by default for a Claude target that has
   the skill, and print one notice line. Opt out with `--no-delivery-tracking`; the choice is remembered.
+- In a linked git worktree, `init` does not wire the `delivery-monitor` hooks, because that would edit the main
+  checkout's settings. It prints the command to run in the main checkout instead.
 - `delivery-monitor` now records the main Claude session, and the Codex runs that Claude starts (read by
   `backfill --codex`), so `spend` totals rise. Task costs, budget checks and calibration still count sub-agent dispatches only.
 - The installer writes `.agents/sdlc-skills.lock.json`: the installed version, the `--exclude` list and the

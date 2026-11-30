@@ -1472,6 +1472,14 @@ function applyDeliveryTracking(targets, off, cwd = CWD) {
   if (!claude) return off ? "off" : null;
   const rel = join(claude.dir, "skills", "delivery-monitor", "scripts", "install-hooks.mjs");
   const script = join(cwd, rel);
+  // install-hooks maps a linked worktree to its main checkout, so from a linked
+  // worktree init would edit another checkout's settings. Run nothing there.
+  const main = linkedWorktreeMain(cwd);
+  if (main) {
+    if (off) console.log(`\n  delivery tracking: off, hooks in ${main} not changed from this linked worktree; to remove them there: node ${rel} --remove`);
+    else console.log(`\n  delivery tracking: on, not wired from this linked worktree (init never writes another checkout's settings); once this install reaches ${main}, wire it there: node ${rel} --no-submodule`);
+    return off ? "off" : "on";
+  }
   const runHooks = (...flags) => {
     const r = spawnSync(process.execPath, [script, ...flags, "--repo", cwd], { cwd, encoding: "utf8", timeout: 60000 });
     if (r.status === 0) return null;
@@ -1493,6 +1501,15 @@ function applyDeliveryTracking(targets, off, cwd = CWD) {
   }
   console.log(`\n  ${DELIVERY_NOTICE}`);
   return "on";
+}
+
+// The main checkout's path when `cwd` is a linked git worktree, else null (a
+// plain repo, not a repo, or git missing).
+function linkedWorktreeMain(cwd) {
+  const r = spawnSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
+  if (r.status !== 0) return null;
+  const [gitDir, common] = (r.stdout || "").trim().split("\n");
+  return gitDir && common && gitDir !== common ? dirname(common) : null;
 }
 
 // Whether a Claude settings file holds a delivery-monitor hook entry (the
