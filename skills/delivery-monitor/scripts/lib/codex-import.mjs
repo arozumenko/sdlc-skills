@@ -1,6 +1,6 @@
 // STDLIB ONLY. Codex runs that Claude starts. Before the run, the PreToolUse hook records the launch (`recordLaunch`). After it,
 // `importCodex` reads Codex's own rollout files and writes one `codex:<codex session>:<launch tool_use_id | none>` snapshot per
-// rollout to the dispatch store. Run by `backfill --codex`; not on every Stop.
+// rollout to the dispatch store. Run by `backfill --codex` and by `report --assess`; not on every Stop.
 //
 // WHITELIST, the octoshell tokenomics collector's: the only fields read from a rollout are
 //   session_meta        id, timestamp, cwd, git.branch, parent_thread_id
