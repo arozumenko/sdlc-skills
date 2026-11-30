@@ -6,8 +6,10 @@ import { resolveObservations } from './events.mjs';
 import { isOrchestratorOrExternalKey, readDispatches, reduce } from './dispatches.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { cliError, deliveryDir, sha256 } from './paths.mjs';
-/** What every total in this skill covers. The Stop hook records the orchestrating session; task costs leave it out. */
-export const SPEND_SCOPE = 'subagent dispatches and the orchestrating session; a task is charged for its subagents only';
+/** What the spend totals cover: the Stop hook records the orchestrating session, `backfill --codex` imports Codex runs. */
+export const SPEND_SCOPE = 'sub-agent dispatches, the orchestrating session and imported Codex runs; a task is charged for its sub-agents only';
+/** What a plan or task cost covers (the report's Cost section and panel): main.* and codex:* keys are never a task cost. */
+export const TASK_COST_SCOPE = 'sub-agent dispatches only; the orchestrating session and Codex runs are not counted';
 const round = (n) => Math.round(n * 1e6) / 1e6;
 const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
 const COUNTERS = new Set(['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read']);

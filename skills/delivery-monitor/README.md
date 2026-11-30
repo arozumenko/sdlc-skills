@@ -110,8 +110,8 @@ the report/status output where it applies, never silently dropped.
   for its subagent dispatches only, never the orchestrating session. Two subagents working on the
   same task at the same time do not see each other's live spend. A refused tool
   call is not verified on a real host to end all spending.
-- No task cost for the orchestrating session. The Stop hook records it
-  (`main.*` keys) in spend totals; task costs cover subagent dispatches only. Flow
+- No task cost for the orchestrating session or a Codex run. Both are in spend
+  totals (`main.*`, `codex:*` keys); task costs cover subagent dispatches only. Flow
   efficiency (agent time ÷ cycle time) is a lower bound; time blocked counts
   only recorded blocks.
 - Out of scope entirely: benefit ROI,

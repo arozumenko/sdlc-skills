@@ -6,6 +6,18 @@ Each line is one merged pull request.
 The version in `package.json` and the plugin manifests is `0.3.1`, tagged `v0.3.1`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
+## Unreleased
+
+### Changes that need attention when you update
+
+- `init` and `init --update` now wire the `delivery-monitor` tracking hooks by default for a Claude target that has
+  the skill, and print one notice line. Opt out with `--no-delivery-tracking`; the choice is remembered.
+- `delivery-monitor` now records the main Claude session, and the Codex runs that Claude starts (read by
+  `backfill --codex`), so `spend` totals rise. Task costs, budget checks and calibration still count sub-agent dispatches only.
+- The installer writes `.agents/sdlc-skills.lock.json`: the installed version, the `--exclude` list and the
+  delivery tracking choice.
+- `--exclude <ids>` skips agents or skills on this and later runs. It never deletes what is already installed.
+
 ## 0.3.1 - 2026-11-23
 
 Install it with `npx github:arozumenko/sdlc-skills#v0.3.1 init …`. Three fixes found while the first tagged version

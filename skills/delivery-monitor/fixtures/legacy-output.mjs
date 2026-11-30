@@ -1,4 +1,4 @@
-import { SPEND_SCOPE } from '../scripts/lib/spend.mjs';
+import { SPEND_SCOPE, TASK_COST_SCOPE } from '../scripts/lib/spend.mjs';
 // Golden fixtures predate budget reporting. Remove only the documented additive output; keep every existing field/byte.
 export function legacyCommand(command) {
   let stdout = command.stdout;
@@ -15,7 +15,9 @@ export function legacyCommand(command) {
     }
   } catch { /* text output */ }
   // The spend scope was reworded when the orchestrating session started being recorded.
-  stdout = stdout.replaceAll(SPEND_SCOPE, 'subagent dispatches only; the orchestrating session is not counted');
+  // The task cost scope was split from it later, once Codex runs were imported (the HTML Cost panel capitalises it).
+  for (const scope of [SPEND_SCOPE, TASK_COST_SCOPE]) stdout = stdout.replaceAll(scope, 'subagent dispatches only; the orchestrating session is not counted');
+  stdout = stdout.replaceAll(`${TASK_COST_SCOPE[0].toUpperCase()}${TASK_COST_SCOPE.slice(1)}.`, 'Subagent dispatches only; the orchestrating session is not counted.');
   stdout = stdout.replace(/^BUDGET[^\n]*\n/gm, '').replace(/^budget (hook|check):[^\n]*\n/gm, '');
   return { ...command, stdout };
 }

@@ -16,7 +16,7 @@ import { computeMetrics, estimateBands, planCost, plannerSizeBands, toHours, usa
 import { cliError, decodeSegment, deliveryDir, nowIso, plansDir, profilePath, resolveOwnerRepo, sha256, isInputError } from './paths.mjs';
 import { costView, taskCosts } from './task-costs.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './budget.mjs';
-import { SPEND_SCOPE } from './spend.mjs';
+import { SPEND_SCOPE, TASK_COST_SCOPE } from './spend.mjs';
 import { buildTimelines, carriesCrossing, markCostGap, selectOccurrences } from './timeline.mjs';
 
 export const SCHEMA = { report: 1, ledger: 2, adapters: { git: 1, hook: 1 } };
@@ -411,7 +411,7 @@ const bandTable = (matrix, corner) => {
 const withBand = (v, band) => (v == null ? '—' : `$${Number(v.toPrecision(6))}${band ? ` ${band}` : ''}`);
 /** The `## Cost` section of one plan: basis, plan cost line, estimate bands, planner size × band, dollar detail, per-task costs. */
 function costLines(p, e) {
-  const m = p.metrics, L = ['## Cost', '', `- basis: ${costBasis(e)}`, `- scope: ${SPEND_SCOPE}`];
+  const m = p.metrics, L = ['## Cost', '', `- basis: ${costBasis(e)}`, `- scope: ${TASK_COST_SCOPE}`];
   if (p.cost) L.push(`- plan cost: done in window ${usd(p.cost.done_in_window_usd)} (${p.cost.done_in_window_n} tasks), done without a usable cost ${p.cost.done_without_cost}, all tasks ${usd(p.cost.all_tasks_usd)}`);
   const eb = e.estimate_bands, b = m.estimate_bands;
   if (b) {
@@ -585,6 +585,7 @@ function doraPanel(m, e) {
 
 /** The Cost panel: per-plan cost line, estimated × actual band table and planner size × band table. Nothing for an archived
  * report from before task costs. */
+const TASK_COST_SENTENCE = `${TASK_COST_SCOPE[0].toUpperCase()}${TASK_COST_SCOPE.slice(1)}.`;
 function costPanel(p, e) {
   if (!e.cost_basis) return '';
   const esc = escHtml, m = p.metrics, c = p.cost, b = m.estimate_bands, ps = m.planner_size_bands;
@@ -592,8 +593,8 @@ function costPanel(p, e) {
     const rows = Object.keys(matrix), cols = [...new Set(rows.flatMap((r) => Object.keys(matrix[r])))].sort();
     return `<table><tr><th>${corner}</th>${cols.map((x) => `<th>${esc(x)}</th>`).join('')}</tr>${rows.map((r) => `<tr><td>${esc(r)}</td>${cols.map((x) => `<td>${matrix[r][x] ?? '—'}</td>`).join('')}</tr>`).join('')}</table>`;
   };
-  const basis = e.cost_basis === 'c1' ? `At current prices (as of ${esc(e.prices_as_of ?? 'unknown')}): the lifetime cost of dispatches started before the report's end, so a past report can be revised. Subagent dispatches only; the orchestrating session is not counted.`
-    : `Hook-time costs: current-price task costs were unavailable (${esc(e.cost_fallback?.code)}). Subagent dispatches only; the orchestrating session is not counted.`;
+  const basis = e.cost_basis === 'c1' ? `At current prices (as of ${esc(e.prices_as_of ?? 'unknown')}): the lifetime cost of dispatches started before the report's end, so a past report can be revised. ${TASK_COST_SENTENCE}`
+    : `Hook-time costs: current-price task costs were unavailable (${esc(e.cost_fallback?.code)}). ${TASK_COST_SENTENCE}`;
   const line = c ? `<p>Tasks done in the window: ${usd(c.done_in_window_usd)} <span class="sub">(${c.done_in_window_n} with a usable cost${c.done_without_cost ? `; ${c.done_without_cost} without` : ''})</span> · all tasks: ${usd(c.all_tasks_usd)}</p>` : '';
   const bands = b ? (b.n ? `<p>Estimated band (rows) against actual band (columns): ${b.same} same, ${b.one_off} one off, ${b.two_or_more_off} two or more off.</p>${table(b.matrix, 'estimated')}` : '')
     : `<p class="note">Effort bands not shown: ${esc(e.estimate_bands?.suppressed ?? 'unavailable')}.</p>`;

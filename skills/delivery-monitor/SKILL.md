@@ -76,8 +76,8 @@ record: a crash, two writers at the same time, or an older installed copy can le
 changes what a command or hook does. A command prints one `WARN history not recorded: <reason>` line on stderr. Nothing reads
 the file yet. After upgrading, run `history snapshot` once to log the files as they are now.
 
-`spend` works without a plan. Totals cover subagent dispatches and the orchestrating session (`main.*` keys); task costs,
-budgets and calibration leave it out, as `spend`, `status` and the report say. It counts each dispatch once, using
+`spend` works without a plan. Totals cover sub-agents, the main session (`main.*`) and Codex runs (`codex:*`); task costs,
+budgets and calibration omit both, as `spend`, `status` and the report say. It counts each dispatch once, using
 the greater of captured usage cost and active legacy `dispatch_ended` usage cost, repriced with the current price table. Its classes are `item` (allocated to a task or other item),
 `plan` (allocated without an item), and `not-in-ledger` (captured with no active allocation). Withdrawing an observation
 removes that allocation; captured spend remains visible as unattributed. Output includes unpriced dispatches (including partly

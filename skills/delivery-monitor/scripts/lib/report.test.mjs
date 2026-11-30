@@ -619,10 +619,11 @@ test('DORA block is labelled as task-level proxies in Markdown, HTML and the JSO
 test('report costs say they cover subagent dispatches only: Markdown Cost section, HTML Cost panel and a JSON label', () => {
   const repo = tmp(); seed(repo);
   const doc = assemble(repo, { now: NOW });
-  assert.equal(doc.envelope.policy.labels.spend, 'subagent dispatches and the orchestrating session; a task is charged for its subagents only');
+  assert.equal(doc.envelope.policy.labels.spend, 'sub-agent dispatches, the orchestrating session and imported Codex runs; a task is charged for its sub-agents only');
   assert.ok(renderMarkdown(doc).includes('## Cost\n\n- basis: '));
-  assert.match(renderMarkdown(doc), /## Cost\n\n- basis: [^\n]*\n- scope: subagent dispatches and the orchestrating session; a task is charged for its subagents only\n/);
-  assert.ok(renderHtml(doc).includes('Subagent dispatches only; the orchestrating session is not counted.'));
+  // Plan and task costs count sub-agent dispatches only: the same scope in Markdown and HTML.
+  assert.match(renderMarkdown(doc), /## Cost\n\n- basis: [^\n]*\n- scope: sub-agent dispatches only; the orchestrating session and Codex runs are not counted\n/);
+  assert.ok(renderHtml(doc).includes('Sub-agent dispatches only; the orchestrating session and Codex runs are not counted.'));
 });
 test('status prints the budget guard note with its four limits; report --json carries it as budget.guard', () => {
   const repo = tmp(); seed(repo);
