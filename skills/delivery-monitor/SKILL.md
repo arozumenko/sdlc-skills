@@ -77,7 +77,7 @@ changes what a command or hook does. A command prints one `WARN history not reco
 the file yet. After upgrading, run `history snapshot` once to log the files as they are now.
 
 `spend` works without a plan. Totals cover subagent dispatches and the orchestrating session (`main.*` keys); task costs,
-budgets and calibration leave the session out, as `spend`, `status` and the report say. It counts each dispatch once, using
+budgets and calibration leave it out, as `spend`, `status` and the report say. It counts each dispatch once, using
 the greater of captured usage cost and active legacy `dispatch_ended` usage cost, repriced with the current price table. Its classes are `item` (allocated to a task or other item),
 `plan` (allocated without an item), and `not-in-ledger` (captured with no active allocation). Withdrawing an observation
 removes that allocation; captured spend remains visible as unattributed. Output includes unpriced dispatches (including partly
@@ -98,7 +98,7 @@ Work before `observation_start` is excluded. A closed run uses `updated_at` as a
 Incomplete captured refs cannot yield text attribution. A conflicting captured branch cannot yield branch attribution.
 The `crossed` flag means a follow-up names another item in the same run. It does not split the spend.
 
-`attributed_share` excludes the branch and brief heuristics. `attributed_share_incl_heuristic` includes them. Both are null for a zero total.
+`attributed_share` excludes the branch and brief heuristics. `attributed_share_incl_heuristic` includes them. Both use subagent spend; null if zero.
 Use `--by plan` for recovered item and plan totals per run, plus project totals for legacy and unresolved spend.
 JSON adds `attribution` and per-key decisions. If a run file cannot be read or fails validation, attribution is unavailable.
 The base spend report still succeeds. Recovered spend is shown in `spend`, and `report` and calibration count it in task costs (see below).

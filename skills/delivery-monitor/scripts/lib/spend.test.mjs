@@ -53,3 +53,12 @@ test('spend: main-session spend is in the total but not in the unattributed shar
   snapshot(r,2,'b');assert.equal(report(r).unattributed_share,0.5);
   assert.ok(isOrchestratorOrExternalKey('claude:s:main.0a1b2c3d'));assert.ok(isOrchestratorOrExternalKey('codex:thread:none'));
   assert.ok(!isOrchestratorOrExternalKey('claude:s:agent-main.x'));assert.ok(!isOrchestratorOrExternalKey('claude:s:a'));});
+test('spend: main-session spend stays out of every sub-agent attribution measure',async()=>{const {attributeSpend,renderAttribution}=await import('./attribution.mjs');const r=repo();snapshot(r,2);allocation(r,{n:2});snapshot(r,1,'b');
+  const before=attributeSpend(r,report(r),{byPlan:true}).attribution;
+  ingestDispatch(r,snapshotFromTranscript({firstTs:T,lastRecordAt:T,records:2,complete:true,last_uuid:'u',messages:{big:{model:'m',...usage(50).m}},anon:{records:0,usage:{}}},{repo:r,session:'s',agent_id:'main.unbound',agent_type:'orchestrator'}));
+  const doc=attributeSpend(r,report(r),{byPlan:true}),after=doc.attribution;
+  assert.equal(doc.total_usd,53,'the main key stays in the spend total');
+  for(const f of ['attributed_share','attributed_share_incl_heuristic','by_level','by_evidence','by_plan','project'])assert.deepEqual(after[f],before[f],f);
+  assert.deepEqual(after.excluded,{count:1,usd:50});assert.equal(before.excluded,undefined,'no new field when nothing is left out');
+  assert.equal(doc.keys.find(k=>k.dispatch_key==='claude:s:main.unbound').attribution.evidence,'orchestrator-or-external');
+  assert.match(renderAttribution(doc),/\(of not-in-ledger \$1\.000000; orchestrator and external \$50\.000000 left out\)/);});
