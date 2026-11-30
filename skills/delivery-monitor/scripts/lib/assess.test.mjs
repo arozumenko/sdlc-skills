@@ -289,3 +289,82 @@ test('R8: the plan-range bucket is the best-effort guard, never "enforced at run
   assert.doesNotMatch(JSON.stringify(R8), /enforced at runtime|runtime \(budget guard\)/);
   assert.match(R8.method, /best-effort budget guard, which fails open and is not a ceiling/);
 });
+
+test('R1: a "chore(skills): …" PR with no linked plan item is left out of P and listed as housekeeping', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  done(f, 'T1');
+  const { R1, R9 } = f.assess({ prs: [pr(1, 'feat/t1'), pr(9, 'x/b', { title: 'chore(skills): tidy' }), pr(5, 'x/a', { title: 'Board: sync' })] }).rows;
+  assert.equal(R1.denominator, 1); assert.equal(R1.numerator, 1);
+  assert.deepEqual(R1.misses.map((m) => m.pr), []);
+  assert.deepEqual(R1.housekeeping.map((h) => h.pr), [5, 9]);
+  assert.deepEqual(Object.keys(R1.housekeeping[0]).sort(), ['head', 'merged_at', 'pr', 'title', 'url']);
+  assert.deepEqual(R9.housekeeping, R1.housekeeping);
+  assert.match(R1.method, /; left out of P: 2 housekeeping PRs \(title type board, chore, ledgers, tokenomics, docs or ci, and no done plan item linked\); dropped from P:/);
+});
+
+test('R1: a "chore: …" PR linked to a done plan item stays in P', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  done(f, 'T1');
+  const { R1, R9 } = f.assess({ prs: [pr(1, 'feat/t1', { title: 'chore: T1 cleanup' })] }).rows;
+  assert.equal(R1.denominator, 1); assert.equal(R1.numerator, 1);
+  assert.deepEqual(R1.housekeeping, []); assert.equal(R9.denominator, 1);
+});
+
+test('R1: housekeeping titles match case-insensitively; "choreography:", "fix(chore):" and an untitled PR do not match', (t) => {
+  const f = fixture(t);
+  const bad = [pr(2, 'x/2', { title: 'choreography: x' }), pr(3, 'x/3', { title: 'fix(chore): x' }), pr(4, 'x/4', { title: 'fix: chore stuff' }), pr(5, 'x/5', { title: 'chore x' }), { ...pr(6, 'x/6'), title: null }, { ...pr(7, 'x/7'), title: 42 }];
+  const good = ['Board: x', 'ledgers(push-speed): x', 'docs(qa-brief): x', 'TOKENOMICS: x', 'ci: x', 'chore: x'].map((title, i) => pr(20 + i, `y/${i}`, { title }));
+  const { R1 } = f.assess({ prs: [...bad, ...good] }).rows;
+  assert.deepEqual(R1.housekeeping.map((h) => h.pr), [20, 21, 22, 23, 24, 25]);
+  assert.equal(R1.denominator, 6);
+});
+
+test('R1: every PR housekeeping → no value with the housekeeping reason', (t) => {
+  const f = fixture(t);
+  const { R1 } = f.assess({ prs: [pr(1, 'x/1', { title: 'chore: a' }), pr(2, 'x/2', { title: 'docs: b' })] }).rows;
+  assert.equal(R1.value, 'no data'); assert.equal(R1.denominator, 0);
+  assert.equal(R1.reason, 'every PR merged into main in the period is housekeeping');
+  assert.equal(R1.housekeeping.length, 2);
+});
+
+test('R9: housekeeping PRs are not in outside', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  done(f, 'T1');
+  const { R9 } = f.assess({ prs: [pr(1, 'feat/t1'), pr(2, 'x/2', { title: 'ci: pin' }), pr(3, 'x/3', { title: 'feat: loose' })] }).rows;
+  assert.deepEqual(R9.outside.map((o) => o.pr), [3]);
+  assert.deepEqual(R9.housekeeping.map((h) => h.pr), [2]);
+  assert.equal(R9.denominator, 1);
+});
+
+test('mission with two tasks, one done → not done; its PR is not in L', (t) => {
+  const f = fixture(t);
+  f.run.items.find((i) => i.item_id === id('T3')).cancelled = true; saveRun(f.repo, f.run);
+  done(f, 'T1');
+  const { R9 } = f.assess({ prs: [pr(5, 'feat/g1')] }).rows;
+  assert.equal(R9.denominator, 0); assert.deepEqual(R9.outside.map((o) => o.pr), [5]);
+});
+
+test('mission with two tasks, both done → done; its PR is in L', (t) => {
+  const f = fixture(t);
+  f.run.items.find((i) => i.item_id === id('T3')).cancelled = true; saveRun(f.repo, f.run);
+  done(f, 'T1'); done(f, 'T2');
+  const { R9 } = f.assess({ prs: [pr(5, 'feat/g1')] }).rows;
+  assert.equal(R9.denominator, 1); assert.deepEqual(R9.outside, []);
+});
+
+test('mission with its own done event and no done task → done', (t) => {
+  const f = fixture(t);
+  done(f, 'G1');
+  const { R9 } = f.assess({ prs: [pr(5, 'feat/g1')] }).rows;
+  assert.equal(R9.denominator, 1);
+});
+
+test('mission with no task and no done event → not done', (t) => {
+  const f = fixture(t);
+  f.run.items = f.run.items.filter((i) => i.level !== 'task'); saveRun(f.repo, f.run);
+  const { R9 } = f.assess({ prs: [pr(5, 'feat/g1')] }).rows;
+  assert.equal(R9.denominator, 0); assert.deepEqual(R9.outside.map((o) => o.pr), [5]);
+});

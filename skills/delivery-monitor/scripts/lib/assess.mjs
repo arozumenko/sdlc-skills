@@ -5,10 +5,13 @@
 // Codex `codex:<thread>:<launch tool_use_id | none>`) whose `started_at` in the store falls in [since, until).
 // Deliverables: three sets of merged PRs.
 //   P = PRs merged into the default branch in the period.
-//   L = P linked to a done plan item: a done event whose `git_sha` (or `pr`) names the PR, else the tool's own PR linker
+//   L = P (without housekeeping) linked to a done plan item: a done event whose `git_sha` (or `pr`) names the PR, else the tool's own PR linker
 //       (`acceptPr`: item branch alias, plan branch_map, ref in the title, gated by branch_prefix), only against plans whose
 //       source_epoch (and close, for a closed plan) covers the merge. gh is asked for PRs merged since the period start; a list
 //       cut at gh's limit that does not reach back to it makes R1 and R9 "no data".
+//       A mission is done when its own done event exists, or it has a non-cancelled task and every such task is done.
+//   Housekeeping = a PR in P whose title starts with a type word (HOUSEKEEPING_TYPES, then `:` or `(`) and that no done plan item
+//       asked for; it is left out of P, so out of R1's denominator and R9's `outside`.
 //   A = L with at least one recorded step on the PR's own item (a mission PR: the mission and its tasks) that carries a model and
 //       a cost: a sub-agent step `taskCosts` assigns to that task, or a Codex run whose launch named it. Plan-level steps (a bound
 //       main segment, a Codex launch at plan level) count for R2, not for A.
@@ -30,6 +33,9 @@ import { taskCosts, taskKey } from './task-costs.mjs';
 import { coverage } from './transcript-backfill.mjs';
 
 export const NO_DATA = 'no data';
+export const HOUSEKEEPING_TYPES = ['board', 'chore', 'ledgers', 'tokenomics', 'docs', 'ci'];
+const HOUSEKEEPING_TITLE = new RegExp(`^(?:${HOUSEKEEPING_TYPES.join('|')})[:(]`, 'i');
+const isHousekeeping = (title) => typeof title === 'string' && HOUSEKEEPING_TITLE.test(title);
 export const DELIVERABLE_METHOD = 'deliverable = PR merged into the default branch (EPAM does not define deliverable)';
 export const BUDGET_METHOD = 'budget in USD = tokens × list price per model and token kind';
 const COUNTERS = ['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read'];
@@ -220,7 +226,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan));
     const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
     const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
-    const done = (run, it) => isDone.has(taskKey(run.run, it.item_id)) || (it.level === 'mission' && children(run, it.item_id).some((c) => isDone.has(taskKey(run.run, c.item_id))));
+    const done = (run, it) => isDone.has(taskKey(run.run, it.item_id)) || (it.level === 'mission' && (kids => kids.length > 0 && kids.every((c) => isDone.has(taskKey(run.run, c.item_id))))(children(run, it.item_id)));
     const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
     // Codex runs with a model and a cost, by the task their launch named. Like a sub-agent step, any start counts: the PR's own
     // work can begin before the period.
@@ -253,11 +259,12 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
       }
       return { how: 'branch or title (acceptPr)', items: hits, note: hits.length ? null : notes.join('; ') || 'no plan of its time has an item matching its branch or title, and no done event names it' };
     };
-    const L = [], A = [], outside = [], missesL = [];
+    const L = [], A = [], outside = [], missesL = [], housekeeping = [];
     const sinceArg = period.since ? ` --since ${period.since}` : '';
     for (const p of P) {
       const l = link(p), base = { pr: p.number, title: p.title ?? null, head: p.headRefName ?? null, merged_at: new Date(p.mergedAt).toISOString(), url: p.url ?? null };
       if (!l.items.length) {
+        if (isHousekeeping(p.title)) { housekeeping.push(base); continue; }
         outside.push({ ...base, reason: l.note, backfill: [`${CLI} backfill --pr --plan <run> [--from-json prs.json]`, `${CLI} backfill --git --plan <run> --head <sha>`] });
         continue;
       }
@@ -269,14 +276,17 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
       if (found.length) A.push({ ...entry, steps: found });
       else missesL.push({ ...entry, reason: 'no recorded step with model and cost on its own item', backfill: [`${CLI} backfill --transcripts${sinceArg}`, `${CLI} backfill --codex`] });
     }
+    housekeeping.sort((a, b) => a.pr - b.pr);
+    const inP = P.length - housekeeping.length;
+    const housekeepingNote = `; left out of P: ${housekeeping.length} housekeeping PRs (title type ${HOUSEKEEPING_TYPES.slice(0, -1).join(', ')} or ${HOUSEKEEPING_TYPES.at(-1)}, and no done plan item linked)`;
     const prSource = [got.source, `default branch ${branch.name} (${branch.source})`];
-    const emptyP = `no PR merged into ${branch.name} in the period`;
-    R1 = { value: share(A.length, P.length), numerator: A.length, denominator: P.length,
-      method: `${DELIVERABLE_METHOD}; R1 = |A| ÷ |P|: A = PRs linked to a done plan item with at least one recorded step (model and cost) on that item${droppedNote}`, dropped,
-      sources: [...prSource, ...ledgerSources], misses: [...missesL, ...outside].sort((a, b) => a.pr - b.pr), ...(P.length ? {} : { reason: emptyP }) };
+    const emptyP = P.length ? `every PR merged into ${branch.name} in the period is housekeeping` : `no PR merged into ${branch.name} in the period`;
+    R1 = { value: share(A.length, inP), numerator: A.length, denominator: inP,
+      method: `${DELIVERABLE_METHOD}; R1 = |A| ÷ |P|: A = PRs linked to a done plan item with at least one recorded step (model and cost) on that item${housekeepingNote}${droppedNote}`, dropped, housekeeping,
+      sources: [...prSource, ...ledgerSources], misses: [...missesL, ...outside].sort((a, b) => a.pr - b.pr), ...(inP ? {} : { reason: emptyP }) };
     R9 = { value: share(A.length, L.length), numerator: A.length, denominator: L.length,
-      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title of a plan whose source_epoch, and close for a closed plan, covers the merge); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count' + droppedNote, dropped,
-      sources: [...prSource, ...ledgerSources], misses: missesL, outside, ...(L.length ? {} : { reason: P.length ? 'no PR in the period is linked to a done plan item' : emptyP }) };
+      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title of a plan whose source_epoch, and close for a closed plan, covers the merge); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count' + droppedNote, dropped, housekeeping,
+      sources: [...prSource, ...ledgerSources], misses: missesL, outside, ...(L.length ? {} : { reason: inP ? 'no PR in the period is linked to a done plan item' : emptyP }) };
   }
   return { period, rows: { R1, R2, R7, R8, R9 }, steps };
 }

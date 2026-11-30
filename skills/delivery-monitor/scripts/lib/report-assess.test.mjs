@@ -300,3 +300,21 @@ test('the Codex import line counts unreadable rollouts', async (t) => {
   assert.equal(code, 0, stderr);
   assert.match(stdout, /Codex import: imported=0 skipped=0 unreadable=1;/);
 });
+
+const prJson = (number, title) => ({ number, title, headRefName: `x/${number}`, baseRefName: 'main', createdAt: '2026-11-12T09:00:00Z', mergedAt: '2026-11-12T09:00:00Z', mergeCommit: { oid: String(number).padStart(40, 'c') }, url: `https://example.invalid/pr/${number}` });
+
+test('R1 line shows the housekeeping count and PR numbers', async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.repo, 'prs.json'), JSON.stringify([prJson(15, 'docs: a'), prJson(12, 'chore(x): b'), prJson(20, 'feat: real')]));
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  assert.ok(section(stdout, 'R1').includes('Left out as housekeeping: 2 PRs (#12, #15)\n'), section(stdout, 'R1'));
+});
+
+test('no housekeeping line when none', async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.repo, 'prs.json'), JSON.stringify([prJson(20, 'feat: real')]));
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  assert.ok(!stdout.includes('Left out as housekeeping'));
+});

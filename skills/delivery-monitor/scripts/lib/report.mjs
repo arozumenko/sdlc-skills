@@ -867,7 +867,7 @@ function measuredRow(id, a, effort, declared, declaredSource, clean, diagnostics
   const rows = a.rows, ledger = rows.R2.sources;
   const reason = (r) => (r.value === 'no data' && r.reason ? [`reason: ${clean(r.reason)}`] : []);
   switch (id) {
-    case 'R1': return { value: fraction(rows.R1), method: rows.R1.method, sources: rows.R1.sources, lines: [...reason(rows.R1), ...listed('misses', rows.R1.misses, missText)] };
+    case 'R1': return { value: fraction(rows.R1), method: rows.R1.method, sources: rows.R1.sources, lines: [...reason(rows.R1), ...(rows.R1.housekeeping?.length ? [`Left out as housekeeping: ${rows.R1.housekeeping.length} PRs (${rows.R1.housekeeping.map((h) => `#${h.pr}`).join(', ')})`] : []), ...listed('misses', rows.R1.misses, missText)] };
     case 'R2': {
       const k = rows.R2.by_kind;
       return { value: fraction(rows.R2), method: rows.R2.method, sources: rows.R2.sources, lines: [...reason(rows.R2), `by kind: ${Object.entries(k).map(([n, c]) => `${n} ${c.factory} of ${c.all}`).join(', ')}`, ...listed('outside factories', rows.R2.misses, missText)] };

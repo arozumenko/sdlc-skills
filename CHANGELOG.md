@@ -22,6 +22,7 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
 - `delivery-monitor report --assess --since <iso> --until <iso>`: a Markdown evidence report for EPAM Level 4 and Advanced over
   a period of at most one month. It imports Codex runs first.
+  Merged PRs titled `board`, `chore`, `ledgers`, `tokenomics`, `docs` or `ci` (type word then `:` or `(`) that no done plan item asked for are left out of R1 and listed. A mission counts as done only when it has its own done event or all its non-cancelled tasks are done.
 
 ## 0.3.1 - 2026-11-23
 
