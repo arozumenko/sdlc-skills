@@ -116,6 +116,18 @@ test('doctorFindings: structured, severity per finding, unwired hook is a warnin
   assert.deepEqual(doctorReport(repo, REL).lines.slice(0, f.length), f.map((x) => x.line));
 });
 
+test('doctorFindings: an unwired session Stop hook is a warning with the install command; the budget label names Codex launches', () => {
+  const repo = tmp(); mkdirSync(join(repo, '.claude'), { recursive: true });
+  installClaude(repo, REL, {});
+  const wired = doctorFindings(repo, REL);
+  assert.equal(wired.find((x) => /^session hook:/.test(x.line)).severity, 'ok');
+  assert.match(wired.find((x) => /^budget hook:/.test(x.line)).line, /Codex launches/);
+  const file = join(repo, '.claude', 'settings.json'), s = JSON.parse(readFileSync(file, 'utf8'));
+  delete s.hooks.Stop; writeFileSync(file, JSON.stringify(s));
+  const stop = doctorFindings(repo, REL).find((x) => /^session hook:/.test(x.line));
+  assert.equal(stop.severity, 'warning'); assert.match(stop.line, /not wired \(Claude Stop/); assert.match(stop.fix, /install-hooks\.mjs --no-submodule/);
+});
+
 test('staging check uses ls-files: untracked and tracked transients both detected, nothing staged', () => {
   const repo = tmp(); bootstrapTelemetry(repo); const tel = join(repo, '.agents', 'telemetry');
   mkdirSync(join(tel, 'delivery'), { recursive: true });

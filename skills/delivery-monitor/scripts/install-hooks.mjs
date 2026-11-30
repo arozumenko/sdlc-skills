@@ -223,9 +223,12 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   if (stops.some(h => h.async !== true)) add('ok', `hook: wired (Claude SubagentStop, marker ${MARKER})`);
   else if (stops.length) add('info', 'hook: wired (async) - re-run install-hooks.mjs --no-submodule to make it synchronous', fix);
   else add('warning', `hook: not wired (Claude SubagentStop, marker ${MARKER})`, fix);
+  // The session Stop hook records the main session's own steps.
+  if (entries('Stop', 'dispatch-hook.mjs', ' --session-stop').length) add('ok', 'session hook: wired (Claude Stop, main-session steps)');
+  else add('warning', `session hook: not wired (Claude Stop, marker ${MARKER}) - the main session's own steps are not recorded`, fix);
   // The budget hook must be synchronous to deny, so an async entry does not count.
   const budget = entries('PreToolUse', 'budget-hook.mjs').some(h => h.async !== true);
-  add(budget ? 'ok' : 'warning', `budget hook: ${budget ? 'wired' : 'MISSING'} (Claude PreToolUse, synchronous Agent|Task + subagent calls)`, budget ? null : fix);
+  add(budget ? 'ok' : 'warning', `budget hook: ${budget ? 'wired' : 'MISSING'} (Claude PreToolUse, synchronous Agent|Task + subagent calls + Codex launches)`, budget ? null : fix);
   // Wired is not the same as working: the hook allows what it cannot evaluate, and says so only in the diagnostics file.
   const check = budgetCheckState(repo, { now });
   add(check.off || check.unreadable ? 'warning' : 'ok', `budget check: ${budgetCheckText(check)}`);
