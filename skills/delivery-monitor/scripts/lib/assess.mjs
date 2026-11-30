@@ -41,7 +41,7 @@ const CLI = 'node .claude/skills/delivery-monitor/scripts/delivery.mjs';
 /** The same gh runner pr-backfill uses; `exec` replaces it in tests. */
 const ghExec = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
 
-function window(since, until) {
+export function checkedPeriod(since, until) {
   for (const [name, v] of Object.entries({ since, until })) if (v != null && !Number.isFinite(Date.parse(v))) throw cliError('USAGE', `${name} must be an ISO date`);
   if (since && until && Date.parse(since) >= Date.parse(until)) throw cliError('USAGE', 'since must precede until');
   return { since: since ? new Date(since).toISOString() : null, until: until ? new Date(until).toISOString() : null };
@@ -90,23 +90,53 @@ function defaultBranch(repo, { given, gh, exec, runs }) {
   return { name: 'main', source: 'assumed (no origin/HEAD, no single plan integration_ref)' };
 }
 
+export const stepKind = (key) => (isMainKey(key) ? 'main' : key.startsWith('codex:') ? 'codex' : 'sub-agent');
+/** Who owns a stored step, the way its cost goes. A main segment: the plan whose run id hashes to its 8 hex (none for
+ * `main.unbound`). A sub-agent: the tasks `taskCosts` gives its cost to (`items`), and its plan (attribution's, a heuristic
+ * plan-level guess left out). A Codex run: the plan of the launch whose tool_use_id its key names, and the launch's task when the
+ * launch named one (none for `codex:*:none`). `factory`: a sub-agent with a roster role in its plan, a bound main segment, a
+ * launch-linked Codex run. Built once from the inputs `assess` reads; `effort.mjs` reuses it so time follows cost. */
+export function stepOwnership({ runs, resolved, doc, tc }) {
+  const byRun = new Map(runs.map((r) => [r.run, r])), byHex = new Map(runs.map((r) => [sha256(r.run).slice(0, 8), r]));
+  const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
+  const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
+  const launches = new Map();
+  for (const o of resolved.active) if (o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id)) launches.set(LAUNCH_ID.exec(o.source_record_id)[2], o);
+  const owner = (key, s) => {
+    const kind = stepKind(key), out = { plan: null, item: null, items: [], factory: false };
+    if (kind === 'sub-agent') {
+      const k = tcKey.get(key), d = spendKey.get(key)?.attribution;
+      const plans = (d && HEURISTIC.has(d.evidence) ? (k?.plans ?? []).filter((p) => p !== d.plan) : k?.plans ?? []).filter((p) => byRun.has(p));
+      out.items = (k?.owners ?? []).map((tk) => { const [plan, item_id] = tk.split('\u0000'); return { plan, item_id, ref: itemOf(plan, item_id)?.ref ?? null }; });
+      out.plan = plans[0] ?? out.items[0]?.plan ?? null;
+      out.item = out.items.length === 1 ? out.items[0].ref : null;
+      out.factory = plans.some((p) => rosterOf(byRun.get(p)).has(s.agent_type));
+    } else if (kind === 'main') {
+      const run = byHex.get(String(s.agent_id).slice('main.'.length)) ?? null;
+      out.plan = run?.run ?? null; out.factory = Boolean(run);
+    } else {
+      const launch = s.agent_id !== 'none' ? launches.get(s.agent_id) ?? null : null, run = launch ? byRun.get(launch.plan) : null;
+      out.factory = Boolean(run); out.plan = run?.run ?? null;
+      if (run && launch.level === 'task' && launch.item_id) { out.item = launch.ref; out.items = [{ plan: run.run, item_id: launch.item_id, ref: launch.ref }]; }
+    }
+    return out;
+  };
+  return { byRun, itemOf, spendKey, tcKey, launches, owner };
+}
+
 /** `{ period, rows: { R1, R2, R7, R8, R9 }, steps }`. Each row: `{ value, numerator, denominator, method, sources, misses }`, plus
  * `reason` when the value is "no data" and row-specific detail (R2 `by_kind`, R7 `missing_from_store`, R8 `limits`/`crossings`,
  * R9 `outside`). Options: `prs` (array) or `prsJson` (file) instead of gh; `exec` (gh runner, tests); `defaultBranch`; `env`
  * (Claude config location for transcript coverage). Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does. */
 export function assess(repo, { since = null, until = null, prs = null, prsJson = null, exec = ghExec, defaultBranch: branchOption = null, env = process.env } = {}) {
-  const period = window(since, until), owner = resolveOwnerRepo(repo);
+  const period = checkedPeriod(since, until), owner = resolveOwnerRepo(repo);
   const prices = loadPricesChecked(repo).prices;
   const resolved = resolveObservations(repo), stored = reduce(readDispatches(repo));
   const doc = attributeSpend(repo, spendReport(repo));
   const tc = taskCosts(repo, { resolved, enriched: doc });
   const { runs } = loadRunsChecked(repo);
   const limits = stepLimits(profile(repo));
-  const byRun = new Map(runs.map((r) => [r.run, r])), byHex = new Map(runs.map((r) => [sha256(r.run).slice(0, 8), r]));
-  const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
-  const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
-  const launches = new Map();
-  for (const o of resolved.active) if (o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id)) launches.set(LAUNCH_ID.exec(o.source_record_id)[2], o);
+  const own = stepOwnership({ runs, resolved, doc, tc }), { byRun, itemOf, spendKey, tcKey, launches } = own;
   const crossedKeys = new Set(resolved.active.filter((o) => BUDGET_EVENTS.includes(o.event)).map((o) => o.source_record_id));
   const rel = (p) => { const r = relative(owner, p); return r && !r.startsWith('..') ? r : p; };
   const ledgerSources = [...new Set([...doc.inputs.map((i) => rel(i.path)), rel(deliveryDir(repo)) + '/plans/'])].sort();
@@ -115,32 +145,22 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const steps = [];
   for (const [key, s] of stored) {
     if (!within(period, s.started_at)) continue;
-    const kind = isMainKey(key) ? 'main' : key.startsWith('codex:') ? 'codex' : 'sub-agent';
+    const kind = stepKind(key);
     const priced = costOf(s.usage, prices), sp = spendKey.get(key), models = modelsOf(s.usage), tokens = tokensOf(s.usage);
     const cost_usd = round(sp?.usd ?? priced.cost_usd), unpriced_models = priced.unpriced;
     const traced = models.length > 0 && tokens > 0 && !unpriced_models.length && !sp?.unpriced;
     const step = { kind, key, role: s.agent_type ?? null, models, cost_usd, unpriced_models, tokens, started_at: s.started_at, last_at: s.last_at,
-      plan: null, item: null, items: [], factory: false, traced, limit: null, crossed: false };
+      ...own.owner(key, s), traced, limit: null, crossed: false };
     if (kind === 'sub-agent') {
-      const k = tcKey.get(key), d = sp?.attribution;
-      const plans = (d && HEURISTIC.has(d.evidence) ? (k?.plans ?? []).filter((p) => p !== d.plan) : k?.plans ?? []).filter((p) => byRun.has(p));
-      step.items = (k?.owners ?? []).map((tk) => { const [plan, item_id] = tk.split('\u0000'); return { plan, item_id, ref: itemOf(plan, item_id)?.ref ?? null }; });
-      step.plan = plans[0] ?? step.items[0]?.plan ?? null;
-      step.item = step.items.length === 1 ? step.items[0].ref : null;
-      step.factory = plans.some((p) => rosterOf(byRun.get(p)).has(s.agent_type));
+      const k = tcKey.get(key);
       const ranged = step.items.length > 0 && k.budget_eligible !== false && step.items.map((i) => itemOf(i.plan, i.item_id)).every(budgetedItem);
       if (ranged) {
         step.limit = { kind: 'plan-range', items: step.items.map((i) => ({ ...i, high_usd: itemOf(i.plan, i.item_id).estimate.high })) };
         step.crossed = crossedKeys.has(key);
       } else { step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = cost_usd > limits.dispatchUsd; }
     } else if (kind === 'main') {
-      const run = byHex.get(String(s.agent_id).slice('main.'.length)) ?? null;
-      step.plan = run?.run ?? null; step.factory = Boolean(run);
       step.limit = { kind: 'default-session', usd: limits.sessionUsd }; step.crossed = cost_usd > limits.sessionUsd;
     } else {
-      const launch = s.agent_id !== 'none' ? launches.get(s.agent_id) ?? null : null, run = launch ? byRun.get(launch.plan) : null;
-      step.factory = Boolean(run); step.plan = run?.run ?? null;
-      if (run && launch.level === 'task' && launch.item_id) { step.item = launch.ref; step.items = [{ plan: run.run, item_id: launch.item_id, ref: launch.ref }]; }
       step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = cost_usd > limits.dispatchUsd;
     }
     steps.push(step);
