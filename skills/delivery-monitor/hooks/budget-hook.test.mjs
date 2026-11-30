@@ -12,6 +12,8 @@ import { deliveryDir, sessionPath } from '../scripts/lib/paths.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
 import { assemble, renderStatus } from '../scripts/lib/report.mjs';
+import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
+import { collect } from '../scripts/lib/calibrate.mjs';
 const SCRIPT=fileURLToPath(new URL('./budget-hook.mjs',import.meta.url));
 const NOW=Date.parse('2026-11-20T12:00:00Z'), R='budget/r1';
 const est={unit:'usd',low:2,high:3,tier:'budgetary',proposed_by:'test',proposed_at:'2026-11-01T00:00:00Z'};
@@ -310,12 +312,12 @@ test('Bash "codex exec -m gpt-6.1-sol …" in a bound session records dispatched
  assert.equal(o.item_id,`${R}/task-T`);assert.equal(o.level,'task');assert.equal(o.session,'s');
  assert.equal(o.meta.launch.cwd,f.repo);assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
  assert.doesNotMatch(JSON.stringify(o),/report/,'the command text is not stored');
- // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no budgeted
- // task (or a task in hours) is recorded at plan level.
+ // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no task is
+ // recorded at plan level; a task in hours is still the launch's task.
  assert.deepEqual(hook(f,launch(f,'cd x\nOPENAI_LOG=1 codex exec "tidy the docs"','toolu_2')),{});
  assert.deepEqual(hook(f,launch(f,'codex exec "Build H"','toolu_3')),{});
  const plan=launches(f).filter(o=>o.source_record_id!=='codex-launch:s:toolu_1');
- assert.deepEqual(plan.map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_2',`${R}/campaign`,'campaign'],['codex-launch:s:toolu_3',`${R}/campaign`,'campaign']]);
+ assert.deepEqual(plan.map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_2',`${R}/campaign`,'campaign'],['codex-launch:s:toolu_3',`${R}/task-H`,'task']]);
  assert.equal(budgets(f).length,0);
 });
 test('a codex launch for a task above the guard threshold is refused, with a pre-dispatch stop on record',()=>{
@@ -342,4 +344,18 @@ test('a subagent\'s codex launch is recorded under its agent and its own in-run 
  const r=hook(f,{...c.payload,tool_use_id:'toolu_s',tool_input:{command:'codex exec "Build U"'}});
  const [o]=launches(f);assert.equal(o.source_record_id,'codex-launch:s:toolu_s');assert.equal(o.agentId,'b');assert.equal(o.item_id,`${R}/task-U`);
  assert.equal(denied(r),true,'the subagent works on T, now above its guard threshold');
+});
+test('a launch naming a task with no USD range records dispatched on that task and denies nothing',()=>{
+ const f=fixture();delete f.run.items.find(i=>i.ref==='U').estimate;saveRun(f.repo,f.run);
+ // H (hours) and U (no estimate) each have a finished subagent dispatch and have landed, so both are calibration samples.
+ for(const [aid,ref] of [['a','H'],['b','U']]) stop(f,child(f,aid,100,ref));
+ for(const ref of ['H','U']) appendObservation(f.repo,makeObservation({host:'cli',plan:R,item_id:`${R}/task-${ref}`,ref,level:'task',event:'done',source:'cli',source_record_id:`done-${ref}`,transition_id:`${R}/task-${ref}/done`,at:'2026-11-20T11:30:00Z'},{now:NOW}),{now:NOW});
+ const view=()=>{const doc=assemble(f.repo,{now:NOW});return doc.plans[0].items.filter(i=>['H','U'].includes(i.ref)).map(i=>[i.ref,i.cost_usd,i.cost_gaps]).sort();};
+ const before=view(),samples=collect(f.repo,{now:NOW});
+ assert.deepEqual(before,[['H',100,[]],['U',100,[]]]);assert.deepEqual(samples.samples.map(s=>s.ref).sort(),['H','U']);
+ for(const [ref,id] of [['H','toolu_h'],['U','toolu_u']]) assert.deepEqual(hook(f,launch(f,`codex exec "Build ${ref}"`,id)),{},ref);
+ assert.deepEqual(launches(f).map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_h',`${R}/task-H`,'task'],['codex-launch:s:toolu_u',`${R}/task-U`,'task']]);
+ assert.equal(budgets(f).length,0,'no budget check, no crossing');
+ assert.deepEqual(view(),before,'no dispatch-not-ended gap, cost unchanged');
+ assert.deepEqual(collect(f.repo,{now:NOW}),samples,'calibration unchanged');
 });

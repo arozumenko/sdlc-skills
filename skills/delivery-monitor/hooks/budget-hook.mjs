@@ -48,13 +48,14 @@ export function handleBudget(payload, { repo, now = Date.now() } = {}) {
     // A rename replaces the cache whole, so a reader never finds it half written and two writers cannot interleave
     // (parallel tool calls of one subagent run this hook at the same time).
     const writeCache = (value) => { const tmp = `${cache}.${process.pid}.tmp`; try { writeFileSync(tmp, JSON.stringify(value)); renameSync(tmp, cache); } catch (e) { rmSync(tmp, { force: true }); throw e; } };
-    // A Codex launch in a bound session is recorded before the run, on the single budgeted task its command names, else on the
-    // plan's campaign item; then that task gets the pre-dispatch check. A subagent's launch goes on to its own in-run check.
+    // A Codex launch in a bound session is recorded before the run, on the single task its command names (with or without a USD
+    // range), else on the plan's campaign item; then a task with a USD range gets the pre-dispatch check. A subagent's launch goes
+    // on to its own in-run check.
     if (isCodexLaunch(payload)) {
       const match = resolveRefs(run, { description: payload.tool_input.command, firstUserText: '' });
-      const task = match.items.length === 1 && budgetedItem(match.items[0]) ? match.items[0] : null;
+      const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null;
       const { id } = recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: payload.cwd, now });
-      if (task) {
+      if (budgetedItem(task)) {
         const launchCost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
         if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');
         const result = recordBudget(repo, { run, item: task, cost: launchCost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
