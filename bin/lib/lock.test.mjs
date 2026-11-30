@@ -83,7 +83,7 @@ test("init --factory feature-development --target claude --yes writes a lock wit
   assert.deepEqual(lock.targets, ["claude"]);
   assert.deepEqual(lock.factories, ["feature-development"]);
   assert.deepEqual(lock.excluded, []);
-  assert.equal(lock.delivery_tracking, "n/a");
+  assert.equal(lock.delivery_tracking, "on", "the factory installs delivery-monitor for Claude, so its hooks are wired");
 });
 
 test("init --update keeps excluded and delivery_tracking from the previous lock", () => {

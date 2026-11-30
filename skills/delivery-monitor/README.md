@@ -31,7 +31,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs event TASK-023 defect_
 node .claude/skills/delivery-monitor/scripts/delivery.mjs event TASK-023 defect_fixed --defect BUG-7 [--sha <fix merge sha>]
 # 3. Fill in history that predates the ledger
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan sec/run-1 --head <sha>
-# 4. Optional: automatic dispatch start/end on Claude Code (+ shared telemetry submodule)
+# 4. Claude Code hooks (init wires them; run by hand for the telemetry submodule)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status

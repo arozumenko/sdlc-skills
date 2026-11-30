@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// STDLIB ONLY. Opt-in Claude SubagentStop capture + shared telemetry submodule (spec §6.1, §6.6, D15). Installing the skill never wires this.
+// STDLIB ONLY. Claude SubagentStop/Stop capture and PreToolUse budget hooks + shared telemetry submodule (spec §6.1, §6.6, D15).
+// bin/init.mjs runs this by default with --no-submodule (and --remove under init --no-delivery-tracking).
 import { realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';

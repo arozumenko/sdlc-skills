@@ -2,7 +2,7 @@
 name: delivery-monitor
 description: Delivery monitor for harness work items — the cycle-time and cadence sibling of tokenomics. Registers a plan (campaign → mission → task) with ranged, human-accepted estimates, records dispatch/merge/cancel transitions into a git-committed event ledger (.agents/telemetry/delivery/), captures dispatch usage, backfills history from git or Claude transcripts, and reports cycle time, cadence, estimate accuracy and global spend. Use when the user asks "how fast are we delivering", "register the plan / estimates", "record that TASK-023 merged", "delivery report / status", "delivery spend / unattributed spend", "recover dispatches from transcripts", "enable delivery tracking", or "how good were our estimates". For cost per case use tokenomics; for sizing new work use automation-scoping.
 license: Apache-2.0
-compatibility: "Requires Node 18+ and git. Automatic dispatch capture on Claude Code only (SubagentStop hook, opt-in via scripts/install-hooks.mjs); every other host records transitions with the CLI and the git backfill."
+compatibility: "Requires Node 18+ and git. Automatic dispatch capture on Claude Code only (wired by init by default; init --no-delivery-tracking switches it off); every other host records transitions with the CLI and the git backfill."
 metadata:
   authors:
     - Daniel Sallai <daniel_sallai@epam.com>
@@ -48,7 +48,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan 
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --pr --plan sec/run-1 [--from-json prs.json] [--since <iso>] [--dry-run]
 #    Recover dispatch usage independently of any plan; this does not add task observations
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --transcripts [--since <iso>] [--dry-run]
-# 4. Optional: automatic dispatch start/end on Claude Code (+ shared telemetry submodule)
+# 4. Claude Code hooks (init wires them; run by hand for the telemetry submodule)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status
@@ -140,7 +140,7 @@ Leave task estimates empty in the plan block so `plan register` fills calibrated
 USD ranges. Keep human effort in the board's `tokenomics.effort_days`. A missing calibration cell is a planning gap;
 check `CALIBRATED ... no-cell=0` before dispatching. In-flight hours estimates remain valid and unbudgeted.
 
-Run `install-hooks.mjs` to install both synchronous hooks (only in a consumer project you are authorized to configure).
+`init` wires the hooks; `install-hooks.mjs` re-wires them (only in a consumer project you may configure).
 A settings file that does not parse is never replaced: install and `--remove` stop with `USAGE` (exit 2) and write nothing.
 `--repo <root>` wins over the current folder and `CLAUDE_PROJECT_DIR`, and must name a repository root (a folder inside a
 repository is refused). The hooks are always wired to the target's own copy of the skill; a target without one is refused.

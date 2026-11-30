@@ -100,15 +100,14 @@ what you generate.)*
 
  When seeding a project, create a GitHub issue documenting the onboarding: what was explored, what was generated, what gaps remain.
 
-## Optional delivery tracking (ask, don't assume)
+## Delivery tracking
 
-Ask once whether the team wants **delivery tracking** (cycle time, weekly
-throughput, estimate-vs-actual per task/mission/campaign into the shared
-telemetry submodule). If yes, run `node
-.claude/skills/delivery-monitor/scripts/install-hooks.mjs` (bootstraps the
-telemetry submodule when tokenomics has not, wires the Claude hook) and note
-the decision in the seed report; the tracker also works without the hook
-through the CLI and `backfill --git`.
+Delivery tracking (cycle time, throughput, estimate-vs-actual per
+task/mission/campaign) is on after install: `init` wires the delivery-monitor
+Claude hooks. `init --no-delivery-tracking` switches it off, and later updates
+keep it off. The shared telemetry submodule is an optional step: `node
+.claude/skills/delivery-monitor/scripts/install-hooks.mjs` sets it up when
+tokenomics has not. Note the choice in the seed report.
 
 ## User Communication
 
