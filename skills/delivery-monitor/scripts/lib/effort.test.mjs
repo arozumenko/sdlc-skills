@@ -175,3 +175,72 @@ test('no recorded time gives "no data" shares, and a step without start or end i
   assert.equal(f.rollup().steps_without_span, 1);
   assert.throws(() => effortRollup(f.repo, { since: 'nope' }), /since must be an ISO date/);
 });
+
+test('agent time with no human event: the share is "no data" with its reason, never 0% human; one human event makes it a figure', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'x', refs: ['T1'], from: at('10:00:00'), to: at('10:30:00') });
+  mainStep(f, { session: 'a', human: [], agent: [[at('11:00:00'), at('11:10:00')]] });
+  // A human pair before the period is no event in it.
+  mainStep(f, { session: 'old', human: [['2026-11-01T10:00:00.000Z', '2026-11-01T10:01:00.000Z']], agent: [], msg: 'o' });
+  const e = f.rollup();
+  assert.equal(e.agent_clock_s, 2400); assert.equal(e.human_events, 0); assert.equal(e.human_s, 0);
+  assert.deepEqual(e.shares, { 120: 'no data', 300: 'no data', 900: 'no data' });
+  assert.equal(e.share_reason, 'no human events recorded in the period');
+  assert.equal(e.by_plan[R].share, 'no data'); assert.equal(e.by_plan[R].share_reason, 'no human events recorded in the period');
+  mainStep(f, { session: 'b', human: [[at('11:20:00'), at('11:21:00')]], agent: [], msg: 'y' });
+  const e2 = f.rollup();
+  assert.equal(e2.human_events, 1); assert.equal(e2.by_plan[R].human_events, 1); assert.equal(e2.share_reason, null);
+  near(e2.shares[300], 60 / (60 + 2400));
+  // The first message of a session pairs with itself: an event with no time.
+  mainStep(f, { session: 'c', human: [[at('12:00:00'), at('12:00:00')]], agent: [], msg: 'z' });
+  assert.equal(f.rollup().human_events, 2);
+});
+
+test('nothing recorded: the reason says there is no time at all', (t) => {
+  const e = fixture(t).rollup();
+  assert.equal(e.human_events, 0); assert.equal(e.share_reason, 'no human or agent time recorded in the period');
+});
+
+test('a segment with more intervals than a call can take as arguments is summed without a RangeError', (t) => {
+  const f = fixture(t), n = 150_000, base = Date.parse(at('10:00:00')), iso = (ms) => new Date(ms).toISOString();
+  // Each 2 s: a human message 0.5 s after the previous record, then 1 s of agent work.
+  const human = Array.from({ length: n }, (_, i) => [iso(base + i * 2000 - 500), iso(base + i * 2000)]);
+  const agent = Array.from({ length: n }, (_, i) => [iso(base + i * 2000), iso(base + i * 2000 + 1000)]);
+  mainStep(f, { session: 'big', human, agent });
+  const e = f.rollup();
+  assert.equal(e.agent_clock_s, n); assert.equal(e.human_events, n); assert.equal(e.human_s, n / 2);
+});
+
+test('when prices cannot be read: by_plan is null with the reason, and the period figures are the same', (t) => {
+  const f = fixture(t);
+  mainStep(f, { session: 'a', human: [[at('10:00:00'), at('10:02:00')]], agent: [[at('10:02:00'), at('10:12:00')]] });
+  subagent(f, { agent: 'a1', refs: ['T1'], from: at('10:03:00'), to: at('10:13:00') });
+  const good = f.rollup();
+  assert.ok(good.by_plan[R]);
+  writeFileSync(join(deliveryDir(f.repo), 'prices.json'), '{ not json');
+  const bad = f.rollup();
+  assert.equal(bad.by_plan, null); assert.equal(bad.outside_plans, null);
+  assert.match(bad.by_plan_unavailable, /price/i);
+  for (const k of ['shares', 'share_reason', 'human_events', 'human_s', 'human_s_by_cap', 'agent_clock_s', 'agent_hours_s', 'steps_without_span']) assert.deepEqual(bad[k], good[k], k);
+});
+
+test('a sub-agent whose cost splits across tasks in two plans: each plan\'s clock holds its span once; hours split by task', (t) => {
+  const f = fixture(t), R2 = 'ops/run-2';
+  saveRun(f.repo, { ...f.run, run: R2, campaign_id: 'ops', items: [{ item_id: `${R2}/campaign`, ref: 'ops', level: 'campaign' }, { item_id: `${R2}/t9`, ref: 'T9', level: 'task', parent_item_id: `${R2}/campaign` }] });
+  const from = at('10:00:00'), to = at('10:30:00'), key = 'claude:s:split', meta = { stage: 'build', version: 1 };
+  const owners = [[R, id('T1'), 'T1'], [R, id('T2'), 'T2'], [R2, `${R2}/t9`, 'T9']];
+  for (const [plan, item_id, ref] of owners) {
+    const base = { plan, item_id, ref, source: 'hook', source_record_id: key, agentId: 'split', role: 'js-dev' };
+    f.obs.push(mk({ ...base, event: 'dispatched', at: from, transition_id: `${item_id}/dispatched/split`, meta }));
+    f.obs.push(mk({ ...base, event: 'dispatch_ended', at: to, transition_id: `${item_id}/dispatch_ended/split`, meta: { ...meta, agent: { turns: 3, usage: { m: { input: 2000 } }, cost_usd: 0.002, split: 3 } } }));
+  }
+  f.snaps.push(snapshotFromTranscript({ firstTs: from, lastRecordAt: to, records: 2, complete: true, last_uuid: 'u', messages: { 'split-1': { model: 'm', input: 2000 } }, firstUserText: '' },
+    { session: 's', agent_id: 'split', agent_type: 'js-dev', description: '', now: NOW }));
+  const e = f.rollup();
+  assert.deepEqual(Object.keys(e.by_plan).sort(), [R2, R].sort());
+  assert.equal(e.agent_clock_s, 1800);
+  assert.equal(e.by_plan[R].agent_clock_s, 1800, 'two tasks in one plan: the span once on the plan clock');
+  assert.equal(e.by_plan[R2].agent_clock_s, 1800);
+  near(e.by_plan[R].agent_hours_s, 1200); near(e.by_plan[R2].agent_hours_s, 600);
+  near(e.by_plan[R].agent_hours_s + e.by_plan[R2].agent_hours_s, e.agent_hours_s);
+});

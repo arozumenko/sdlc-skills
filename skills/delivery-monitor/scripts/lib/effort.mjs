@@ -8,7 +8,8 @@
 //   Every interval is clipped to [since, until): a session spanning a period boundary is split, not selected by its start.
 //   human_s and agent_clock_s: intervals merged on the clock across all sessions, so parallel sessions and a duplicated interval
 //   never count twice. agent_hours_s: each step's own time merged, then added up over steps (parallel agents add up).
-//   share at cap c = human ÷ (human + agent clock).
+//   share at cap c = human ÷ (human + agent clock); "no data" when there is agent time but no human event (a transcript with no
+//   human marker must never read as 0% human). human_events: distinct times t of human messages or commands in the period.
 // Ownership follows cost (`stepOwnership`, the mapping `assess` uses): a main segment → its plan; a sub-agent → the tasks
 // `taskCosts` gives its cost to, each 1/n of its hours when n tasks share it (as cost is split), its span on each task's clock;
 // a sub-agent with a plan and no task → the plan; a Codex run → its launch's plan and task. Unbound segments, `codex:*:none` and
@@ -41,11 +42,16 @@ function union(list) {
   return out;
 }
 const seconds = (list) => union(list).reduce((n, [a, b]) => n + (b - a), 0) / 1000;
-const shareOf = (h, a) => (h + a > 0 ? h / (h + a) : NO_DATA);
+export const NO_HUMAN_EVENTS = 'no human events recorded in the period';
+/** The human share, or "no data" with its reason: no time at all, or agent time with no human event behind it. */
+const shareOf = (h, a, events) => (events === 0 ? NO_DATA : h + a > 0 ? h / (h + a) : NO_DATA);
+const shareReason = (h, a, events) => (h + a <= 0 ? 'no human or agent time recorded in the period' : events === 0 ? NO_HUMAN_EVENTS : null);
+/** Appends `xs` to `list` one by one: a spread of a very large array overflows the call stack. */
+const append = (list, xs) => { for (const x of xs) list.push(x); };
 const pairs = (v) => (Array.isArray(v) ? v.map(([a, b]) => [Date.parse(a), Date.parse(b)]).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && a <= b) : []);
 
-/** `{ period, shares: {120, 300, 900}, human_s, human_s_by_cap, agent_clock_s, agent_hours_s, by_plan, outside_plans,
- * steps_without_span, method }`. `human_s` and each plan's `human_s` are at cap 300. `by_plan`: run id → `{ human_s, agent_clock_s,
+/** `{ period, shares: {120, 300, 900}, share_reason, human_events, human_s, human_s_by_cap, agent_clock_s, agent_hours_s, by_plan,
+ * outside_plans, steps_without_span, method }`. `share_reason` says why the shares are "no data" (null when they are figures). `human_s` and each plan's `human_s` are at cap 300. `by_plan`: run id → `{ human_s, agent_clock_s,
  * agent_hours_s, share, items: [{ item_id, ref, agent_clock_s, agent_hours_s }] }`; plans' clock times are each merged on their own
  * and do not add up to the period's. When prices or attribution cannot be read, `by_plan` is null with `by_plan_unavailable`. */
 export function effortRollup(repo, { since = null, until = null } = {}) {
@@ -62,8 +68,9 @@ export function effortRollup(repo, { since = null, until = null } = {}) {
   }
   const human = Object.fromEntries(CAPS.map((c) => [c, []])), clock = [];
   let hours = 0, withoutSpan = 0;
-  const plans = new Map(), outside = { human: [], clock: [], hours: 0 };
-  const plan = (run) => { if (!plans.has(run)) plans.set(run, { human: [], clock: [], hours: 0, items: new Map() }); return plans.get(run); };
+  // Human events by their time, so an interval stored twice (a re-read, a second snapshot) is one event.
+  const events = new Set(), plans = new Map(), outside = { human: [], clock: [], hours: 0, events: new Set() };
+  const plan = (run) => { if (!plans.has(run)) plans.set(run, { human: [], clock: [], hours: 0, events: new Set(), items: new Map() }); return plans.get(run); };
   for (const [key, s] of stored) {
     const kind = stepKind(key);
     let agent;
@@ -73,35 +80,39 @@ export function effortRollup(repo, { since = null, until = null } = {}) {
       if (!Number.isFinite(a) || !Number.isFinite(b) || a > b) { withoutSpan++; continue; }
       const c = clip([a, b], lo, hi); agent = c ? [c] : [];
     }
-    const own = seconds(agent);
-    const capped = Object.fromEntries(CAPS.map((c) => [c, pairs(s.human).map(([p, t]) => clip([Math.max(p, t - c * 1000), t], lo, hi)).filter(Boolean)]));
-    if (!agent.length && !capped[CAPS.at(-1)].length) continue; // the widest cap holds every narrower one
-    for (const c of CAPS) human[c].push(...capped[c]);
-    clock.push(...agent); hours += own;
+    const own = seconds(agent), humanPairs = pairs(s.human);
+    // A human event is counted by its time t; its first message pairs with itself and adds an event but no time.
+    const times = humanPairs.filter(([, t]) => t >= lo && t < hi).map(([, t]) => t);
+    const capped = Object.fromEntries(CAPS.map((c) => [c, humanPairs.map(([p, t]) => clip([Math.max(p, t - c * 1000), t], lo, hi)).filter(Boolean)]));
+    if (!agent.length && !capped[CAPS.at(-1)].length && !times.length) continue; // the widest cap holds every narrower one
+    for (const c of CAPS) append(human[c], capped[c]);
+    append(clock, agent); hours += own; for (const t of times) events.add(t);
     if (!owner) continue;
     const o = owner(key, s), headline = capped[HEADLINE_CAP];
+    const into = (bucket) => { append(bucket.clock, agent); append(bucket.human, headline); for (const t of times) bucket.events.add(t); };
     if (o.items.length) {
       const n = o.items.length;
-      for (const run of new Set(o.items.map((i) => i.plan))) { const p = plan(run); p.clock.push(...agent); p.human.push(...headline); }
+      for (const run of new Set(o.items.map((i) => i.plan))) into(plan(run));
       for (const i of o.items) {
         const p = plan(i.plan); p.hours += own / n;
         if (!p.items.has(i.item_id)) p.items.set(i.item_id, { item_id: i.item_id, ref: i.ref, clock: [], hours: 0 });
-        const it = p.items.get(i.item_id); it.clock.push(...agent); it.hours += own / n;
+        const it = p.items.get(i.item_id); append(it.clock, agent); it.hours += own / n;
       }
-    } else if (o.plan) { const p = plan(o.plan); p.clock.push(...agent); p.human.push(...headline); p.hours += own; }
-    else { outside.clock.push(...agent); outside.human.push(...headline); outside.hours += own; }
+    } else if (o.plan) { const p = plan(o.plan); into(p); p.hours += own; }
+    else { into(outside); outside.hours += own; }
   }
   const agent_clock_s = seconds(clock), human_s_by_cap = Object.fromEntries(CAPS.map((c) => [c, seconds(human[c])]));
   const by_plan = owner ? Object.fromEntries([...plans.keys()].sort().map((run) => {
     const p = plans.get(run), h = seconds(p.human), a = seconds(p.clock);
-    return [run, { human_s: h, agent_clock_s: a, agent_hours_s: p.hours, share: shareOf(h, a),
+    return [run, { human_s: h, human_events: p.events.size, agent_clock_s: a, agent_hours_s: p.hours, share: shareOf(h, a, p.events.size), share_reason: shareReason(h, a, p.events.size),
       items: [...p.items.values()].sort((x, y) => (x.item_id < y.item_id ? -1 : x.item_id > y.item_id ? 1 : 0)).map((it) => ({ item_id: it.item_id, ref: it.ref, agent_clock_s: seconds(it.clock), agent_hours_s: it.hours })) }];
   })) : null;
   return {
-    period, shares: Object.fromEntries(CAPS.map((c) => [c, shareOf(human_s_by_cap[c], agent_clock_s)])),
+    period, shares: Object.fromEntries(CAPS.map((c) => [c, shareOf(human_s_by_cap[c], agent_clock_s, events.size)])),
+    share_reason: shareReason(human_s_by_cap[HEADLINE_CAP], agent_clock_s, events.size), human_events: events.size,
     human_s: human_s_by_cap[HEADLINE_CAP], human_s_by_cap, agent_clock_s, agent_hours_s: hours,
     by_plan, ...(by_plan_unavailable ? { by_plan_unavailable } : {}),
-    outside_plans: owner ? { human_s: seconds(outside.human), agent_clock_s: seconds(outside.clock), agent_hours_s: outside.hours } : null,
+    outside_plans: owner ? { human_s: seconds(outside.human), human_events: outside.events.size, agent_clock_s: seconds(outside.clock), agent_hours_s: outside.hours } : null,
     steps_without_span: withoutSpan, method: EFFORT_METHOD,
   };
 }
