@@ -300,16 +300,27 @@ test('R1: a "chore(skills): …" PR with no linked plan item is left out of P an
   assert.deepEqual(R1.housekeeping.map((h) => h.pr), [5, 9]);
   assert.deepEqual(Object.keys(R1.housekeeping[0]).sort(), ['head', 'merged_at', 'pr', 'title', 'url']);
   assert.deepEqual(R9.housekeeping, R1.housekeeping);
-  assert.match(R1.method, /; left out of P: 2 housekeeping PRs \(title type board, chore, ledgers, tokenomics, docs or ci, and no done plan item linked\); dropped from P:/);
+  assert.match(R1.method, /; left out of P: 2 housekeeping PRs \(title type board, chore, ledgers, tokenomics, docs or ci, and no done event names it\); dropped from P:/);
 });
 
-test('R1: a "chore: …" PR linked to a done plan item stays in P', (t) => {
+test('R1: a "chore: …" PR named by a done event stays in P', (t) => {
   const f = fixture(t);
+  const sha = 'c0ffee'.padEnd(40, '0');
   subagent(f, { agent: 'a1', ref: 'T1' });
-  done(f, 'T1');
-  const { R1, R9 } = f.assess({ prs: [pr(1, 'feat/t1', { title: 'chore: T1 cleanup' })] }).rows;
+  done(f, 'T1', { sha });
+  const { R1, R9 } = f.assess({ prs: [pr(1, 'x/1', { title: 'chore: T1 cleanup', sha })] }).rows;
   assert.equal(R1.denominator, 1); assert.equal(R1.numerator, 1);
   assert.deepEqual(R1.housekeeping, []); assert.equal(R9.denominator, 1);
+});
+
+test('R1: a "board: … T1.1" PR linked only by its title ref is left out as housekeeping and is not in L', (t) => {
+  const f = fixture(t);
+  f.run.items.find((i) => i.item_id === id('T1')).ref = 'T1.1'; saveRun(f.repo, f.run);
+  done(f, 'T1');
+  const { R1, R9 } = f.assess({ prs: [pr(1, 'x/1', { title: 'board: T1.1 stopped re-attach step' }), pr(2, 'feat/t1', { title: 'board: other' })] }).rows;
+  assert.equal(R1.denominator, 0); assert.deepEqual(R1.housekeeping.map((h) => h.pr), [1, 2]);
+  assert.equal(R9.denominator, 0); assert.deepEqual(R9.misses, []); assert.deepEqual(R9.outside, []);
+  assert.deepEqual(R1.misses, []);
 });
 
 test('R1: housekeeping titles match case-insensitively; "choreography:", "fix(chore):" and an untitled PR do not match', (t) => {

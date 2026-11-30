@@ -10,8 +10,9 @@
 //       source_epoch (and close, for a closed plan) covers the merge. gh is asked for PRs merged since the period start; a list
 //       cut at gh's limit that does not reach back to it makes R1 and R9 "no data".
 //       A mission is done when its own done event exists, or it has a non-cancelled task and every such task is done.
-//   Housekeeping = a PR in P whose title starts with a type word (HOUSEKEEPING_TYPES, then `:` or `(`) and that no done plan item
-//       asked for; it is left out of P, so out of R1's denominator and R9's `outside`.
+//   Housekeeping = a PR in P whose title starts with a type word (HOUSEKEEPING_TYPES, then `:` or `(`) and that no done event
+//       names (meta.pr or git_sha). One linked only by branch or title is housekeeping too. It is left out of P, so out of R1's
+//       denominator, L and R9.
 //   A = L with at least one recorded step on the PR's own item (a mission PR: the mission and its tasks) that carries a model and
 //       a cost: a sub-agent step `taskCosts` assigns to that task, or a Codex run whose launch named it. Plan-level steps (a bound
 //       main segment, a Codex launch at plan level) count for R2, not for A.
@@ -226,7 +227,9 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan));
     const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
     const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
-    const done = (run, it) => isDone.has(taskKey(run.run, it.item_id)) || (it.level === 'mission' && (kids => kids.length > 0 && kids.every((c) => isDone.has(taskKey(run.run, c.item_id))))(children(run, it.item_id)));
+    // A mission is done when every non-cancelled task is done, and it has at least one.
+    const allTasksDone = (run, it) => { const kids = children(run, it.item_id); return kids.length > 0 && kids.every((c) => isDone.has(taskKey(run.run, c.item_id))); };
+    const done = (run, it) => isDone.has(taskKey(run.run, it.item_id)) || (it.level === 'mission' && allTasksDone(run, it));
     const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
     // Codex runs with a model and a cost, by the task their launch named. Like a sub-agent step, any start counts: the PR's own
     // work can begin before the period.
@@ -263,8 +266,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     const sinceArg = period.since ? ` --since ${period.since}` : '';
     for (const p of P) {
       const l = link(p), base = { pr: p.number, title: p.title ?? null, head: p.headRefName ?? null, merged_at: new Date(p.mergedAt).toISOString(), url: p.url ?? null };
+      if (isHousekeeping(p.title) && l.how !== 'done event') { housekeeping.push(base); continue; }
       if (!l.items.length) {
-        if (isHousekeeping(p.title)) { housekeeping.push(base); continue; }
         outside.push({ ...base, reason: l.note, backfill: [`${CLI} backfill --pr --plan <run> [--from-json prs.json]`, `${CLI} backfill --git --plan <run> --head <sha>`] });
         continue;
       }
@@ -278,7 +281,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     }
     housekeeping.sort((a, b) => a.pr - b.pr);
     const inP = P.length - housekeeping.length;
-    const housekeepingNote = `; left out of P: ${housekeeping.length} housekeeping PRs (title type ${HOUSEKEEPING_TYPES.slice(0, -1).join(', ')} or ${HOUSEKEEPING_TYPES.at(-1)}, and no done plan item linked)`;
+    const housekeepingNote = `; left out of P: ${housekeeping.length} housekeeping PRs (title type ${HOUSEKEEPING_TYPES.slice(0, -1).join(', ')} or ${HOUSEKEEPING_TYPES.at(-1)}, and no done event names it)`;
     const prSource = [got.source, `default branch ${branch.name} (${branch.source})`];
     const emptyP = P.length ? `every PR merged into ${branch.name} in the period is housekeeping` : `no PR merged into ${branch.name} in the period`;
     R1 = { value: share(A.length, inP), numerator: A.length, denominator: inP,
