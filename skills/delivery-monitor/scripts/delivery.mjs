@@ -494,7 +494,7 @@ function validateProfile(obj, tpl) {
     if (!(k in tpl)) { errs.push(`profile.${k} is not a known key`); continue; }
     const v = obj[k];
     if (['capturePrompts', 'captureRefs', 'captureBranch'].includes(k)) { if (typeof v !== 'boolean') errs.push(`profile.${k} must be boolean`); }
-    else if (['budgetSoftMultiplier', 'budgetHardMultiplier'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
+    else if (['budgetSoftMultiplier', 'budgetHardMultiplier', 'budgetDefaultUsd', 'budgetSessionUsd'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
     else if (k === 'tokenomics') { if (typeof v !== 'string' || !v) errs.push('profile.tokenomics must be a non-empty string'); }

@@ -160,19 +160,18 @@ the next action.
 Profile settings `budgetSoftMultiplier` (default 1) and `budgetHardMultiplier` (default 3) are finite positive numbers;
 hard must be at least soft. Crossings are recorded once per task/threshold, including across `supersedes.item_map`
 renames. The first writer's `cost_at_crossing` stays unchanged. Details: `references/event-model.md`, "Budget events".
-Unreadable evidence lets work proceed and writes one `budget-check-unavailable` diagnostic per session.
+Unreadable evidence lets work proceed and writes one `budget-check-unavailable` diagnostic a session.
 While the latest such diagnostic is at most 7 days old, `status` prints `BUDGET check: OFF since <time> — <reason>` and
-`doctor` prints `budget check: OFF …` as a warning; otherwise both print `ok`. The line clears 7 days after the last failure,
-not when the cause is repaired.
+`doctor` prints `budget check: OFF …` as a warning; otherwise both print `ok`. It clears 7 days after the last failure,
+not on repair.
 
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
-current lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
-`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). A dispatch without a
-named USD task, outside an open plan, or from Codex is unbudgeted and is never refused. Codex coverage includes only
-keys available to the cost projection; this skill does not capture Codex spend. The project total includes ownerless
+lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
+`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Steps with no plan range (a sub-agent outside a budgeted task, a Codex run) fall under `budgetDefaultUsd` (10), each
+main-session segment under `budgetSessionUsd` (250); the report checks them, the runtime never does. The guard refuses only on a plan task range. The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
-Transient per-agent cursors are `.pending-budget-*.json` (ignored by the existing transient patterns). Each is replaced
-by a rename, never rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.
+Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced by a rename, never
+rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.
 
 **Effort calibration (estimate → actual → calibrate).** On Claude Code the dispatch hook prices every finished subagent's tokens
 per model (`references/prices.json`; a project `.agents/telemetry/delivery/prices.json` overrides it) and records the dollar cost
