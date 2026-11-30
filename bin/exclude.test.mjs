@@ -4,7 +4,8 @@
 // earlier install put on disk.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { parseArgs } from "./init.mjs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -42,6 +43,9 @@ test("--exclude designer installs every other feature-development agent and not 
   assert.deepEqual(installed, FD_AGENTS.filter((a) => a !== "designer"));
   assert.doesNotMatch(first.stdout, /agent\s+designer/);
   assert.doesNotMatch(update.stdout, /agent\s+designer/);
+  // The install is uncommitted: the update meets the installer's own output,
+  // overlaid agents included, and replaces it without calling it a local change.
+  assert.doesNotMatch(update.stdout, /kept:|NOT updated/);
   const lock = JSON.parse(readFileSync(join(cwd, ".agents/sdlc-skills.lock.json"), "utf8"));
   assert.deepEqual(lock.excluded, ["designer"]);
   assert.ok(!existsSync(join(cwd, ".agents/memory/designer")), "no briefing seeded for an excluded role");
@@ -65,4 +69,35 @@ test("--exclude designer leaves the role out of config-defaults.sh and the facto
   const block = claude.slice(claude.indexOf("<!-- FACTORY:feature-development START -->"), claude.indexOf("<!-- FACTORY:feature-development END -->"));
   assert.ok(block.length > 0, "the factory block was spliced");
   assert.doesNotMatch(block, /designer/i);
+});
+
+// --exclude rewrites a remembered list, so a slip must not reach the lock: a
+// trailing --exclude would clear it, and `--exclude --update` would save
+// "--update" as an id and drop the update. Both are usage errors; the lock and
+// the project stay as they were. `--exclude ""` still clears on purpose.
+for (const argv of [["--exclude"], ["--exclude", "--update"]]) {
+  test(`init ${argv.join(" ")} is a usage error and leaves the lock alone`, () => {
+    const dir = mkdtempSync(join(tmpdir(), "exclude-usage-"));
+    mkdirSync(join(dir, ".agents"));
+    const lockFile = join(dir, ".agents/sdlc-skills.lock.json");
+    const lock = `${JSON.stringify({ v: 1, excluded: ["designer"] })}\n`;
+    writeFileSync(lockFile, lock);
+    const r = spawnSync(process.execPath, [INIT, "init", "--factory", "feature-development", "--target", "claude", "--yes", ...argv], { cwd: dir, encoding: "utf8", env: isolated(dir) });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /--exclude needs a value/);
+    assert.equal(readFileSync(lockFile, "utf8"), lock, "the remembered list is unchanged");
+    assert.ok(!existsSync(join(dir, ".claude")), "nothing was installed");
+  });
+}
+
+test("parseArgs: --exclude takes the next token as its value, and an empty string clears", () => {
+  assert.deepEqual(parseArgs(["init", "--exclude", "designer,ba", "--update"]).exclude, ["designer", "ba"]);
+  assert.deepEqual(parseArgs(["init", "--exclude", ""]).exclude, []);
+  const trailing = parseArgs(["init", "--update", "--exclude"]);
+  assert.equal(trailing.exclude, null);
+  assert.ok(trailing.usageErrors.length === 1);
+  const flag = parseArgs(["init", "--exclude", "--update"]);
+  assert.equal(flag.update, true, "--update is still read as a flag");
+  assert.equal(flag.exclude, null);
+  assert.ok(flag.usageErrors.length === 1);
 });
