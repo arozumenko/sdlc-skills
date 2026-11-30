@@ -20,34 +20,36 @@ async function loadEngine() {
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
 }
-/** A Codex launch: a Bash command with a line that starts `codex exec`, after an optional `cd <dir> &&` or `cd <dir>;` and any
- * `NAME=value` assignments. A command that only mentions it (`grep 'codex exec' f`, `echo codex exec`) is not one. Read from the
- * command text alone: the folders it names (that `cd`, then `-C`/`--cd` on the `codex exec` line), or null for no launch. */
-const WORD = `"[^"]*"|'[^']*'|[^\\s;&|]+`;
-const CODEX_LAUNCH = new RegExp(`^\\s*(?:cd\\s+(${WORD})\\s*(?:&&|;)\\s*)?(?:\\S[^\\s=]*=\\S+\\s+)*codex\\s+exec\\b(.*)$`);
+/** A Codex launch: `codex exec` (after any `NAME=value` words) at the start of a line or right after `;`, `&&`, `||` or `(`, so also
+ * in a subshell or after other commands. Quoted strings are blanked first, so a command that only mentions it (`grep 'codex exec' f`,
+ * `echo "a; codex exec b"`) is not one. Read from the command text alone: the folders it names (each `cd` earlier on its line, then
+ * `-C`/`--cd`), `$NAME` expanded from the `NAME=value` words of the command; a folder that still holds `$` is null (unknown). */
+const WORD = `"[^"]*"|'[^']*'|[^\\s;&|)]+`;
+const LAUNCH = /(?:^|[;(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*codex\s+exec\b/;
+const CD = new RegExp(`(?:^|[;&|(])\\s*cd\\s+(${WORD})`, 'g'), ASSIGN = new RegExp(`(?:^|[\\s;&|(])([A-Za-z_]\\w*)=(${WORD})`, 'g');
 const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
 function codexLaunch(command) {
   for (const line of command.split('\n')) {
-    const m = CODEX_LAUNCH.exec(line); if (!m) continue;
-    const dirs = m[1] ? [unquote(m[1])] : [], words = m[2].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    const m = LAUNCH.exec(line.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length))); if (!m) continue;
+    const vars = {}; for (const [, k, v] of command.matchAll(ASSIGN)) vars[k] = unquote(v);
+    const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.includes('$') ? null : d; };
+    const dirs = [...line.slice(0, m.index).matchAll(CD)].map((c) => fold(c[1])), words = line.slice(m.index + m[0].length).match(/"[^"]*"|'[^']*'|[^\s;)]+/g) ?? [];
     for (let i = 0; i < words.length; i++) {
-      if ((words[i] === '-C' || words[i] === '--cd') && words[i + 1]) dirs.push(unquote(words[++i]));
-      else if (words[i].startsWith('--cd=')) dirs.push(unquote(words[i].slice(5)));
+      if ((words[i] === '-C' || words[i] === '--cd') && words[i + 1]) dirs.push(fold(words[++i]));
+      else if (words[i].startsWith('--cd=')) dirs.push(fold(words[i].slice(5)));
     }
     return { dirs };
   }
   return null;
 }
 const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' && codexLaunch(payload.tool_input.command) !== null;
-/** The folder a launch runs in: Claude's cwd, then each folder the command names, in order (`~` is the home folder). */
+/** The folder a launch runs in: Claude's cwd, then each folder the command names, in order; null where one is unknown. */
 function launchCwd(payload) {
   let at = typeof payload.cwd === 'string' ? payload.cwd : null;
-  for (const d of codexLaunch(payload.tool_input.command).dirs) {
-    if (d === '~' || d.startsWith('~/')) at = join(homedir(), d.slice(1));
-    else at = isAbsolute(d) ? d : at == null ? null : resolve(at, d);
-  }
+  for (const d of codexLaunch(payload.tool_input.command).dirs) at = d === null ? null : isAbsolute(d) ? d : at == null ? null : resolve(at, d);
   return at;
 }
+export { codexLaunch, launchCwd };
 /** The fast guard, from the payload alone: an Agent/Task dispatch, a Codex launch or a subagent's call, on Claude, with a session. A
  * subagent's SubagentHandback is exempt: it ends the run and is the only way its report reaches the caller, so refusing
  * it after a stop loses the report and makes the caller retry, which costs more than the stop saved. */

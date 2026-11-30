@@ -28,6 +28,15 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
   `ledgers`, `tokenomics`, `docs` or `ci` (then `:` or `(`) and no done event names them, and lists them. A mission
   counts as done only when it has its own done event or all its non-cancelled tasks are done.
 
+### Fixes
+
+- `delivery-monitor`: a folder inside a git submodule (such as `.agents/telemetry`) now counts as the project that
+  contains it. Before, a hook run from there looked for its plan in the submodule's git directory, found none, and
+  could write a stray ledger under `.git/modules`.
+- `delivery-monitor`: the Codex launch detector now takes `codex exec` inside a subshell, after other commands on the
+  same line, and follows `$VAR` folders set in the command. A folder it cannot work out is recorded as unknown
+  instead of as a wrong path.
+
 ## 0.3.1 - 2026-11-23
 
 Install it with `npx github:arozumenko/sdlc-skills#v0.3.1 init …`. Three fixes found while the first tagged version
