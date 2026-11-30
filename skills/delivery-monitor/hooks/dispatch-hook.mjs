@@ -217,10 +217,11 @@ function alreadyDiagnosed(file, kind, session, agentId) {
 const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-unavailable']);
 // `stop-hook-failed` is the stop handler's own failure for one agent: a resumed agent stops again and fails the same way.
 // `main-session-capture-failed` has no agent id, so it is once per session: the session Stop fires every turn.
-// For both kinds "once" means at most once within the recent diagnostics window: `alreadyDiagnosed` scans only the last 1 MiB
+// `stop-without-transcript`: the host fires SubagentStop again for the same agent id with no run behind it.
+// For these kinds "once" means at most once within the recent diagnostics window: `alreadyDiagnosed` scans only the last 1 MiB
 // of the file, so after more than that of other lines the same agent's line is written again. No marker is kept on disk for
 // this rare case; a repeated line only raises a count.
-const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed', 'main-session-capture-failed']);
+const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed', 'main-session-capture-failed', 'stop-without-transcript']);
 export function diagnose(repo, slug, kind, payload, detail, now, { lockRetry } = {}) {
   try {
     const write = () => {
