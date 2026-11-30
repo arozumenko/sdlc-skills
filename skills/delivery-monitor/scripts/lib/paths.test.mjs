@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, existsSync, utimesSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, existsSync, utimesSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveOwnerRepo, ownerRepo, deliveryDir, encodeSegment, decodeSegment, runPath, eventsPath, sessionPath, withLock, nowIso, sha256, whoAmI, cliError, isInputError } from './paths.mjs';
+import { resolveOwnerRepo, ownerRepo, deliveryDir, encodeSegment, decodeSegment, runPath, eventsPath, sessionPath, withLock, retryBusy, sleepMs, nowIso, sha256, whoAmI, cliError, isInputError } from './paths.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'dm-paths-'));
 
@@ -52,6 +52,27 @@ test('withLock: mkdir lock, LOCK-BUSY while fresh, reclaimed when stale', () => 
   utimesSync(join(deliveryDir(repo), '.lock'), old, old);
   withLock(repo, () => { ran++; }, { now: Date.now() });
   assert.equal(ran, 2);
+});
+
+test('retryBusy: a lock released within the retry window runs fn; one held through every retry is still LOCK-BUSY', () => {
+  const repo = tmp(), lock = join(deliveryDir(repo), '.lock');
+  mkdirSync(lock, { recursive: true });
+  let waits = 0;
+  const released = retryBusy(() => withLock(repo, () => 'ran'), { sleep: () => { waits++; if (waits === 2) rmSync(lock, { recursive: true }); } });
+  assert.equal(released, 'ran'); assert.equal(waits, 2);
+  mkdirSync(lock, { recursive: true }); waits = 0;
+  assert.throws(() => retryBusy(() => withLock(repo, () => 'ran'), { sleep: () => { waits++; } }), (e) => e.code === 'LOCK-BUSY');
+  assert.equal(waits, 5, 'five retries, then the error');
+  // Any other error is not retried.
+  waits = 0; assert.throws(() => retryBusy(() => { throw new Error('boom'); }, { sleep: () => { waits++; } }), /boom/); assert.equal(waits, 0);
+});
+
+test('sleepMs blocks for about the time asked, without a busy loop', () => {
+  const t = process.hrtime.bigint(), cpu = process.cpuUsage();
+  sleepMs(40);
+  const ms = Number(process.hrtime.bigint() - t) / 1e6, used = process.cpuUsage(cpu);
+  assert.ok(ms >= 35, `slept ${ms} ms`);
+  assert.ok((used.user + used.system) / 1000 < ms / 2, 'the wait does not spin the CPU');
 });
 
 test('nowIso, sha256, cliError, whoAmI', () => {

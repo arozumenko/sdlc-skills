@@ -2,7 +2,7 @@
 // recorder that writes what it read as a delta snapshot to the dispatch store, under `claude:<session>:main.<segment>`.
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deliveryDir, sha256 } from './paths.mjs';
+import { deliveryDir, retryBusy, sha256 } from './paths.mjs';
 import { sessionRun } from './plan.mjs';
 import { ingestDispatch, snapshotFromTranscript } from './dispatches.mjs';
 import { usageRecord } from './transcript-usage.mjs';
@@ -82,8 +82,9 @@ export function readMainDelta(path, cursor = {}) {
 /** Records what the main session did since its last Stop. The key's segment is the plan bound to the session at this Stop
  * (first 8 hex of sha256 of the run id), else `unbound`: a session with no plan is recorded, never dropped. The snapshot is a
  * delta (only messages read now; `reduce` unions message ids per key and joins intervals), with no refs, so attribution never
- * gives it a task. The cursor advances only after the snapshot is stored, so a failed write is read again at the next Stop. */
-export function recordMainSession(repo, { session, transcriptPath, now = Date.now() }) {
+ * gives it a task. The cursor advances only after the snapshot is stored, so a failed write is read again at the next Stop. A
+ * busy lock (a parallel Stop or hook) is retried a few times first (`lockRetry`, see `retryBusy`). */
+export function recordMainSession(repo, { session, transcriptPath, now = Date.now(), lockRetry }) {
   const dir = deliveryDir(repo), file = join(dir, `.pending-main-${sha256(String(session))}.json`);
   let cursor = {}; try { cursor = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { /* first Stop of the session */ }
   const delta = readMainDelta(transcriptPath, cursor);
@@ -92,7 +93,7 @@ export function recordMainSession(repo, { session, transcriptPath, now = Date.no
   const wrote = Object.keys(delta.messages).length > 0 || delta.human.length > 0 || delta.agent.length > 0;
   if (wrote) {
     const { prompts, ...snap } = snapshotFromTranscript({ firstTs: delta.firstTs, lastRecordAt: delta.lastTs, records: delta.records, complete: !delta.torn, torn: delta.torn, last_uuid: delta.last_uuid, messages: delta.messages }, { session, agent_id, agent_type: 'orchestrator', repo, now });
-    ingestDispatch(repo, { ...snap, branch: null, human: delta.human, agent: delta.agent });
+    retryBusy(() => ingestDispatch(repo, { ...snap, branch: null, human: delta.human, agent: delta.agent }), lockRetry);
   }
   mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(delta.cursor)); renameSync(tmp, file);

@@ -5,7 +5,7 @@
 import { realpathSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deliveryDir, nowIso, sha256, whoAmI, ownerRepo, resolveOwnerRepo, withLock } from '../scripts/lib/paths.mjs';
+import { deliveryDir, nowIso, retryBusy, sha256, whoAmI, ownerRepo, resolveOwnerRepo, withLock } from '../scripts/lib/paths.mjs';
 import { associate, wordHit } from '../scripts/lib/associate.mjs';
 import { writeBinding } from '../scripts/lib/history.mjs';
 import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
@@ -221,7 +221,7 @@ const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-u
 // of the file, so after more than that of other lines the same agent's line is written again. No marker is kept on disk for
 // this rare case; a repeated line only raises a count.
 const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed', 'main-session-capture-failed']);
-export function diagnose(repo, slug, kind, payload, detail, now) {
+export function diagnose(repo, slug, kind, payload, detail, now, { lockRetry } = {}) {
   try {
     const write = () => {
       mkdirSync(deliveryDir(repo), { recursive: true });
@@ -231,7 +231,7 @@ export function diagnose(repo, slug, kind, payload, detail, now) {
       appendFileSync(file, `${JSON.stringify({ at: nowIso(now), kind, session: payload.session_id ?? null, agent_id: payload.agent_id ?? null, detail })}\n`);
       return kind;
     };
-    return kind === 'budget-check-unavailable' ? withLock(repo, write) : write();
+    return kind === 'budget-check-unavailable' ? retryBusy(() => withLock(repo, write), lockRetry) : write();
   } catch { /* best effort */ }
   return kind;
 }
@@ -348,12 +348,12 @@ export function handleStop(payload, options = {}) {
 }
 
 /** Claude Stop: the main session is a step. Records only; it never decides, prints nothing, and a failure leaves a diagnostic. */
-export function handleSessionStop(payload, { repo, now = Date.now() } = {}) {
+export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry } = {}) {
   try {
     if (!payload?.session_id) return null;
     repo = resolveOwnerRepo(repo ?? ownerRepo(payload));
     if (!payload.transcript_path) throw new Error('Stop payload has no transcript_path');
-    return recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now });
+    return recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
   } catch (e) {
     try { const r = resolveOwnerRepo(repo ?? ownerRepo(payload ?? {})); diagnose(r, whoAmI(r).slug, 'main-session-capture-failed', payload ?? {}, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }
     return null;

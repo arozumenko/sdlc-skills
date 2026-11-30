@@ -163,9 +163,9 @@ export function readDispatches(repo) {
   return result;
 }
 
-function append(repo, record) {
+function append(repo, record, slug = whoAmI(repo).slug) {
   mkdirSync(deliveryDir(repo), { recursive: true });
-  const path = join(deliveryDir(repo), `dispatches-${whoAmI(repo).slug}.jsonl`);
+  const path = join(deliveryDir(repo), `dispatches-${slug}.jsonl`);
   // Preserve a prior torn final line as its own malformed line instead of joining the next valid snapshot onto it.
   let separator = '';
   if (existsSync(path)) {
@@ -183,8 +183,8 @@ export function ingestDispatch(repo, snapshot, { index = null, dryRun = false } 
   if (index?.tombstones.has(snapshot.dispatch_key)) return { result:'tombstoned' };
   const known = index?.keys.get(snapshot.dispatch_key);
   if (known?.has(digest)) return { result:'unchanged' };
-  const write = () => { if (!dryRun) append(repo, compact(snapshot)); };
-  if (dryRun) write(); else withLock(repo, write);
+  // Who the user is costs two git processes: resolved before the lock, so the lock is held only for the append.
+  if (!dryRun) { const slug = whoAmI(repo).slug; withLock(repo, () => append(repo, compact(snapshot), slug)); }
   if (index) { if (!known) index.keys.set(snapshot.dispatch_key,new Set()); index.keys.get(snapshot.dispatch_key).add(digest); }
   return {result:'ingested'};
 }
@@ -201,11 +201,13 @@ export function dispatchIndex(store) {
 
 export function tombstone(repo, key, reason, { now = Date.now() } = {}) {
   const record = { v: 'dispatch.v2', dispatch_key: key, retracted: true, reason, at: nowIso(now) }; check(record);
-  return withLock(repo, () => { if (readDispatches(repo).tombstones.has(key)) return { result: 'unchanged' }; append(repo, record); return { result: 'tombstoned' }; });
+  const slug = whoAmI(repo).slug;
+  return withLock(repo, () => { if (readDispatches(repo).tombstones.has(key)) return { result: 'unchanged' }; append(repo, record, slug); return { result: 'tombstoned' }; });
 }
 export function gap(repo, key, { now = Date.now() } = {}) {
   const record = { v: 'dispatch.v2', dispatch_key: key, gap: true, at: nowIso(now) }; check(record);
-  return withLock(repo, () => { append(repo, record); return { result: 'ingested' }; });
+  const slug = whoAmI(repo).slug;
+  return withLock(repo, () => { append(repo, record, slug); return { result: 'ingested' }; });
 }
 
 function add(acc, model, usage) {

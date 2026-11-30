@@ -87,3 +87,17 @@ export function withLock(repo, fn, { staleMs = 60000, now = Date.now() } = {}) {
   }
   try { return fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+const WAIT = new Int32Array(new SharedArrayBuffer(4));
+/** A synchronous wait that does not spin: the thread sleeps on a value nobody changes. */
+export const sleepMs = (ms) => { Atomics.wait(WAIT, 0, 0, ms); };
+/** Runs `fn`, retrying it while the lock is busy: up to `tries` retries, `waitMs` apart. For hook paths that write once per event
+ * (the main-session Stop, a Codex launch), where a write lost to a parallel hook is never written again. Any other error, and
+ * LOCK-BUSY after the last retry, is thrown to the caller, which writes its diagnostic then. `fn` must write nothing before it
+ * takes the lock, so a retry never writes twice. */
+export function retryBusy(fn, { tries = 5, waitMs = 40, sleep = sleepMs } = {}) {
+  for (let left = tries; ; left--) {
+    try { return fn(); } catch (e) { if (e?.code !== 'LOCK-BUSY' || left <= 0) throw e; }
+    sleep(waitMs);
+  }
+}

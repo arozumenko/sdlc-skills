@@ -10,11 +10,11 @@ import { fileURLToPath } from 'node:url';
 // Run as the hook, the entry reads the payload first and loads the engine only for such a call. Imported as a module, the
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
-  deliveryDir, ownerRepo, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch;
+  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch;
 async function loadEngine() {
   ({ bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
-  ({ deliveryDir, ownerRepo, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
+  ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
@@ -29,7 +29,7 @@ const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof paylo
 const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || isCodexLaunch(payload)) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
 
 const decision = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-export function handleBudget(payload, { repo, now = Date.now() } = {}) {
+export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
   if (!concernsBudget(payload)) return {};
   let slug;
@@ -50,15 +50,15 @@ export function handleBudget(payload, { repo, now = Date.now() } = {}) {
     const writeCache = (value) => { const tmp = `${cache}.${process.pid}.tmp`; try { writeFileSync(tmp, JSON.stringify(value)); renameSync(tmp, cache); } catch (e) { rmSync(tmp, { force: true }); throw e; } };
     // A Codex launch in a bound session is recorded before the run, on the single task its command names (with or without a USD
     // range), else on the plan's campaign item; then a task with a USD range gets the pre-dispatch check. A subagent's launch goes
-    // on to its own in-run check.
+    // on to its own in-run check. The launch is written once, at this call: a busy lock is retried before it is lost.
     if (isCodexLaunch(payload)) {
       const match = resolveRefs(run, { description: payload.tool_input.command, firstUserText: '' });
       const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null;
-      const { id } = recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: payload.cwd, now });
+      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: payload.cwd, now }), lockRetry);
       if (budgetedItem(task)) {
         const launchCost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
         if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');
-        const result = recordBudget(repo, { run, item: task, cost: launchCost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
+        const result = retryBusy(() => recordBudget(repo, { run, item: task, cost: launchCost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now }), lockRetry);
         if (result.stopped) return decision(result.reason);
       }
       if (!payload.agent_id) return {};
@@ -125,7 +125,7 @@ export function handleBudget(payload, { repo, now = Date.now() } = {}) {
     if (state && ['Agent', 'Task'].includes(payload.tool_name)) return handleBudget({ ...payload, agent_id: null, agent_type: null }, { repo, now });
     return {};
   } catch (e) {
-    try { repo ??= ownerRepo(payload, process.env); slug ??= whoAmI(repo).slug; diagnose(repo, slug, 'budget-check-unavailable', payload, String(e.message), now); } catch { /* diagnostics are best effort */ }
+    try { repo ??= ownerRepo(payload, process.env); slug ??= whoAmI(repo).slug; diagnose(repo, slug, 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); } catch { /* diagnostics are best effort */ }
     return {};
   }
 }

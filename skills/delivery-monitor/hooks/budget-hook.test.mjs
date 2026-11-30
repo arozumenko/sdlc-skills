@@ -326,6 +326,17 @@ test('a codex launch for a task above the guard threshold is refused, with a pre
  assert.equal(denied(r),true);assert.equal(r.hookSpecificOutput.permissionDecisionReason,'T: task cost USD 9.01 exceeds the budget guard threshold USD 9');
  assert.equal(denied(hook(f,launch(f,'codex exec "Build U"','toolu_10'))),false,'another task is not refused');
 });
+test('a busy lock released within the retry window: the codex launch is recorded and no budget-check-unavailable is written',async()=>{
+ const {handleBudget}=await import('./budget-hook.mjs');
+ const f=fixture(),lock=join(f.d,'.lock');mkdirSync(lock);
+ let waits=0;
+ assert.deepEqual(handleBudget(launch(f,'codex exec "Build T"','toolu_l'),{repo:f.repo,now:NOW,lockRetry:{sleep:()=>{if(++waits===2)rmSync(lock,{recursive:true});}}}),{});
+ assert.equal(waits,2);assert.deepEqual(launches(f).map(o=>o.source_record_id),['codex-launch:s:toolu_l']);assert.equal(unavailable(f),0);
+ // Held through every retry: the launch is lost, on record (the diagnostic retries the lock too; released before its first retry).
+ mkdirSync(lock);waits=0;
+ assert.deepEqual(handleBudget(launch(f,'codex exec "Build U"','toolu_m'),{repo:f.repo,now:NOW,lockRetry:{sleep:()=>{if(++waits===6)rmSync(lock,{recursive:true});}}}),{});
+ assert.equal(waits,6);assert.equal(launches(f).length,1);assert.equal(unavailable(f),1);
+});
 test('Bash "grep \'codex exec\' f" and "echo codex exec" are not launches',()=>{
  const f=fixture();
  for(const command of ["grep 'codex exec' f",'echo codex exec','git log --grep="codex exec"','mycodex exec x','codex execute','# codex exec']) assert.deepEqual(hook(f,launch(f,command)),{},command);

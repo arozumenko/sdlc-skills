@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -211,6 +211,27 @@ test('the Stop hook never fails the host: a capture failure is a main-session-ca
   assert.equal(handleSessionStop({ session_id: 'S', transcript_path: join(repo, 'missing.jsonl'), cwd: repo }, { repo, now: NOW }), null);
   assert.equal(readDiagnostics(repo)['main-session-capture-failed'], 1);
   assert.equal(readDiagnostics(repo).malformed, 0);
+});
+
+test('a busy lock released within the retry window: the main session is recorded and no diagnostic is written', () => {
+  const repo = repoOf(), p = transcript([H(0), A('m1', 5)]), lock = join(deliveryDir(repo), '.lock');
+  mkdirSync(lock);
+  let waits = 0;
+  const r = handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW, lockRetry: { sleep: () => { if (++waits === 2) rmSync(lock, { recursive: true }); } } });
+  assert.equal(r?.wrote, true); assert.equal(waits, 2);
+  assert.deepEqual(mainKeys(repo).map(([k]) => k), ['claude:S:main.unbound']);
+  assert.equal(readDiagnostics(repo)['main-session-capture-failed'] ?? 0, 0);
+});
+
+test('a lock held through every retry: one main-session-capture-failed diagnostic, and the turn is read again at the next Stop', () => {
+  const repo = repoOf(), p = transcript([H(0), A('m1', 5)]), lock = join(deliveryDir(repo), '.lock');
+  mkdirSync(lock);
+  let waits = 0;
+  assert.equal(handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW, lockRetry: { sleep: () => { waits++; } } }), null);
+  assert.equal(waits, 5); assert.equal(readDiagnostics(repo)['main-session-capture-failed'], 1);
+  rmSync(lock, { recursive: true });
+  assert.equal(handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW + 1000 })?.wrote, true);
+  assert.deepEqual(mainKeys(repo).map(([k]) => k), ['claude:S:main.unbound']);
 });
 
 test('dispatch-hook.mjs --session-stop records the main session, prints nothing and exits 0', () => {
