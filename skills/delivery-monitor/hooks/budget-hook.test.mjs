@@ -410,6 +410,8 @@ test('the launch detector: shapes it takes, with the folders after expansion, an
  assert.deepEqual(dirs('cd /p/.worktrees/t3 && git branch --show-current && codex exec -m m "Build T"'),['/p/.worktrees/t3']);
  assert.deepEqual(dirs('cd /p && X=1 && codex exec -m m "Build T"'),['/p']);
  assert.deepEqual(dirs('codex exec -C $UNSET_VAR "Build T"'),[null]);
+ assert.deepEqual(dirs('T=/a; (codex exec -C $T)'),['/a']);
+ assert.deepEqual(dirs('T=/a; (cd /b; codex exec -C $T)'),['/b','/a']);
  assert.equal(launchCwd({cwd:'/base',tool_input:{command:'codex exec -C $UNSET_VAR "Build T"'}}),null);
  assert.equal(launchCwd({cwd:'/base',tool_input:{command:'T=/abs/wt; codex exec -C ${T} "Build T"'}}),'/abs/wt');
  for(const c of ['echo codex exec',"grep 'codex exec' f",'echo "a; codex exec b"']) assert.equal(codexLaunch(c),null,c);

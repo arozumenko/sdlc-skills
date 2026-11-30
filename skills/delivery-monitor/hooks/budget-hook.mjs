@@ -33,7 +33,7 @@ function codexLaunch(command) {
     const m = LAUNCH.exec(line.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length))); if (!m) continue;
     const vars = {}; for (const [, k, v] of command.matchAll(ASSIGN)) vars[k] = unquote(v);
     const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.includes('$') ? null : d; };
-    const dirs = [...line.slice(0, m.index).matchAll(CD)].map((c) => fold(c[1])), words = line.slice(m.index + m[0].length).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    const dirs = [...line.slice(0, m.index).matchAll(CD)].map((c) => fold(c[1])), words = line.slice(m.index + m[0].length).match(/"[^"]*"|'[^']*'|[^\s;)]+/g) ?? [];
     for (let i = 0; i < words.length; i++) {
       if ((words[i] === '-C' || words[i] === '--cd') && words[i + 1]) dirs.push(fold(words[++i]));
       else if (words[i].startsWith('--cd=')) dirs.push(fold(words[i].slice(5)));
