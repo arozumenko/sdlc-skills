@@ -18,6 +18,11 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
   delivery tracking choice.
 - `--exclude <ids>` skips agents or skills on this and later runs. It never deletes what is already installed.
 
+### Added
+
+- `delivery-monitor report --assess --since <iso> --until <iso>`: a Markdown evidence report for EPAM Level 4 and Advanced over
+  a period of at most one month. It imports Codex runs first.
+
 ## 0.3.1 - 2026-11-23
 
 Install it with `npx github:arozumenko/sdlc-skills#v0.3.1 init …`. Three fixes found while the first tagged version

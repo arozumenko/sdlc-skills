@@ -55,7 +55,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs status
 node .claude/skills/delivery-monitor/scripts/delivery.mjs spend [--since <iso>] [--until <iso>] [--by plan] [--json]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs doctor
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--out <f>] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
-#    EPAM Level 4 evidence (R1–R10, A1–A7), period at most one month
+#    EPAM Level 4 evidence (R1–R10, A1–A7), period ≤ one month; imports Codex runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
 # 6. Optional: manually rebuild or inspect calibration (plan register rebuilds it automatically)
 node .claude/skills/delivery-monitor/scripts/delivery.mjs calibrate [--dry-run] [--json] [--half-life 42]
@@ -168,11 +168,11 @@ not on repair.
 
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
 lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
-`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile settings for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
-`budgetSessionUsd` (250) per main-session segment. Never enforced at runtime: the guard refuses only on a plan task range. The project total includes ownerless
+`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile limits for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
+`budgetSessionUsd` (250) per main-session segment. `report --assess` checks them; nothing at runtime does (the guard refuses only on a plan task range). The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
-Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced by a rename, never
-rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.
+Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced
+only by a rename; one that does not parse is treated as absent and the dispatch is evaluated again.
 
 **Effort calibration (estimate → actual → calibrate).** On Claude Code the dispatch hook prices every finished subagent's tokens
 per model (`references/prices.json`; a project `.agents/telemetry/delivery/prices.json` overrides it) and records the dollar cost
