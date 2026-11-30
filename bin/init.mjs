@@ -80,6 +80,7 @@ import {
 import { buildItemIndex, resolveItem, catalogIds, itemKnown } from "./lib/item-resolver.mjs";
 import { extractSkillMdName } from "./lib/skill-md.mjs";
 import { CORE_HOOK_FILES, CORE_HOOK_EXE, expectedCoreHookSpec } from "./lib/core-hook-spec.mjs";
+import { LOCK_FILE, readLock, writeLock, mergeLock, packageInfo } from "./lib/lock.mjs";
 import { execSync, execFileSync } from "child_process";
 import { homedir, userInfo } from "os";
 
@@ -301,6 +302,9 @@ function parseSkillDescription(skillMdPath) {
 // agents declare. Returns { localAgents, extraSkillIds } and mutates
 // args.agents to include the factory's shared agents.
 async function applyFactory(factory, args, catalog) {
+  // --exclude (or the lock's remembered list): these ids get no agent, no
+  // overlay, no briefing, and the skills only they declare are not installed.
+  const excluded = new Set(args.excluded || []);
   // ----- Flat dev-role selection (feature-development-style factories) -----
   // When the manifest declares devRoles, the install roster is
   // coreAgents ∪ (picked dev roles). Selection is a flat, unrestricted
@@ -344,6 +348,8 @@ async function applyFactory(factory, args, catalog) {
       selected = sel.roles;
       if (sel.implicit) console.log(implicitSelectionWarning(factory, selected));
     }
+    // An excluded dev role's platform must not tune the core roles either.
+    selected = selected.filter((r) => !excluded.has(r));
     // Dev roles install ONLY as factory-local agents — clear them from the global
     // --agents path so they aren't also resolved against the global catalog. For
     // a devRoles factory factory.agents is [], so the legacy union below is a no-op.
@@ -367,6 +373,18 @@ async function applyFactory(factory, args, catalog) {
       `  Roster: ${factory.coreAgents.length} core + ${selected.length} dev role(s)` +
         (selected.length ? ` (${selected.join(", ")})` : " (none selected)")
     );
+  }
+
+  const excludedAgents = [...new Set([...factory.localAgents, ...factory.agents])].filter((a) => excluded.has(a));
+  if (excludedAgents.length) {
+    factory.localAgents = factory.localAgents.filter((a) => !excluded.has(a));
+    factory.agents = factory.agents.filter((a) => !excluded.has(a));
+    for (const role of excludedAgents) {
+      delete factory.skillOverlays[role];
+      delete factory.briefings[role];
+      if (factory._resolvedBriefings) delete factory._resolvedBriefings[role];
+    }
+    console.log(`  Roster: ${excludedAgents.join(", ")} excluded`);
   }
 
   const unknownShared = factory.agents.filter((a) => !catalog.agents.includes(a));
@@ -479,6 +497,14 @@ async function applyFactory(factory, args, catalog) {
   }
   // Skills that were declared somewhere but, after overlays, no agent needs.
   const droppable = new Set([...allDeclared].filter((s) => !neededByAny.has(s)));
+
+  // Skills an excluded agent declares that nothing else in this run needs: no
+  // remaining agent, not the factory's own skills list, not an explicit --skills.
+  // The factory's localSkills list names them too, so drop them from it here.
+  const keepAnyway = new Set([...neededByAny, ...factory.skills, ...(args.skills || [])]);
+  const excludedOnly = new Set();
+  for (const a of excludedAgents) for (const s of declaredOf(a)) if (!keepAnyway.has(s)) excludedOnly.add(s);
+  factory.localSkills = factory.localSkills.filter((s) => !excludedOnly.has(s) && !excluded.has(s));
 
   // Skills satisfied by localSkills install from the factory dir, not from the
   // global catalog — strip them before partitioning so they aren't flagged as
@@ -1693,6 +1719,8 @@ export function parseArgs(argv) {
     symlink: false, // external skills: copy by default, symlink from cache if true
     interactive: false, // --interactive: pick quality-architect specialists/connectors/MCPs via a menu
     mcp: null, // --mcp <ids>: write these MCP servers non-interactively, in each target's native form
+    exclude: null, // --exclude <ids>: agent/skill ids to skip; null = keep the lock's list, [] = clear it
+    noDeliveryTracking: false, // --no-delivery-tracking: recorded as "off" in the lock
     unknown: [], // unrecognized tokens — guarded in main() so a typo/quoting slip doesn't silently install the full catalog
   };
   for (let i = 0; i < argv.length; i++) {
@@ -1710,6 +1738,8 @@ export function parseArgs(argv) {
     else if (a === "--skills") out.skills = splitList(argv[++i]);
     else if (a === "--target") out.targets = splitList(argv[++i]);
     else if (a === "--mcp") out.mcp = splitList(argv[++i]);
+    else if (a === "--exclude") out.exclude = splitList(argv[++i]);
+    else if (a === "--no-delivery-tracking") out.noDeliveryTracking = true;
     else if (a === "--help" || a === "-h") {
       printHelp();
       process.exit(0);
@@ -1753,6 +1783,11 @@ function printHelp() {
     --agents <a,b,c|all>       Install only these agents (or all)
     --skills  <a,b,c|all>      Install only these skills (or all)
     --target <claude,cursor,…> Limit IDE targets (default: all detected; unattended runs warn without it, a future version will require it)
+    --exclude <a,b,c>          Skip these agents (and the skills only they need)
+                               or skills. Remembered in .agents/sdlc-skills.lock.json,
+                               so later runs skip them too; --exclude "" clears
+                               the list. Never deletes what is already installed.
+    --no-delivery-tracking     Record delivery tracking as off in the lock file
     --update                   Overwrite existing installs
     --force                    With --update: also replace items that have local changes
     --interactive, -i          Menu to pick optional MCP servers (and, for
@@ -2645,6 +2680,10 @@ async function interactivePick(catalog, args) {
     }
     agentsSelection = args.agents;
   }
+  // Excluded agents leave the list before their skills are inferred from it.
+  const excludedIds = new Set(args.excluded || []);
+  const notExcluded = (id) => !excludedIds.has(id.slice(id.indexOf("/") + 1));
+  if (agentsSelection && excludedIds.size) agentsSelection = agentsSelection.filter(notExcluded);
 
   // Resolve skills with awareness of externals from skills.json. An
   // explicit --skills list may contain both monorepo ids (installed by
@@ -2681,7 +2720,7 @@ async function interactivePick(catalog, args) {
   }
 
   if (args.all) {
-    if (agentsSelection === null) agentsSelection = catalog.agents;
+    if (agentsSelection === null) agentsSelection = catalog.agents.filter(notExcluded);
     if (skillsSelection === null) skillsSelection = catalog.skills;
   } else if (agentsSelection === null && skillsSelection === null) {
     if (args.mcp && args.mcp.length) {
@@ -2694,7 +2733,7 @@ async function interactivePick(catalog, args) {
       console.log(
         "\n  No --agents / --skills specified. Installing full catalog.\n  (Use --agents or --skills to narrow.)"
       );
-      agentsSelection = catalog.agents;
+      agentsSelection = catalog.agents.filter(notExcluded);
       skillsSelection = catalog.skills;
     }
   } else {
@@ -3288,7 +3327,7 @@ async function main() {
   // into one shell token). A loud error beats the wrong install.
   if (args.unknown.length) {
     console.error(`\n  ! Unrecognized argument(s): ${args.unknown.map((t) => `"${t}"`).join(", ")}`);
-    console.error(`    Known flags: --agents <list> | --skills <list> | --factory <id> | --target <list> | --all | --update | --symlink | --yes`);
+    console.error(`    Known flags: --agents <list> | --skills <list> | --factory <id> | --target <list> | --exclude <list> | --all | --update | --symlink | --yes`);
     console.error(`    Pass each flag and its value as SEPARATE tokens (e.g. \`--factory feature-development\`, not \`"--factory feature-development"\`).`);
     console.error(`    To install the entire catalog on purpose, use --all.\n`);
     process.exit(1);
@@ -3304,9 +3343,22 @@ async function main() {
     process.exit(1);
   }
 
+  // The previous install record. Its exclusions apply unless --exclude is given.
+  const prevLock = readLock(CWD);
+  if (!prevLock && existsSync(join(CWD, LOCK_FILE))) {
+    console.error(`  ! ${LOCK_FILE} is not a readable v1 lock — ignoring it; this run rewrites it.`);
+  }
+  args.excluded = args.exclude ?? (prevLock && Array.isArray(prevLock.excluded) ? prevLock.excluded : []);
+
   const catalog = loadCatalog();
 
   console.log("\n  sdlc-skills — SDLC agents and skills for AI coding assistants\n");
+  if (args.excluded.length) {
+    const from = args.exclude ? "--exclude" : `${LOCK_FILE}; --exclude "" clears it`;
+    console.log(`  Excluded: ${args.excluded.join(", ")} (from ${from})`);
+    const unknown = args.excluded.filter((id) => !itemKnown(catalog.index, "agents", id) && !itemKnown(catalog.index, "skills", id) && !registryEntry(catalog.registry, id));
+    if (unknown.length) console.error(`  ! --exclude names no known agent or skill: ${unknown.join(", ")}`);
+  }
   console.log(
     `  Catalog: ${catalog.agents.length} agent(s), ${catalog.skills.length} skill(s)`
   );
@@ -3355,6 +3407,14 @@ async function main() {
       if (factoryPlan.droppable.has(skillsSelection[i])) skillsSelection.splice(i, 1);
     for (let i = externalSkills.length - 1; i >= 0; i--)
       if (factoryPlan.droppable.has(externalSkills[i].id)) externalSkills.splice(i, 1);
+  }
+  // Skill ids named in --exclude (or the lock) are skipped wherever they came from.
+  if (args.excluded.length) {
+    const ex = new Set(args.excluded);
+    for (let i = skillsSelection.length - 1; i >= 0; i--)
+      if (ex.has(skillsSelection[i].slice(skillsSelection[i].indexOf("/") + 1))) skillsSelection.splice(i, 1);
+    for (let i = externalSkills.length - 1; i >= 0; i--)
+      if (ex.has(externalSkills[i].id)) externalSkills.splice(i, 1);
   }
   if (factoryPlan && factoryPlan.pendingAdds && factoryPlan.pendingAdds.length) {
     console.log(
@@ -3576,6 +3636,19 @@ async function main() {
     console.log(`\n  → hooks (settings.json)`);
     installHooks(factory, targets);
   }
+
+  // The install record, written last: only a run that got this far is recorded.
+  writeLock(
+    CWD,
+    mergeLock(prevLock, {
+      package: packageInfo(PKG_ROOT),
+      installed_at: new Date().toISOString(),
+      targets: targets.map((t) => t.id),
+      factories: factory ? [factory.id] : [],
+      excluded: args.exclude,
+      delivery_tracking: args.noDeliveryTracking ? "off" : null,
+    })
+  );
 
   const launchNames = targets.map((t) => t.label).join(", ");
   console.log(
