@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assess } from './assess.mjs';
+import { PR_LIMIT } from './pr-backfill.mjs';
 import { recordLaunch } from './codex-import.mjs';
 import { snapshotFromTranscript } from './dispatches.mjs';
 import { makeObservation } from './events.mjs';
@@ -209,4 +210,54 @@ test('gh unavailable → R1 and R9 "no data"', (t) => {
     assert.match(rows[r].reason, /gh/);
   }
   assert.equal(rows.R2.denominator, 1, 'the step figures do not need gh');
+});
+
+test('L: a PR is linked only to plans of its time (an old closed plan does not take a title-only match)', (t) => {
+  const f = fixture(t);
+  const O = 'old/run-1';
+  saveRun(f.repo, { run: O, campaign_id: 'old', run_id: 'run-1', status: 'closed', updated_at: '2026-09-01T00:00:00Z', version: 1, observation_start: '2026-08-01T00:00:00Z',
+    source_epoch: { from: '2026-08-01T00:00:00Z', until: '2026-09-01T00:00:00Z', integration_ref: 'main' }, roster: f.run.roster,
+    items: [{ item_id: `${O}/campaign`, ref: 'old', level: 'campaign' }, { item_id: `${O}/t9`, ref: 'T9', level: 'task', parent_item_id: `${O}/campaign`, branch: 'feat/old-t9' }] });
+  const key = 'claude:s:old1', at = '2026-08-10T10:00:00.000Z', base = { item_id: `${O}/t9`, ref: 'T9', plan: O, source: 'hook', source_record_id: key, agentId: 'old1', role: 'js-dev' };
+  f.obs.push(mk({ ...base, event: 'dispatched', at, transition_id: 'o/d', meta: { stage: 'build', version: 1 } }),
+    mk({ ...base, event: 'dispatch_ended', at: later(at, 600_000), transition_id: 'o/e', meta: { stage: 'build', version: 1, agent: { turns: 1, usage: { m: { input: tok(2) } }, cost_usd: 2, split: 1 } } }),
+    mk({ plan: O, item_id: `${O}/t9`, ref: 'T9', event: 'done', at: '2026-08-11T00:00:00.000Z', source: 'cli', host: 'cli', source_record_id: 'done-old', transition_id: `${O}/t9/done/episode-1`, meta: { version: 1 } }));
+  f.snaps.push(snapshotFromTranscript({ firstTs: at, lastRecordAt: later(at, 600_000), records: 2, complete: true, last_uuid: 'u', messages: { 'old1-1': { model: 'm', input: tok(2) } }, firstUserText: '' },
+    { session: 's', agent_id: 'old1', agent_type: 'js-dev', description: '', now: NOW }));
+  const doc = f.assess({ prs: [pr(900, 'fix/flaky', { title: 'Fix flaky T9 snapshot' })] });
+  assert.equal(doc.rows.R1.numerator, 0); assert.equal(doc.rows.R1.denominator, 1);
+  assert.equal(doc.rows.R9.value, 'no data'); assert.equal(doc.rows.R9.denominator, 0);
+  assert.deepEqual(doc.rows.R9.outside.map((m) => m.pr), [900]);
+});
+
+test('L: a closed plan with an open epoch does not take a PR merged after it closed', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
+  saveRun(f.repo, { ...f.run, status: 'closed', updated_at: '2026-11-12T23:00:00Z' });
+  const doc = f.assess({ prs: [pr(901, 'chore/x', { title: 'Follow-up T1 docs' })] });
+  assert.equal(doc.rows.R9.denominator, 0); assert.equal(doc.rows.R1.numerator, 0);
+});
+
+const ghPrs = (prs) => (cmd, args) => (args[0] === 'repo' ? JSON.stringify({ defaultBranchRef: { name: 'main' } }) : JSON.stringify(prs));
+test('a truncated gh PR list whose oldest PR is newer than since → R1 and R9 "no data"', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
+  let query;
+  const list = Array.from({ length: PR_LIMIT }, (_, k) => pr(5000 + k, k ? `chore/${k}` : 'feat/t1', { at: '2026-11-15T00:00:00Z' }));
+  const exec = (cmd, args) => { if (args[0] === 'pr') query = args; return ghPrs(list)(cmd, args); };
+  const { rows } = f.assess({ prs: undefined, exec });
+  assert.deepEqual(query.slice(-2), ['--search', 'merged:>=2026-11-10'], 'gh is asked only for PRs merged since the period start');
+  for (const r of ['R1', 'R9']) {
+    assert.equal(rows[r].value, 'no data'); assert.equal(rows[r].numerator, null);
+    assert.match(rows[r].reason, /truncated/);
+  }
+});
+
+test('a full gh PR list that reaches back past since gives numbers', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
+  const list = Array.from({ length: PR_LIMIT }, (_, k) => pr(5000 + k, k ? `chore/${k}` : 'feat/t1', { at: k === PR_LIMIT - 1 ? '2026-11-09T00:00:00Z' : '2026-11-15T00:00:00Z' }));
+  const { rows } = f.assess({ prs: undefined, exec: ghPrs(list) });
+  assert.equal(rows.R1.denominator, PR_LIMIT - 1); assert.equal(rows.R1.numerator, 1);
+  assert.equal(rows.R9.numerator, 1); assert.equal(rows.R9.denominator, 1);
 });

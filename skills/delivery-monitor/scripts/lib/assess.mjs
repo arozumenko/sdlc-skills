@@ -6,7 +6,9 @@
 // Deliverables: three sets of merged PRs.
 //   P = PRs merged into the default branch in the period.
 //   L = P linked to a done plan item: a done event whose `git_sha` (or `pr`) names the PR, else the tool's own PR linker
-//       (`acceptPr`: item branch alias, plan branch_map, ref in the title, gated by branch_prefix).
+//       (`acceptPr`: item branch alias, plan branch_map, ref in the title, gated by branch_prefix), only against plans whose
+//       source_epoch (and close, for a closed plan) covers the merge. gh is asked for PRs merged since the period start; a list
+//       cut at gh's limit that does not reach back to it makes R1 and R9 "no data".
 //   A = L with at least one recorded step on the PR's own item (a mission PR: the mission and its tasks) that carries a model and
 //       a cost: a sub-agent step `taskCosts` assigns to that task, or a Codex run whose launch named it. Plan-level steps (a bound
 //       main segment, a Codex launch at plan level) count for R2, not for A.
@@ -20,7 +22,7 @@ import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
 import { git } from './git.mjs';
 import { cliError, deliveryDir, profilePath, resolveOwnerRepo, sha256 } from './paths.mjs';
-import { acceptPr, readMergedPrs } from './pr-backfill.mjs';
+import { PR_LIMIT, acceptPr, readMergedPrs } from './pr-backfill.mjs';
 import { validRoster } from './roster.mjs';
 import { spendReport } from './spend.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
@@ -53,17 +55,27 @@ function profile(repo) {
   try { return JSON.parse(readFileSync(profilePath(repo), 'utf8')) ?? {}; } catch (e) { if (e.code === 'ENOENT') return {}; throw cliError('USAGE', `profile.json unreadable (${e.code ?? e.message})`); }
 }
 
-/** The merged PRs: given (`prs`), from a JSON file (`prsJson`, the CLI's --prs-json), else `gh pr list`. Only a gh failure gives
- * "no data"; a file that cannot be read or parsed is a usage error. */
-function mergedPrs(repo, { prs, prsJson, exec }) {
+/** The merged PRs: given (`prs`), from a JSON file (`prsJson`, the CLI's --prs-json), else `gh pr list` asked for PRs merged since
+ * the period start. A gh failure gives "no data", and so does a list cut at gh's limit whose oldest PR is newer than `since`: the
+ * period's PRs are then not all there, and a short P must never give a number. A file that cannot be read or parsed is a usage error. */
+function mergedPrs(repo, { prs, prsJson, exec, since }) {
   if (Array.isArray(prs)) return { prs, source: 'PR list given by the caller' };
   if (prsJson) {
     let list; try { list = JSON.parse(readFileSync(resolve(repo, prsJson), 'utf8')); } catch (e) { throw cliError('USAGE', `--prs-json ${prsJson}: ${e.code ?? e.message}`); }
     if (!Array.isArray(list)) throw cliError('USAGE', '--prs-json must hold a JSON array');
     return { prs: list, source: `--prs-json ${prsJson}` };
   }
-  try { return { prs: readMergedPrs(repo, { exec }), source: 'gh pr list --state merged', gh: true }; }
+  const search = since ? `merged:>=${since.slice(0, 10)}` : null;
+  let list;
+  try { list = readMergedPrs(repo, { exec, search }); }
   catch (e) { return { prs: null, reason: `gh unavailable: ${String(e.message).split('\n')[0]}` }; }
+  if (list.length >= PR_LIMIT) {
+    const merged = list.map((p) => Date.parse(p?.mergedAt)).filter(Number.isFinite), oldest = merged.length ? Math.min(...merged) : null;
+    if (!since || oldest == null || oldest > Date.parse(since)) {
+      return { prs: null, reason: `PR list truncated: gh returned ${list.length} PRs (its --limit ${PR_LIMIT})${oldest != null ? ` and the oldest was merged ${new Date(oldest).toISOString()}` : ''}, ${since ? 'after the period start' : 'and the period has no start'}; pass a complete list with --prs-json` };
+    }
+  }
+  return { prs: list, source: `gh pr list --state merged${search ? ` --search "${search}"` : ''}`, gh: true };
 }
 /** The default branch: the option, gh (only when gh gave the PRs), origin/HEAD, the one integration_ref every plan shares, else main. */
 function defaultBranch(repo, { given, gh, exec, runs }) {
@@ -167,10 +179,10 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     sources: [...ledgerSources, rel(profilePath(repo))], misses: [], ...(N ? {} : { reason: noSteps }) };
 
   // ---------- R1, R9 ----------
-  const got = mergedPrs(repo, { prs, prsJson, exec });
+  const got = mergedPrs(repo, { prs, prsJson, exec, since: period.since });
   let R1, R9;
   if (!got.prs) {
-    const none = (method) => ({ value: NO_DATA, numerator: null, denominator: null, reason: got.reason, method, sources: ['gh pr list --state merged'], misses: [] });
+    const none = (method) => ({ value: NO_DATA, numerator: null, denominator: null, reason: got.reason, method, sources: [`gh pr list --state merged --limit ${PR_LIMIT}`], misses: [] });
     R1 = none(DELIVERABLE_METHOD); R9 = { ...none('R9 = |A| ÷ |L|'), outside: [] };
   } else {
     const branch = defaultBranch(repo, { given: branchOption, gh: got.gh, exec, runs });
@@ -191,18 +203,26 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     }
     // A sub-agent step `taskCosts` assigns to the task, priced, with a model.
     const stepOn = (tk) => [...(tc.tasks.get(tk)?.keys ?? []).filter((info) => { const k = tcKey.get(info.dispatch_key); return !info.unpriced && k?.usd > 0 && Object.keys(k.vector ?? {}).length > 0; }).map((info) => info.dispatch_key), ...(codexOn.get(tk) ?? [])];
+    // A plan takes a PR by branch or title only when the merge falls in the plan's time: its source_epoch [from, until), as
+    // derivePrObservations gates it, and, for a closed plan, before it closed (updated_at, as attribution's runsInScope reads it).
+    // Without this a plan from months ago takes any later PR whose title names one of its refs.
+    const ofItsTime = (run, p) => {
+      const at = Date.parse(p.mergedAt), from = Date.parse(run.source_epoch?.from ?? ''), until = Date.parse(run.source_epoch?.until ?? ''), closed = run.status === 'closed' ? Date.parse(run.updated_at ?? '') : NaN;
+      return !(at < from) && !(at >= until) && !(at >= closed);
+    };
     const link = (p) => {
       const sha = p.mergeCommit?.oid ?? null;
       const byEvent = doneEvents.filter((o) => (o.meta?.pr != null && o.meta.pr === p.number) || sameSha(o.meta?.git_sha, sha));
       if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, o.item_id) }])).values()].filter((x) => x.it) };
       const hits = [], notes = [];
       for (const run of runs) {
+        if (!ofItsTime(run, p)) continue;
         // The PR's base is the default branch, so it is the integration branch for every plan whatever the plan recorded.
         const a = acceptPr({ ...run, source_epoch: { ...(run.source_epoch ?? {}), integration_ref: branch.name } }, p);
         if (!a.item) continue;
         if (done(run, a.item)) hits.push({ run, it: a.item }); else notes.push(`${run.run} ${a.item.ref} is not done`);
       }
-      return { how: 'branch or title (acceptPr)', items: hits, note: hits.length ? null : notes.join('; ') || 'no plan item matches its branch, title or a done event' };
+      return { how: 'branch or title (acceptPr)', items: hits, note: hits.length ? null : notes.join('; ') || 'no plan of its time has an item matching its branch or title, and no done event names it' };
     };
     const L = [], A = [], outside = [], missesL = [];
     const sinceArg = period.since ? ` --since ${period.since}` : '';
@@ -226,7 +246,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
       method: `${DELIVERABLE_METHOD}; R1 = |A| ÷ |P|: A = PRs linked to a done plan item with at least one recorded step (model and cost) on that item`,
       sources: [...prSource, ...ledgerSources], misses: [...missesL, ...outside].sort((a, b) => a.pr - b.pr), ...(P.length ? {} : { reason: emptyP }) };
     R9 = { value: share(A.length, L.length), numerator: A.length, denominator: L.length,
-      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count',
+      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title of a plan whose source_epoch, and close for a closed plan, covers the merge); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count',
       sources: [...prSource, ...ledgerSources], misses: missesL, outside, ...(L.length ? {} : { reason: P.length ? 'no PR in the period is linked to a done plan item' : emptyP }) };
   }
   return { period, rows: { R1, R2, R7, R8, R9 }, steps };
