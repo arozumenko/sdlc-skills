@@ -6,8 +6,8 @@
 // reads every `plans/*.json` file exactly once, as a Buffer, and both parses and hashes that same
 // buffer. `plan.mjs`'s own `saveRun`/`loadRun` shape (plain `JSON.parse(readFileSync(...))`) is
 // preserved exactly, so this is behaviourally identical to `loadRun`, just read once.
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEVELS, resolveObservations } from './events.mjs';
 import { git } from './git.mjs';
@@ -944,8 +944,20 @@ function a2Row(a, effort, diagnostics) {
   };
 }
 
+/** The assessment report is a handout for an outside validator, so it carries no local path. Each spelling of a root
+ * (as given and as the file system resolves it) is cut to a repo-relative path, the built-in price table becomes its name and
+ * date, and any other absolute path (`/…` after a space, quote, bracket or `=`, never the `//` of a URL) becomes its basename. */
+export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf = null } = {}) {
+  const spellings = (p) => { const out = [p]; try { out.push(realpathSync(p)); } catch { /* as given */ } return [...new Set(out)]; };
+  let t = text;
+  if (builtinPrices) for (const p of spellings(builtinPrices)) t = t.split(p).join(`delivery-monitor built-in prices (as of ${builtinAsOf ?? 'unknown'})`);
+  for (const r of roots.flatMap(spellings).sort((a, b) => b.length - a.length)) t = t.split(r + sep).join('');
+  return t.replace(/(^|[\s'"(\[=,])(\/(?!\/)[^\s'"(),;\]|]+)/gm, (_, lead, p) => { const slash = p.endsWith('/') && p.length > 1, b = basename(slash ? p.slice(0, -1) : p); return `${lead}${b}${slash ? '/' : ''}`; });
+}
+
 /** `doc`: `{ generated_at, assessed (assess()), effort (effortRollup()), declared (parseDeclared() or {}), declaredSource, diagnostics
- * (readDiagnosticRecords()), codexImport ({ imported, skipped, before_since? } or { error }) }`. */
+ * (readDiagnosticRecords()), codexImport ({ imported, skipped, before_since? } or { error }), paths ({ roots, builtinPrices,
+ * builtinAsOf } for `scrubPaths`) }`. */
 export function renderAssessMarkdown(doc) {
   const a = doc.assessed, { since, until } = a.period, declared = doc.declared ?? {};
   const rows = ASSESS_ROWS.map((r) => ({ ...r, ...(r.id === 'A2' ? a2Row(a, doc.effort, doc.diagnostics ?? []) : measuredRow(r.id, a, doc.effort, declared, doc.declaredSource)) }));
@@ -970,5 +982,5 @@ export function renderAssessMarkdown(doc) {
     L.push(`### ${r.id} ${r.wording}`, '', `- dimension: ${r.dimension}`, `- value: ${r.value}`, `- period: ${since} to ${until}`, ...r.lines.map((x) => (x.startsWith('  ') ? x : `- ${x}`)),
       `- method: ${r.method}`, `- sources: ${r.sources.join(', ')}`, ...(r.blocks ?? []), '');
   }
-  return `${L.join('\n')}\n`;
+  return scrubPaths(`${L.join('\n')}\n`, doc.paths);
 }

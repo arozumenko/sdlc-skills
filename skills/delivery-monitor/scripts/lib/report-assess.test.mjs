@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../delivery.mjs';
 import { recordLaunch } from './codex-import.mjs';
@@ -180,4 +180,25 @@ test('a bad budget profile value is a USAGE error, not INTERNAL', async (t) => {
   writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ budgetDefaultUsd: -1 }));
   const r = await f.cli(period);
   assert.equal(r.code, 2); assert.match(r.stderr, /^USAGE.*budgetDefaultUsd/);
+});
+
+test('the report prints no local path: repo files relative, built-in prices by name, other files by basename', async (t) => {
+  const f = fixture(t);
+  mainStep(f, { human: [[at('10:00:00'), at('10:05:00')]], agent: [[at('10:05:00'), at('10:30:00')]] });
+  const outside = mkdtempSync(join(tmpdir(), 'dm-ra-declared-')); t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const declared = join(outside, 'team-declared.json');
+  writeFileSync(declared, JSON.stringify({ R5: { statement: 'One shared environment.', links: ['https://example.invalid/env'], date: '2026-11-15' } }));
+  const notADir = join(outside, 'codex-sessions'); writeFileSync(notADir, 'a file');
+  const { code, stdout, stderr } = await f.cli([...period, '--declared', declared, '--codex-dir', notADir]);
+  assert.equal(code, 0, stderr);
+  assert.ok(!stdout.includes(outside), 'no temp dir path');
+  assert.ok(!stdout.includes(homedir()), 'no home directory path');
+  assert.ok(!stdout.includes(f.repo), 'no repo root path');
+  assert.doesNotMatch(stdout, /(^|[\s'"(=,])\/(var|private|tmp|Users|home)\//m, 'no absolute path at all');
+  assert.match(stdout, /delivery-monitor built-in prices \(as of \d{4}-\d{2}-\d{2}\)/);
+  assert.match(stdout, /--declared team-declared\.json/);
+  assert.match(stdout, /--prs-json prs\.json/, 'a file inside the repo is shown relative to the repo root');
+  assert.match(stdout, /\.agents\/telemetry\/delivery\/plans\//);
+  assert.match(stdout, /https:\/\/example\.invalid\/env/, 'links are left alone');
+  assert.match(stdout, /Codex import failed \(ENOTDIR[^)]*codex-sessions/);
 });

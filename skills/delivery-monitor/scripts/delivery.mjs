@@ -18,7 +18,7 @@ import { assess } from './lib/assess.mjs';
 import { effortRollup } from './lib/effort.mjs';
 import { doctorReport, hookRel, skillRootOf } from './install-hooks.mjs';
 import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibration } from './lib/calibrate.mjs';
-import { loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
+import { BUILTIN_PRICES, builtinPricesAsOf, loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
 import { renderSpend, spendReport, statusSpend } from './lib/spend.mjs';
 import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
@@ -573,7 +573,8 @@ function cmdReportAssess(repo, f, io, now) {
   let codexImport;
   try { codexImport = importCodex(repo, { codexDir, now, since }); } catch (e) { codexImport = { error: String(e.message).split('\n')[0] }; }
   const assessed = assess(repo, { since, until, prsJson, defaultBranch: branch, env: io.env, ...(io.gh ? { exec: io.gh } : {}) });
-  const text = renderAssessMarkdown({ generated_at: nowIso(now), assessed, effort: effortRollup(repo, { since, until }), declared, declaredSource, diagnostics: readDiagnosticRecords(repo), codexImport });
+  const text = renderAssessMarkdown({ generated_at: nowIso(now), assessed, effort: effortRollup(repo, { since, until }), declared, declaredSource, diagnostics: readDiagnosticRecords(repo), codexImport,
+    paths: { roots: [...new Set([resolve(repo), resolveOwnerRepo(repo)])], builtinPrices: BUILTIN_PRICES, builtinAsOf: builtinPricesAsOf() } });
   if (outFlag) { const outPath = resolve(repo, outFlag); writeFileSync(outPath, text); out(io, `REPORT ${outPath}`); } else io.stdout.write(text);
   return 0;
 }
