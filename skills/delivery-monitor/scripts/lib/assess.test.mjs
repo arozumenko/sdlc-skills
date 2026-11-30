@@ -1,0 +1,212 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { assess } from './assess.mjs';
+import { recordLaunch } from './codex-import.mjs';
+import { snapshotFromTranscript } from './dispatches.mjs';
+import { makeObservation } from './events.mjs';
+import { deliveryDir, sha256 } from './paths.mjs';
+import { saveRun } from './plan.mjs';
+import { makeRoster } from './roster.mjs';
+
+const NOW = Date.parse('2026-11-20T12:00:00Z');
+const SINCE = '2026-11-10T00:00:00.000Z', UNTIL = '2026-11-20T00:00:00.000Z';
+const T = '2026-11-12T10:00:00.000Z', DONE = '2026-11-13T10:00:00.000Z', MERGED = '2026-11-13T09:00:00Z';
+const R = 'sec/run-1';
+const PRICES = { models: { m: { input: 1, output: 2, cache_write: 3, cache_read: 0.1 } } };
+const tok = (usd) => Math.round(usd * 1e6); // model m: $1 per million input tokens
+const est = { unit: 'usd', low: 1, high: 4, tier: 'budgetary', proposed_by: 'test', proposed_at: '2026-11-01T00:00:00Z' };
+const id = (ref) => `${R}/${ref.toLowerCase()}`;
+const later = (at, ms) => new Date(Date.parse(at) + ms).toISOString();
+
+/** A repo with one registered open plan (mission G1 on feat/g1; tasks T1–T3 on feat/t<n>), roster js-dev and tech-lead, and
+ * an empty Claude config folder so transcript coverage reads nothing from the real home. */
+function fixture(t, { budgeted = [] } = {}) {
+  const repo = mkdtempSync(join(tmpdir(), 'dm-assess-')), config = mkdtempSync(join(tmpdir(), 'dm-assess-cfg-'));
+  t.after(() => { rmSync(repo, { recursive: true, force: true }); rmSync(config, { recursive: true, force: true }); });
+  for (const role of ['js-dev', 'tech-lead']) { mkdirSync(join(repo, '.claude/agents', role), { recursive: true }); writeFileSync(join(repo, '.claude/agents', role, 'AGENT.md'), 'role'); }
+  mkdirSync(deliveryDir(repo), { recursive: true });
+  writeFileSync(join(deliveryDir(repo), 'prices.json'), JSON.stringify(PRICES));
+  const run = { run: R, campaign_id: 'sec', run_id: 'run-1', status: 'open', version: 1, observation_start: '2026-11-01T00:00:00Z',
+    source_epoch: { from: '2026-11-01T00:00:00Z', until: null, integration_ref: 'main' }, roster: makeRoster(repo, ['feature-development']),
+    items: [{ item_id: `${R}/campaign`, ref: 'sec', level: 'campaign' },
+      { item_id: id('G1'), ref: 'G1', level: 'mission', parent_item_id: `${R}/campaign`, branch: 'feat/g1' },
+      ...['T1', 'T2', 'T3'].map((ref) => ({ item_id: id(ref), ref, level: 'task', parent_item_id: id('G1'), branch: `feat/${ref.toLowerCase()}`, ...(budgeted.includes(ref) ? { estimate: est } : {}) }))] };
+  saveRun(repo, run);
+  const f = { repo, run, obs: [], snaps: [], env: { CLAUDE_CONFIG_DIR: config, HOME: config } };
+  f.flush = () => {
+    if (f.obs.length) writeFileSync(join(deliveryDir(repo), 'events-t.jsonl'), f.obs.map((o) => JSON.stringify(o)).join('\n') + '\n');
+    if (f.snaps.length) writeFileSync(join(deliveryDir(repo), 'dispatches-t.jsonl'), f.snaps.map((s) => JSON.stringify(s)).join('\n') + '\n');
+  };
+  f.assess = (opts = {}) => { f.flush(); return assess(repo, { since: SINCE, until: UNTIL, env: f.env, prs: [], ...opts }); };
+  return f;
+}
+const mk = (o) => makeObservation({ user: null, host: 'claude', basis: 'observed', level: 'task', ...o }, { now: NOW });
+/** A sub-agent step. With `ledger` it is a hooked dispatch allocated to `ref` (null = the plan, no item); without, store only. */
+function subagent(f, { agent, ref = null, usd = 2, model = 'm', at = T, role = 'js-dev', ledger = true }) {
+  const key = `claude:s:${agent}`;
+  if (ledger) {
+    const one = ref ? { item_id: id(ref), ref } : { item_id: null, ref: null, level: null };
+    const meta = { stage: 'build', version: 1, ...(ref ? {} : { unattributed: true }) };
+    const base = { ...one, plan: R, source: 'hook', source_record_id: key, agentId: agent, role };
+    const tid = (ev) => `${one.item_id ?? 'unattributed'}/${ev}/${agent}`;
+    f.obs.push(mk({ ...base, event: 'dispatched', at, transition_id: tid('dispatched'), meta }));
+    f.obs.push(mk({ ...base, event: 'dispatch_ended', at: later(at, 600_000), transition_id: tid('dispatch_ended'), meta: { ...meta, agent: { turns: 3, usage: { [model]: { input: tok(usd) } }, cost_usd: usd, split: 1 } } }));
+  }
+  f.snaps.push(snapshotFromTranscript({ firstTs: at, lastRecordAt: later(at, 600_000), records: 2, complete: true, last_uuid: 'u', messages: { [`${agent}-1`]: { model, input: tok(usd) } }, firstUserText: '' },
+    { session: 's', agent_id: agent, agent_type: role, description: '', now: NOW }));
+  return key;
+}
+/** A main-session segment: bound to the plan (`main.<first 8 hex of sha256(run)>`) or `main.unbound`. */
+function mainStep(f, { session = 'm1', bound = true, usd = 1, at = T } = {}) {
+  const agent_id = `main.${bound ? sha256(R).slice(0, 8) : 'unbound'}`;
+  f.snaps.push(snapshotFromTranscript({ firstTs: at, lastRecordAt: later(at, 60_000), records: 2, complete: true, last_uuid: 'u', messages: { [`${session}-${agent_id}`]: { model: 'm', input: tok(usd) } } },
+    { session, agent_id, agent_type: 'orchestrator', now: NOW }));
+  return `claude:${session}:${agent_id}`;
+}
+function codexStep(f, { thread, tool = 'none', usd = 1, at = T }) {
+  const { prompts, ...s } = snapshotFromTranscript({ firstTs: at, lastRecordAt: later(at, 60_000), records: 2, complete: true, torn: false, last_uuid: null, messages: { [`${thread}-r1`]: { model: 'm', input: tok(usd) } }, anon: { records: 0, usage: {} } },
+    { session: thread, agent_id: tool, agent_type: 'codex', capture: 'codex-import', host: 'codex', now: NOW });
+  f.snaps.push(s);
+  return `codex:${thread}:${tool}`;
+}
+const done = (f, ref, { sha = null, at = DONE } = {}) => f.obs.push(mk({ plan: R, item_id: id(ref), ref, level: ref.startsWith('G') ? 'mission' : 'task', event: 'done', at, source: 'cli', host: 'cli',
+  source_record_id: `done-${ref}`, transition_id: `${id(ref)}/done/episode-1`, meta: { version: 1, ...(sha ? { git_sha: sha } : {}) } }));
+const pr = (number, head, { base = 'main', title = `PR ${number}`, at = MERGED, sha = String(number).padStart(40, 'a') } = {}) =>
+  ({ number, title, headRefName: head, baseRefName: base, createdAt: at, mergedAt: at, mergeCommit: { oid: sha }, url: `https://example.invalid/pr/${number}` });
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('R1: P=3, L=2, A=1 → 1/3; R9 → 1/2 with one miss', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  done(f, 'T1'); done(f, 'T2');
+  const doc = f.assess({ prs: [pr(1, 'feat/t1'), pr(2, 'feat/t2'), pr(3, 'chore/board')] });
+  const { R1, R9 } = doc.rows;
+  assert.equal(R1.numerator, 1); assert.equal(R1.denominator, 3); near(R1.value, 1 / 3);
+  assert.match(R1.method, /deliverable = PR merged into the default branch \(EPAM does not define deliverable\)/);
+  assert.deepEqual(R1.misses.map((m) => m.pr).sort(), [2, 3]);
+  assert.equal(R9.numerator, 1); assert.equal(R9.denominator, 2); near(R9.value, 0.5);
+  assert.deepEqual(R9.misses.map((m) => m.pr), [2]);
+  assert.equal(R9.misses[0].ref, 'T2');
+  assert.ok(R9.misses[0].backfill.length > 0 && R9.misses[0].backfill.every((c) => c.includes('delivery.mjs backfill')), 'each miss names a backfill command');
+  assert.deepEqual(R9.outside.map((m) => m.pr), [3], 'outside-factory PRs (P∖L) are listed beside R9');
+  assert.deepEqual(doc.period, { since: SINCE, until: UNTIL });
+});
+
+test('R1: a PR into a mission branch is not in P', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); subagent(f, { agent: 'a3', ref: 'T3' });
+  done(f, 'T1'); done(f, 'T3');
+  const doc = f.assess({ prs: [pr(1, 'feat/t1'), pr(4, 'feat/t3', { base: 'feat/g1' })] });
+  assert.equal(doc.rows.R1.denominator, 1); assert.equal(doc.rows.R1.numerator, 1);
+  assert.equal(doc.rows.R9.denominator, 1);
+});
+
+test('R1: a PR linked by a done event git_sha counts in L, and a PR merged outside the period is not in P', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  done(f, 'T1', { sha: 'c0ffee'.padEnd(40, '0') });
+  const doc = f.assess({ prs: [pr(7, 'some/other-branch', { sha: 'c0ffee'.padEnd(40, '0') }), pr(8, 'feat/t2', { at: '2026-11-25T00:00:00Z' })] });
+  assert.equal(doc.rows.R1.denominator, 1);
+  assert.equal(doc.rows.R9.numerator, 1); assert.equal(doc.rows.R9.denominator, 1);
+});
+
+test('R9: a PR whose plan had a bound main segment but no step on its own item is a miss', (t) => {
+  const f = fixture(t);
+  mainStep(f, { bound: true });
+  done(f, 'T2');
+  const doc = f.assess({ prs: [pr(2, 'feat/t2')] });
+  assert.equal(doc.rows.R9.numerator, 0); assert.equal(doc.rows.R9.denominator, 1);
+  assert.deepEqual(doc.rows.R9.misses.map((m) => m.pr), [2]);
+  assert.equal(doc.rows.R1.numerator, 0);
+  assert.deepEqual(doc.rows.R2.by_kind.main, { factory: 1, all: 1 }, 'the bound main segment still counts for R2');
+});
+
+test('R2: 4 sub-agent steps in a plan, 1 bound main, 1 main.unbound, 1 codex:…:none → 5/7, per-kind counts printed', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); subagent(f, { agent: 'a2', ref: 'T1', role: 'tech-lead' });
+  subagent(f, { agent: 'a3', ref: 'T2' }); subagent(f, { agent: 'a4', ref: null });
+  mainStep(f, { session: 'm1', bound: true }); mainStep(f, { session: 'm2', bound: false });
+  codexStep(f, { thread: 'th1' });
+  subagent(f, { agent: 'old', ref: 'T1', at: '2026-11-05T10:00:00.000Z' }); // started before the period: not a step of it
+  const { R2 } = f.assess().rows;
+  assert.equal(R2.numerator, 5); assert.equal(R2.denominator, 7); near(R2.value, 5 / 7);
+  assert.deepEqual(R2.by_kind, { 'sub-agent': { factory: 4, all: 4 }, main: { factory: 1, all: 2 }, codex: { factory: 0, all: 1 } });
+  assert.match(R2.method, /sub-agent-only share 4\/4/);
+  assert.deepEqual(R2.misses.map((m) => m.key).sort(), ['claude:m2:main.unbound', 'codex:th1:none']);
+});
+
+test('R2: a sub-agent whose role is not on the roster is outside; steps are listed in time order', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'b', ref: 'T1', at: later(T, 3_600_000) });
+  subagent(f, { agent: 'a', ref: 'T1', role: 'general-purpose' });
+  mainStep(f, { at: later(T, 1_800_000) });
+  const doc = f.assess();
+  assert.deepEqual(doc.rows.R2.by_kind['sub-agent'], { factory: 1, all: 2 });
+  assert.deepEqual(doc.steps.map((s) => [s.kind, s.key]), [['sub-agent', 'claude:s:a'], ['main', `claude:m1:main.${sha256(R).slice(0, 8)}`], ['sub-agent', 'claude:s:b']]);
+  const b = doc.steps.find((s) => s.key === 'claude:s:b');
+  assert.equal(b.role, 'js-dev'); assert.deepEqual(b.models, ['m']); assert.equal(b.cost_usd, 2); assert.equal(b.tokens, tok(2));
+  assert.equal(b.plan, R); assert.equal(b.item, 'T1'); assert.equal(b.limit.kind, 'default-dispatch'); assert.equal(b.crossed, false);
+});
+
+test('R7: a step with an unpriced model counts as missing cost', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'p', ledger: false });
+  subagent(f, { agent: 'u', ledger: false, model: 'zzz-unpriced' });
+  const { rows, steps } = f.assess();
+  assert.equal(rows.R7.numerator, 1); assert.equal(rows.R7.denominator, 2); near(rows.R7.value, 0.5);
+  assert.deepEqual(rows.R7.misses.map((m) => m.key), ['claude:s:u']);
+  assert.deepEqual(steps.find((s) => s.key === 'claude:s:u').unpriced_models, ['zzz-unpriced']);
+  assert.equal(rows.R7.missing_from_store, 0, 'transcript coverage is printed beside R7');
+});
+
+test('R8: a dispatch over budgetDefaultUsd is listed as a crossing; plan-range and default shares printed separately', (t) => {
+  const f = fixture(t, { budgeted: ['T1'] });
+  subagent(f, { agent: 'ranged', ref: 'T1', usd: 2 });
+  subagent(f, { agent: 'big', ledger: false, usd: 12 });
+  mainStep(f, { usd: 5 });
+  const { R8 } = f.assess().rows;
+  assert.equal(R8.denominator, 3);
+  assert.deepEqual(R8.numerator, { plan_range: 1, default: 2 });
+  near(R8.value.plan_range, 1 / 3); near(R8.value.default, 2 / 3);
+  assert.deepEqual(R8.crossings.map((c) => [c.key, c.limit_usd, c.cost_usd]), [['claude:s:big', 10, 12]]);
+  assert.equal(R8.limits.plan_range.tokens, tok(2));
+  assert.equal(R8.limits.default_dispatch.usd, 10); assert.equal(R8.limits.default_dispatch.tokens, tok(12));
+  assert.equal(R8.limits.default_session.usd, 250); assert.equal(R8.limits.default_session.tokens, tok(5));
+  assert.match(R8.method, /budget in USD = tokens × list price per model and token kind/);
+});
+
+test('R8: the profile sets the default limits', (t) => {
+  const f = fixture(t);
+  writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ budgetDefaultUsd: 1, budgetSessionUsd: 3 }));
+  subagent(f, { agent: 'a', ledger: false, usd: 2 }); mainStep(f, { usd: 5 });
+  const { R8 } = f.assess().rows;
+  assert.deepEqual(R8.crossings.map((c) => [c.key, c.limit_usd]).sort(), [['claude:m1:main.' + sha256(R).slice(0, 8), 3], ['claude:s:a', 1]]);
+});
+
+test('a launch-linked Codex run on the PR task puts the PR in A and is a factory step', (t) => {
+  const f = fixture(t);
+  recordLaunch(f.repo, { run: f.run, item: f.run.items.find((i) => i.ref === 'T1'), session: 's', toolUseId: 'toolu_1', cwd: f.repo, now: Date.parse(T) });
+  codexStep(f, { thread: 'th1', tool: 'toolu_1', at: later(T, 30_000) });
+  done(f, 'T1');
+  const doc = f.assess({ prs: [pr(1, 'feat/t1')] });
+  assert.equal(doc.rows.R1.numerator, 1); assert.equal(doc.rows.R9.numerator, 1);
+  assert.deepEqual(doc.rows.R2.by_kind.codex, { factory: 1, all: 1 });
+  const s = doc.steps.find((x) => x.kind === 'codex');
+  assert.equal(s.plan, R); assert.equal(s.item, 'T1'); assert.equal(s.limit.kind, 'default-dispatch');
+});
+
+test('gh unavailable → R1 and R9 "no data"', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  const exec = () => { throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }); };
+  const { rows } = f.assess({ prs: undefined, exec });
+  for (const r of ['R1', 'R9']) {
+    assert.equal(rows[r].value, 'no data');
+    assert.equal(rows[r].numerator, null); assert.equal(rows[r].denominator, null);
+    assert.match(rows[r].reason, /gh/);
+  }
+  assert.equal(rows.R2.denominator, 1, 'the step figures do not need gh');
+});

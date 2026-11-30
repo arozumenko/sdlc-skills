@@ -1,0 +1,233 @@
+// STDLIB ONLY. Report-time figures for EPAM Level 4 requirements R1, R2, R7, R8, R9, from data already recorded. Reads only:
+// it writes nothing and gives no pass/fail verdict.
+//
+// Steps: every key of the dispatch store (sub-agent `claude:<session>:<agent>`, main segment `claude:<session>:main.<8hex|unbound>`,
+// Codex `codex:<thread>:<launch tool_use_id | none>`) whose start falls in [since, until), as `spend --since` selects them.
+// Deliverables: three sets of merged PRs.
+//   P = PRs merged into the default branch in the period.
+//   L = P linked to a done plan item: a done event whose `git_sha` (or `pr`) names the PR, else the tool's own PR linker
+//       (`acceptPr`: item branch alias, plan branch_map, ref in the title, gated by branch_prefix).
+//   A = L with at least one recorded step on the PR's own item (a mission PR: the mission and its tasks) that carries a model and
+//       a cost: a sub-agent step `taskCosts` assigns to that task, or a Codex run whose launch named it. Plan-level steps (a bound
+//       main segment, a Codex launch at plan level) count for R2, not for A.
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
+import { attributeSpend, loadRunsChecked } from './attribution.mjs';
+import { BUDGET_EVENTS, budgetedItem, stepLimits } from './budget.mjs';
+import { costOf, loadPricesChecked } from './cost.mjs';
+import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
+import { resolveObservations } from './events.mjs';
+import { git } from './git.mjs';
+import { cliError, deliveryDir, profilePath, resolveOwnerRepo, sha256 } from './paths.mjs';
+import { acceptPr, readMergedPrs } from './pr-backfill.mjs';
+import { validRoster } from './roster.mjs';
+import { spendReport } from './spend.mjs';
+import { taskCosts, taskKey } from './task-costs.mjs';
+import { coverage } from './transcript-backfill.mjs';
+
+export const NO_DATA = 'no data';
+export const DELIVERABLE_METHOD = 'deliverable = PR merged into the default branch (EPAM does not define deliverable)';
+export const BUDGET_METHOD = 'budget in USD = tokens × list price per model and token kind';
+const COUNTERS = ['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read'];
+const HEURISTIC = new Set(['branch-only', 'branch-plan', 'brief-only', 'brief-plan']);
+const LAUNCH_ID = /^codex-launch:([^\s:/\\]+):([^\s:/\\]+)$/;
+const round = (n) => Math.round(n * 1e6) / 1e6;
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const share = (n, d) => (d ? n / d : NO_DATA);
+const CLI = 'node .claude/skills/delivery-monitor/scripts/delivery.mjs';
+/** The same gh runner pr-backfill uses; `exec` replaces it in tests. */
+const ghExec = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
+
+function window(since, until) {
+  for (const [name, v] of Object.entries({ since, until })) if (v != null && !Number.isFinite(Date.parse(v))) throw cliError('USAGE', `${name} must be an ISO date`);
+  if (since && until && Date.parse(since) >= Date.parse(until)) throw cliError('USAGE', 'since must precede until');
+  return { since: since ? new Date(since).toISOString() : null, until: until ? new Date(until).toISOString() : null };
+}
+/** A start inside [since, until); a step with no start counts only when there is no window (the `spend` rule). */
+const within = (p, at) => (at ? (!p.since || Date.parse(at) >= Date.parse(p.since)) && (!p.until || Date.parse(at) < Date.parse(p.until)) : !p.since && !p.until);
+const tokensOf = (usage) => Object.values(usage ?? {}).reduce((n, u) => n + COUNTERS.reduce((m, k) => m + (u?.[k] ?? 0), 0), 0);
+const modelsOf = (usage) => Object.entries(usage ?? {}).filter(([, u]) => COUNTERS.some((k) => (u?.[k] ?? 0) > 0)).map(([m]) => m).sort();
+const rosterOf = (run) => new Set(validRoster(run?.roster) ? run.roster.agents : []);
+function profile(repo) {
+  try { return JSON.parse(readFileSync(profilePath(repo), 'utf8')) ?? {}; } catch (e) { if (e.code === 'ENOENT') return {}; throw cliError('USAGE', `profile.json unreadable (${e.code ?? e.message})`); }
+}
+
+/** The merged PRs: given (`prs`), from a JSON file (`prsJson`, the CLI's --prs-json), else `gh pr list`. Only a gh failure gives
+ * "no data"; a file that cannot be read or parsed is a usage error. */
+function mergedPrs(repo, { prs, prsJson, exec }) {
+  if (Array.isArray(prs)) return { prs, source: 'PR list given by the caller' };
+  if (prsJson) {
+    let list; try { list = JSON.parse(readFileSync(resolve(repo, prsJson), 'utf8')); } catch (e) { throw cliError('USAGE', `--prs-json ${prsJson}: ${e.code ?? e.message}`); }
+    if (!Array.isArray(list)) throw cliError('USAGE', '--prs-json must hold a JSON array');
+    return { prs: list, source: `--prs-json ${prsJson}` };
+  }
+  try { return { prs: readMergedPrs(repo, { exec }), source: 'gh pr list --state merged', gh: true }; }
+  catch (e) { return { prs: null, reason: `gh unavailable: ${String(e.message).split('\n')[0]}` }; }
+}
+/** The default branch: the option, gh (only when gh gave the PRs), origin/HEAD, the one integration_ref every plan shares, else main. */
+function defaultBranch(repo, { given, gh, exec, runs }) {
+  if (given) return { name: given, source: 'option' };
+  if (gh) {
+    try { const j = JSON.parse(exec('gh', ['repo', 'view', '--json', 'defaultBranchRef'], repo)); if (typeof j?.defaultBranchRef?.name === 'string' && j.defaultBranchRef.name) return { name: j.defaultBranchRef.name, source: 'gh repo view' }; } catch { /* next source */ }
+  }
+  const head = git(repo, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+  if (head) return { name: head.replace(/^[^/]+\//, ''), source: 'origin/HEAD' };
+  const refs = [...new Set(runs.map((r) => r.source_epoch?.integration_ref).filter((x) => typeof x === 'string' && x))];
+  if (refs.length === 1) return { name: refs[0], source: 'plan integration_ref' };
+  return { name: 'main', source: 'assumed (no origin/HEAD, no single plan integration_ref)' };
+}
+
+/** `{ period, rows: { R1, R2, R7, R8, R9 }, steps }`. Each row: `{ value, numerator, denominator, method, sources, misses }`, plus
+ * `reason` when the value is "no data" and row-specific detail (R2 `by_kind`, R7 `missing_from_store`, R8 `limits`/`crossings`,
+ * R9 `outside`). Options: `prs` (array) or `prsJson` (file) instead of gh; `exec` (gh runner, tests); `defaultBranch`; `env`
+ * (Claude config location for transcript coverage). Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does. */
+export function assess(repo, { since = null, until = null, prs = null, prsJson = null, exec = ghExec, defaultBranch: branchOption = null, env = process.env } = {}) {
+  const period = window(since, until), owner = resolveOwnerRepo(repo);
+  const prices = loadPricesChecked(repo).prices;
+  const resolved = resolveObservations(repo), stored = reduce(readDispatches(repo));
+  const doc = attributeSpend(repo, spendReport(repo));
+  const tc = taskCosts(repo, { resolved, enriched: doc });
+  const { runs } = loadRunsChecked(repo);
+  const limits = stepLimits(profile(repo));
+  const byRun = new Map(runs.map((r) => [r.run, r])), byHex = new Map(runs.map((r) => [sha256(r.run).slice(0, 8), r]));
+  const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
+  const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
+  const launches = new Map();
+  for (const o of resolved.active) if (o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id)) launches.set(LAUNCH_ID.exec(o.source_record_id)[2], o);
+  const crossedKeys = new Set(resolved.active.filter((o) => BUDGET_EVENTS.includes(o.event)).map((o) => o.source_record_id));
+  const rel = (p) => { const r = relative(owner, p); return r && !r.startsWith('..') ? r : p; };
+  const ledgerSources = [...new Set([...doc.inputs.map((i) => rel(i.path)), rel(deliveryDir(repo)) + '/plans/'])].sort();
+
+  // ---------- steps ----------
+  const steps = [];
+  for (const [key, s] of stored) {
+    if (!within(period, s.started_at)) continue;
+    const kind = isMainKey(key) ? 'main' : key.startsWith('codex:') ? 'codex' : 'sub-agent';
+    const priced = costOf(s.usage, prices), sp = spendKey.get(key), models = modelsOf(s.usage), tokens = tokensOf(s.usage);
+    const cost_usd = round(sp?.usd ?? priced.cost_usd), unpriced_models = priced.unpriced;
+    const traced = models.length > 0 && tokens > 0 && !unpriced_models.length && !sp?.unpriced;
+    const step = { kind, key, role: s.agent_type ?? null, models, cost_usd, unpriced_models, tokens, started_at: s.started_at, last_at: s.last_at,
+      plan: null, item: null, items: [], factory: false, traced, limit: null, crossed: false };
+    if (kind === 'sub-agent') {
+      const k = tcKey.get(key), d = sp?.attribution;
+      const plans = (d && HEURISTIC.has(d.evidence) ? (k?.plans ?? []).filter((p) => p !== d.plan) : k?.plans ?? []).filter((p) => byRun.has(p));
+      step.items = (k?.owners ?? []).map((tk) => { const [plan, item_id] = tk.split('\u0000'); return { plan, item_id, ref: itemOf(plan, item_id)?.ref ?? null }; });
+      step.plan = plans[0] ?? step.items[0]?.plan ?? null;
+      step.item = step.items.length === 1 ? step.items[0].ref : null;
+      step.factory = plans.some((p) => rosterOf(byRun.get(p)).has(s.agent_type));
+      const ranged = step.items.length > 0 && k.budget_eligible !== false && step.items.map((i) => itemOf(i.plan, i.item_id)).every(budgetedItem);
+      if (ranged) {
+        step.limit = { kind: 'plan-range', items: step.items.map((i) => ({ ...i, high_usd: itemOf(i.plan, i.item_id).estimate.high })) };
+        step.crossed = crossedKeys.has(key);
+      } else { step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = cost_usd > limits.dispatchUsd; }
+    } else if (kind === 'main') {
+      const run = byHex.get(String(s.agent_id).slice('main.'.length)) ?? null;
+      step.plan = run?.run ?? null; step.factory = Boolean(run);
+      step.limit = { kind: 'default-session', usd: limits.sessionUsd }; step.crossed = cost_usd > limits.sessionUsd;
+    } else {
+      const launch = s.agent_id !== 'none' ? launches.get(s.agent_id) ?? null : null, run = launch ? byRun.get(launch.plan) : null;
+      step.factory = Boolean(run); step.plan = run?.run ?? null;
+      if (run && launch.level === 'task' && launch.item_id) { step.item = launch.ref; step.items = [{ plan: run.run, item_id: launch.item_id, ref: launch.ref }]; }
+      step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = cost_usd > limits.dispatchUsd;
+    }
+    steps.push(step);
+  }
+  const startOf = (s) => (s.started_at ? Date.parse(s.started_at) : -Infinity); // a step with no start appears only with no window
+  steps.sort((a, b) => (startOf(a) - startOf(b)) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const N = steps.length, noSteps = 'no step started in the period';
+
+  // ---------- R2 ----------
+  const by_kind = Object.fromEntries(['sub-agent', 'main', 'codex'].map((k) => [k, { factory: 0, all: 0 }]));
+  for (const s of steps) { by_kind[s.kind].all++; if (s.factory) by_kind[s.kind].factory++; }
+  const factory = steps.filter((s) => s.factory).length, sub = by_kind['sub-agent'];
+  const subShare = sub.all ? `${sub.factory}/${sub.all} (${(100 * sub.factory / sub.all).toFixed(1)}%)` : 'none (no sub-agent step)';
+  const R2 = { value: share(factory, N), numerator: factory, denominator: N, by_kind,
+    method: `step = a sub-agent, main-session segment or Codex run started in the period; factory step = a sub-agent with a roster role inside a registered plan, a main segment bound to a registered plan, or a Codex run linked to a launch from a bound session; outside: main.unbound, codex:*:none and sub-agents with no plan or role; sub-agent-only share ${subShare}`,
+    sources: ledgerSources, misses: steps.filter((s) => !s.factory).map((s) => ({ key: s.key, kind: s.kind, role: s.role, reason: s.kind === 'main' ? 'main segment not bound to a registered plan' : s.kind === 'codex' ? 'Codex run not linked to a launch from a bound session' : s.plan ? 'role not on the plan roster' : 'not inside a registered plan' })),
+    ...(N ? {} : { reason: noSteps }) };
+
+  // ---------- R7 ----------
+  let missing = null, coverageProblem = null;
+  try { missing = coverage(repo, { env }).missing_from_store; } catch (e) { coverageProblem = String(e.message).split('\n')[0]; }
+  const traced = steps.filter((s) => s.traced).length;
+  const R7 = { value: share(traced, N), numerator: traced, denominator: N, missing_from_store: missing, ...(coverageProblem ? { missing_from_store_problem: coverageProblem } : {}),
+    method: `traced = model, tokens and cost recorded (a step with an unpriced model is missing its cost; role not required); missing_from_store = ${missing ?? 'unknown'} steps whose transcripts exist but never reached the store (all time, transcript coverage as doctor reads it; recover with ${CLI} backfill --transcripts)`,
+    sources: [...ledgerSources, 'Claude project transcripts (coverage only)'], misses: steps.filter((s) => !s.traced).map((s) => ({ key: s.key, kind: s.kind, reason: !s.models.length || !s.tokens ? 'no model or tokens recorded' : `unpriced: ${s.unpriced_models.join(', ') || 'legacy cost unpriced'}` })),
+    ...(N ? {} : { reason: noSteps }) };
+
+  // ---------- R8 ----------
+  const bucket = (kind, usd) => { const xs = steps.filter((s) => s.limit.kind === kind); return { ...(usd != null ? { usd } : {}), steps: xs.length, tokens: xs.reduce((n, s) => n + s.tokens, 0), cost_usd: round(xs.reduce((n, s) => n + s.cost_usd, 0)) }; };
+  const ranged = bucket('plan-range'), dispatch = bucket('default-dispatch', limits.dispatchUsd), session = bucket('default-session', limits.sessionUsd);
+  const crossings = steps.filter((s) => s.crossed).map((s) => ({ key: s.key, kind: s.kind, limit: s.limit.kind, ...(s.limit.usd != null ? { limit_usd: s.limit.usd } : { items: s.limit.items }), cost_usd: s.cost_usd, tokens: s.tokens }));
+  const nDefault = dispatch.steps + session.steps;
+  const R8 = { value: N ? { plan_range: ranged.steps / N, default: nDefault / N } : NO_DATA, numerator: { plan_range: ranged.steps, default: nDefault }, denominator: N,
+    limits: { plan_range: { ...ranged, enforced: 'runtime (budget guard)' }, default_dispatch: { ...dispatch, enforced: 'report only' }, default_session: { ...session, enforced: 'report only' } }, crossings,
+    method: `${BUDGET_METHOD}; two shares, never merged: steps under a plan task range (enforced at runtime; crossed = the guard recorded budget_exceeded or budget_stopped for that dispatch) and steps under a default limit (budgetDefaultUsd ${limits.dispatchUsd} per sub-agent or Codex run, budgetSessionUsd ${limits.sessionUsd} per main segment; checked here, a step costing strictly more crosses)`,
+    sources: [...ledgerSources, rel(profilePath(repo))], misses: [], ...(N ? {} : { reason: noSteps }) };
+
+  // ---------- R1, R9 ----------
+  const got = mergedPrs(repo, { prs, prsJson, exec });
+  let R1, R9;
+  if (!got.prs) {
+    const none = (method) => ({ value: NO_DATA, numerator: null, denominator: null, reason: got.reason, method, sources: ['gh pr list --state merged'], misses: [] });
+    R1 = none(DELIVERABLE_METHOD); R9 = { ...none('R9 = |A| ÷ |L|'), outside: [] };
+  } else {
+    const branch = defaultBranch(repo, { given: branchOption, gh: got.gh, exec, runs });
+    const P = got.prs.filter((p) => object(p) && typeof p.mergedAt === 'string' && Number.isFinite(Date.parse(p.mergedAt)) && within(period, new Date(p.mergedAt).toISOString()) && p.baseRefName === branch.name)
+      .sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
+    const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan));
+    const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
+    const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
+    const done = (run, it) => isDone.has(taskKey(run.run, it.item_id)) || (it.level === 'mission' && children(run, it.item_id).some((c) => isDone.has(taskKey(run.run, c.item_id))));
+    const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+    // Codex runs with a model and a cost, by the task their launch named. Like a sub-agent step, any start counts: the PR's own
+    // work can begin before the period.
+    const codexOn = new Map();
+    for (const [key, x] of stored) {
+      if (!key.startsWith('codex:') || x.agent_id === 'none') continue;
+      const launch = launches.get(x.agent_id), c = costOf(x.usage, prices);
+      if (launch?.item_id && byRun.has(launch.plan) && modelsOf(x.usage).length && !c.unpriced.length && c.cost_usd > 0) { const tk = taskKey(launch.plan, launch.item_id); codexOn.set(tk, [...(codexOn.get(tk) ?? []), key]); }
+    }
+    // A sub-agent step `taskCosts` assigns to the task, priced, with a model.
+    const stepOn = (tk) => [...(tc.tasks.get(tk)?.keys ?? []).filter((info) => { const k = tcKey.get(info.dispatch_key); return !info.unpriced && k?.usd > 0 && Object.keys(k.vector ?? {}).length > 0; }).map((info) => info.dispatch_key), ...(codexOn.get(tk) ?? [])];
+    const link = (p) => {
+      const sha = p.mergeCommit?.oid ?? null;
+      const byEvent = doneEvents.filter((o) => (o.meta?.pr != null && o.meta.pr === p.number) || sameSha(o.meta?.git_sha, sha));
+      if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, o.item_id) }])).values()].filter((x) => x.it) };
+      const hits = [], notes = [];
+      for (const run of runs) {
+        // The PR's base is the default branch, so it is the integration branch for every plan whatever the plan recorded.
+        const a = acceptPr({ ...run, source_epoch: { ...(run.source_epoch ?? {}), integration_ref: branch.name } }, p);
+        if (!a.item) continue;
+        if (done(run, a.item)) hits.push({ run, it: a.item }); else notes.push(`${run.run} ${a.item.ref} is not done`);
+      }
+      return { how: 'branch or title (acceptPr)', items: hits, note: hits.length ? null : notes.join('; ') || 'no plan item matches its branch, title or a done event' };
+    };
+    const L = [], A = [], outside = [], missesL = [];
+    const sinceArg = period.since ? ` --since ${period.since}` : '';
+    for (const p of P) {
+      const l = link(p), base = { pr: p.number, title: p.title ?? null, head: p.headRefName ?? null, merged_at: new Date(p.mergedAt).toISOString(), url: p.url ?? null };
+      if (!l.items.length) {
+        outside.push({ ...base, reason: l.note, backfill: [`${CLI} backfill --pr --plan <run> [--from-json prs.json]`, `${CLI} backfill --git --plan <run> --head <sha>`] });
+        continue;
+      }
+      L.push(p);
+      const own = l.items.flatMap(({ run, it }) => [it, ...(it.level === 'mission' ? children(run, it.item_id) : [])].map((x) => taskKey(run.run, x.item_id)));
+      const found = [...new Set(own.flatMap(stepOn))];
+      const first = l.items[0];
+      const entry = { ...base, plan: first.run.run, item_id: first.it.item_id, ref: first.it.ref, linked_by: l.how };
+      if (found.length) A.push({ ...entry, steps: found });
+      else missesL.push({ ...entry, reason: 'no recorded step with model and cost on its own item', backfill: [`${CLI} backfill --transcripts${sinceArg}`, `${CLI} backfill --codex`] });
+    }
+    const prSource = [got.source, `default branch ${branch.name} (${branch.source})`];
+    const emptyP = `no PR merged into ${branch.name} in the period`;
+    R1 = { value: share(A.length, P.length), numerator: A.length, denominator: P.length,
+      method: `${DELIVERABLE_METHOD}; R1 = |A| ÷ |P|: A = PRs linked to a done plan item with at least one recorded step (model and cost) on that item`,
+      sources: [...prSource, ...ledgerSources], misses: [...missesL, ...outside].sort((a, b) => a.pr - b.pr), ...(P.length ? {} : { reason: emptyP }) };
+    R9 = { value: share(A.length, L.length), numerator: A.length, denominator: L.length,
+      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count',
+      sources: [...prSource, ...ledgerSources], misses: missesL, outside, ...(L.length ? {} : { reason: P.length ? 'no PR in the period is linked to a done plan item' : emptyP }) };
+  }
+  return { period, rows: { R1, R2, R7, R8, R9 }, steps };
+}
