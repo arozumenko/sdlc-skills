@@ -94,13 +94,24 @@ test('importCodex: rollout 30 s after a launch links to it; with no launch → :
   // A run that grew since it was imported is imported again under the same key.
   appendFileSync(linked, `${JSON.stringify({ timestamp: iso(NOW + 90_000), type: 'token_usage_record', payload: { thread_id: 'thread-linked', turn_id: 'turn-1', response_id: 'resp-more', usage: usage(10, 0, 0, 5) } })}\n`);
   // The latest launch before a run wins.
-  assert.deepEqual(launch(f, 'codex exec "Build U"', 'toolu_2', NOW + 50_000), {});
-  rollout(f, { id: 'thread-second', at: NOW + 60_000, records: [['resp-second', usage(10, 0, 0, 1)]] });
+  assert.deepEqual(launch(f, 'codex exec "Build U"', 'toolu_2', NOW + 130_000), {});
+  rollout(f, { id: 'thread-second', at: NOW + 140_000, records: [['resp-second', usage(10, 0, 0, 1)]] });
   // A launch recorded after a run was imported does not move that run's link: its key stays.
-  assert.deepEqual(launch(f, 'codex exec "Build U"', 'toolu_3', NOW + 100_000), {});
+  assert.deepEqual(launch(f, 'codex exec "Build U"', 'toolu_3', NOW + 200_000), {});
   assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }), { imported: 2, skipped: 3 });
   assert.deepEqual(codexKeys(f), ['codex:thread-before:none', 'codex:thread-late:none', 'codex:thread-linked:toolu_1', 'codex:thread-othercwd:none', 'codex:thread-second:toolu_2']);
   assert.equal(store(f).get('codex:thread-linked:toolu_1').usage['gpt-6.1-sol'].output, 55);
+});
+
+test('importCodex: a launch from "cd <worktree> &&" or "-C <dir>" links the rollout that ran there', () => {
+  const f = fixture(), wt = join(f.repo, '.worktrees', 'x'), sub = join(f.repo, 'sub'); mkdirSync(wt, { recursive: true }); mkdirSync(sub);
+  assert.deepEqual(launch(f, 'cd .worktrees/x && codex exec "Build T"', 'toolu_wt'), {});
+  assert.deepEqual(launch(f, 'codex exec -C sub "Build U"', 'toolu_sub', NOW + 1000), {});
+  rollout(f, { id: 'thread-wt', at: NOW + 10_000, cwd: wt });
+  rollout(f, { id: 'thread-sub', at: NOW + 10_000, cwd: sub, records: [['resp-sub', usage(10, 0, 0, 1)]] });
+  rollout(f, { id: 'thread-root', at: NOW + 10_000, records: [['resp-root', usage(10, 0, 0, 1)]] });
+  importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
+  assert.deepEqual(codexKeys(f), ['codex:thread-root:none', 'codex:thread-sub:toolu_sub', 'codex:thread-wt:toolu_wt']);
 });
 
 test('importCodex: a child rollout inherits its root\'s launch; a child of a none root is none', () => {

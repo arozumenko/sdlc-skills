@@ -15,12 +15,12 @@
 //   cache_write = cache_write_input_tokens; output = output_tokens.
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as zlib from 'node:zlib';
 import { appendObservation, makeObservation, resolveObservations } from './events.mjs';
 import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript } from './dispatches.mjs';
 import { git } from './git.mjs';
-import { nowIso, resolveOwnerRepo } from './paths.mjs';
+import { nowIso, resolveOwnerRepo, sha256 } from './paths.mjs';
 
 /** A top-level rollout links to a launch in the same folder at most this long before the rollout starts. */
 export const LINK_WINDOW_MS = 120_000;
@@ -28,17 +28,6 @@ const PART = /^[^\s:/\\]+$/;
 const LAUNCH_ID = /^codex-launch:([^\s:/\\]+):([^\s:/\\]+)$/;
 export const launchId = (session, toolUseId) => `codex-launch:${session}:${toolUseId}`;
 export const defaultCodexDir = (env = process.env) => join(env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
-
-/** The launch of a Codex run, from Claude's PreToolUse: a `dispatched` observation on `item` (a task, or the plan's campaign
- * item), with the folder it was launched from and when. The command text is not stored. */
-export function recordLaunch(repo, { run, item, session, toolUseId, agentId = null, cwd = null, now = Date.now() }) {
-  if (typeof toolUseId !== 'string' || !PART.test(toolUseId) || !PART.test(String(session))) throw new Error('codex launch without a usable session or tool_use_id');
-  const id = launchId(session, toolUseId), at = nowIso(now);
-  const rec = makeObservation({ host: 'claude', plan: run.run, item_id: item?.item_id ?? null, ref: item?.ref ?? null, level: item?.level ?? null, event: 'dispatched',
-    source: 'hook', source_record_id: id, session, agentId, label: 'codex', at, transition_id: `${item?.item_id ?? 'unattributed'}/dispatched/${id}`,
-    meta: { version: run.version, launch: { cwd: typeof cwd === 'string' ? cwd : null, at }, ...(item ? {} : { unattributed: true }) } }, { now });
-  return { id, ...appendObservation(repo, rec, { now }) };
-}
 
 /** A path as the file system spells it: the deepest part that exists is resolved (a symlinked temp folder, a deleted subfolder). */
 const physical = (p) => {
@@ -49,6 +38,26 @@ const physical = (p) => {
     tail = join(basename(head), tail); head = up;
   }
 };
+/** A folder as the ledger names it, never as a local absolute path: relative to the owner repo, with `/` ('' for the repo root,
+ * `.worktrees/x` for a worktree inside it), or `sha256:<16 hex>` of the real path for a folder outside the repo. The importer
+ * only compares a launch's folder with a rollout's, so both go through this. */
+export function placeOf(owner, dir) {
+  const root = physical(owner), p = physical(dir);
+  if (p === root) return '';
+  if (p.startsWith(root.endsWith(sep) ? root : root + sep)) return relative(root, p).split(sep).join('/');
+  return `sha256:${sha256(p).slice(0, 16)}`;
+}
+
+/** The launch of a Codex run, from Claude's PreToolUse: a `dispatched` observation on `item` (a task, or the plan's campaign
+ * item), with the folder it was launched from (see `placeOf`) and when. The command text is not stored. */
+export function recordLaunch(repo, { run, item, session, toolUseId, agentId = null, cwd = null, now = Date.now() }) {
+  if (typeof toolUseId !== 'string' || !PART.test(toolUseId) || !PART.test(String(session))) throw new Error('codex launch without a usable session or tool_use_id');
+  const id = launchId(session, toolUseId), at = nowIso(now);
+  const rec = makeObservation({ host: 'claude', plan: run.run, item_id: item?.item_id ?? null, ref: item?.ref ?? null, level: item?.level ?? null, event: 'dispatched',
+    source: 'hook', source_record_id: id, session, agentId, label: 'codex', at, transition_id: `${item?.item_id ?? 'unattributed'}/dispatched/${id}`,
+    meta: { version: run.version, launch: { cwd: typeof cwd === 'string' && isAbsolute(cwd) ? placeOf(resolveOwnerRepo(repo), cwd) : null, at }, ...(item ? {} : { unattributed: true }) } }, { now });
+  return { id, ...appendObservation(repo, rec, { now }) };
+}
 const inside = (dir, roots) => roots.some((r) => dir === r || dir.startsWith(r.endsWith(sep) ? r : r + sep));
 /** The main checkout and every worktree git lists for it. */
 function checkouts(owner) {
@@ -146,10 +155,11 @@ export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now
     found.set(r.meta.id, r);
   }
   const launches = resolveObservations(owner).active.filter((o) => o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id))
-    .map((o) => ({ tool: LAUNCH_ID.exec(o.source_record_id)[2], cwd: typeof o.meta.launch.cwd === 'string' ? physical(o.meta.launch.cwd) : null, at: Date.parse(o.meta.launch.at) }))
-    .filter((l) => l.cwd && Number.isFinite(l.at));
+    // A launch recorded before folders were stored relative to the repo holds an absolute path: compared the same way.
+    .map((o) => ({ tool: LAUNCH_ID.exec(o.source_record_id)[2], cwd: typeof o.meta.launch.cwd !== 'string' ? null : isAbsolute(o.meta.launch.cwd) ? placeOf(owner, o.meta.launch.cwd) : o.meta.launch.cwd, at: Date.parse(o.meta.launch.at) }))
+    .filter((l) => l.cwd != null && Number.isFinite(l.at));
   const ownLink = (r) => {
-    const start = Date.parse(r.meta.timestamp), cwd = physical(r.meta.cwd);
+    const start = Date.parse(r.meta.timestamp), cwd = placeOf(owner, r.meta.cwd);
     const hit = launches.filter((l) => l.cwd === cwd && start - l.at >= 0 && start - l.at <= LINK_WINDOW_MS).sort((a, b) => b.at - a.at || (a.tool < b.tool ? -1 : 1))[0];
     return hit?.tool ?? 'none';
   };

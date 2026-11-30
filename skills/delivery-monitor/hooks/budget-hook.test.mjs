@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -206,7 +206,7 @@ test('an uninteresting call does not load the engine; an interesting call does',
   assert.deepEqual([p.status,p.stdout,p.stderr],[0,'',''],JSON.stringify(payload));return existsSync(marker)?readFileSync(marker,'utf8').trim().split('\n'):[];};
  const quiet=[{tool_name:'Bash',session_id:'s'},{tool_name:'Read',session_id:'s',tool_input:{file_path:'x'}},{tool_name:'Agent',session_id:'s',host:'codex'},{tool_name:'Bash',agent_id:'a',session_id:'s',host:'codex'},{tool_name:'Agent'},{tool_name:'Bash',agent_id:'a'},{tool_name:'Bash',session_id:'s',tool_input:{command:"grep 'codex exec' f"}},{tool_name:'Bash',session_id:'s',tool_input:{command:'echo codex exec'}},{tool_name:'Bash',tool_input:{command:'codex exec x'}},{tool_name:'Bash',session_id:'s',host:'codex',tool_input:{command:'codex exec x'}},'not json',''];
  for(const payload of quiet) assert.deepEqual(run(payload),[],`engine loaded for ${JSON.stringify(payload)}`);
- for(const payload of [{tool_name:'Agent',session_id:'s'},{tool_name:'Task',session_id:'s'},{tool_name:'Bash',agent_id:'a',session_id:'s'},{tool_name:'Agent',session_id:'s',host:'claude'},{tool_name:'Bash',session_id:'s',tool_input:{command:'codex exec -m gpt-6.1-sol "Build T"'}}])
+ for(const payload of [{tool_name:'Agent',session_id:'s'},{tool_name:'Task',session_id:'s'},{tool_name:'Bash',agent_id:'a',session_id:'s'},{tool_name:'Agent',session_id:'s',host:'claude'},{tool_name:'Bash',session_id:'s',tool_input:{command:'codex exec -m gpt-6.1-sol "Build T"'}},{tool_name:'Bash',session_id:'s',tool_input:{command:'cd .worktrees/x && codex exec "Build T"'}},{tool_name:'Bash',session_id:'s',tool_input:{command:'cd /no/such/dir; codex exec -C sub "Build T"'}}])
   assert.deepEqual(run(payload),['dispatch-hook','budget','paths','task-costs','transcript-usage','codex-import'],`engine not loaded for ${JSON.stringify(payload)}`);
  // With no engine beside it at all, an interesting call cannot load it: still no decision, exit 0.
  const alone=mkdtempSync(join(tmpdir(),'dm-budget-lone-')),lone=join(alone,'budget-hook.mjs');copyFileSync(SCRIPT,lone);
@@ -310,7 +310,7 @@ test('Bash "codex exec -m gpt-6.1-sol …" in a bound session records dispatched
  const [o]=launches(f);assert.ok(o,'launch recorded');
  assert.equal(o.event,'dispatched');assert.equal(o.host,'claude');assert.equal(o.source,'hook');assert.equal(o.source_record_id,'codex-launch:s:toolu_1');
  assert.equal(o.item_id,`${R}/task-T`);assert.equal(o.level,'task');assert.equal(o.session,'s');
- assert.equal(o.meta.launch.cwd,f.repo);assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
+ assert.equal(o.meta.launch.cwd,'','the repo root, stored relative to the repo');assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
  assert.doesNotMatch(JSON.stringify(o),/report/,'the command text is not stored');
  // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no task is
  // recorded at plan level; a task in hours is still the launch's task.
@@ -341,6 +341,27 @@ test('Bash "grep \'codex exec\' f" and "echo codex exec" are not launches',()=>{
  const f=fixture();
  for(const command of ["grep 'codex exec' f",'echo codex exec','git log --grep="codex exec"','mycodex exec x','codex execute','# codex exec']) assert.deepEqual(hook(f,launch(f,command)),{},command);
  assert.equal(launches(f).length,0);
+});
+test('a launch line may start with "cd <dir> &&" or "cd <dir>;", and "-C"/"--cd" name the folder: the launch folder is the effective one',()=>{
+ const f=fixture();mkdirSync(join(f.repo,'.worktrees','x'),{recursive:true});mkdirSync(join(f.repo,'sub','deep'),{recursive:true});
+ const cases=[['cd .worktrees/x && codex exec "Build T"','.worktrees/x'],['cd "sub"; codex exec "Build T"','sub'],['codex exec -C sub "Build T"','sub'],
+  ['codex exec --model m --cd sub/deep "Build T"','sub/deep'],['codex exec --cd=sub "Build T"','sub'],['cd sub && codex exec -C deep "Build T"','sub/deep'],
+  ['cd .worktrees/x && FOO=1 codex exec "Build T"','.worktrees/x'],['codex exec "compile with gcc -C sub" ','']];
+ cases.forEach(([command],i)=>assert.deepEqual(hook(f,launch(f,command,`toolu_c${i}`)),{},command));
+ const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
+ cases.forEach(([command,cwd],i)=>assert.equal(byId.get(`codex-launch:s:toolu_c${i}`),cwd,command));
+ // Still not launches: cd to a folder and then something else; a cd on its own line is not part of the launch line.
+ for(const command of ['cd sub && echo codex exec','cd sub && grep "codex exec" f']) assert.deepEqual(hook(f,launch(f,command,'toolu_no')),{},command);
+ assert.equal(byId.size,cases.length);assert.equal(launches(f).length,cases.length);
+});
+test('the launch record names no absolute path: a folder outside the repo is stored as a hash',()=>{
+ const f=fixture(),outside=mkdtempSync(join(tmpdir(),'dm-budget-outside-'));
+ assert.deepEqual(hook(f,launch(f,`cd ${outside} && codex exec "Build T"`,'toolu_o')),{});
+ assert.deepEqual(hook(f,launch(f,'codex exec "Build U"','toolu_r')),{});
+ const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
+ assert.match(byId.get('codex-launch:s:toolu_o'),/^sha256:[0-9a-f]{16}$/);assert.equal(byId.get('codex-launch:s:toolu_r'),'');
+ const text=readdirSync(f.d).filter(n=>n.startsWith('events-')).map(n=>readFileSync(join(f.d,n),'utf8')).join('');
+ for(const p of [f.repo,realpathSync(f.repo),outside,realpathSync(outside),homedir(),tmpdir()]) assert.equal(text.includes(p),false,`events file holds ${p}`);
 });
 test('unbound session: launch writes nothing',()=>{
  const f=fixture();rmSync(sessionPath(f.repo,'claude','s'));
