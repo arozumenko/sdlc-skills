@@ -43,6 +43,7 @@ export const SLOW = [
   "bin/lib/shared-sections.test.mjs", // 177 s — factory installs that fetch external skills over the network
   "evals/lib/graders.test.mjs", // 181 s — builds every eval fixture and runs its grader
   "skills/delivery-monitor/scripts/lib/attribution.test.mjs", // 118 s
+  "skills/delivery-monitor/hooks/budget-hook.test.mjs", // 47 s — spawns the hook per case
   "skills/delivery-monitor/scripts/delivery.test.mjs", // 45 s
   "skills/delivery-monitor/scripts/lib/calibrate.test.mjs", // 45 s
   "skills/delivery-monitor/scripts/golden.test.mjs", // 26 s — golden replay
@@ -65,7 +66,7 @@ export const SLOW = [
  * this list through `--changed-areas`, so this is the only place to edit.
  */
 export const PR_AREAS = [
-  "skills/delivery-monitor", // 9 SLOW files
+  "skills/delivery-monitor", // 10 SLOW files
   "hooks", // agent-brief
   "bundles/security-testing/skills/secure-code-review", // cite, verify
   "evals", // graders
