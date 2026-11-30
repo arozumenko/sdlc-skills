@@ -966,7 +966,7 @@ export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf
 }
 
 /** `doc`: `{ generated_at, assessed (assess()), effort (effortRollup()), declared (parseDeclared() or {}), declaredSource, diagnostics
- * (readDiagnosticRecords()), codexImport ({ imported, skipped, before_since? } or { error }), paths ({ roots, builtinPrices,
+ * (readDiagnosticRecords()), codexImport ({ imported, skipped, unreadable?, unsupported?, before_since? } or { error }), paths ({ roots, builtinPrices,
  * builtinAsOf } for `scrubPaths`) }`. */
 export function renderAssessMarkdown(doc) {
   const a = doc.assessed, { since, until } = a.period, declared = doc.declared ?? {};
@@ -976,7 +976,7 @@ export function renderAssessMarkdown(doc) {
   const days = Math.round(((Date.parse(until) - Date.parse(since)) / 86_400_000) * 10) / 10;
   const ci = doc.codexImport ?? {};
   const codexLine = ci.error ? `Codex import failed (${clean(ci.error)}); this report uses the runs already in the store`
-    : `Codex import: imported=${ci.imported ?? 0} skipped=${ci.skipped ?? 0}${ci.before_since != null ? `; ${ci.before_since} rollout file(s) last written before the period start not read` : ''}`;
+    : `Codex import: imported=${ci.imported ?? 0} skipped=${ci.skipped ?? 0}${['unreadable', 'unsupported'].map((k) => (ci[k] ? ` ${k}=${ci[k]}` : '')).join('')}${ci.before_since != null ? `; ${ci.before_since} rollout file(s) last written before the period start not read` : ''}`;
   const L = ['# Level 4 evidence', '',
     `- period: ${since} to ${until} (end excluded; ${days} days; EPAM: the period must not exceed one month)`,
     `- generated: ${doc.generated_at}`,

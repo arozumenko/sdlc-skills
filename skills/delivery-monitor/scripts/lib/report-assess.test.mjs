@@ -292,3 +292,11 @@ test('R8: the plan-range share names the best-effort guard and its unavailable c
   assert.match(r8, /plan task ranges: 0 steps, 0 tokens, \$0; checked by the best-effort budget guard \(fails open, not a ceiling\)/);
   assert.doesNotMatch(stdout, /enforced at runtime|runtime \(budget guard\)/);
 });
+
+test('the Codex import line counts unreadable rollouts', async (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.codexHome, 'sessions'), { recursive: true }); writeFileSync(join(f.codexHome, 'sessions', 'rollout-broken.jsonl.zst'), 'not zstd');
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /Codex import: imported=0 skipped=0 unreadable=1;/);
+});
