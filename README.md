@@ -195,7 +195,8 @@ never overwritten. See [`MAINTENANCE.md`](MAINTENANCE.md) for the full rules.
 `--exclude <ids>` skips agents or skills on this and later runs (it never
 deletes them). With `delivery-monitor` and a Claude target, `init` and `--update`
 wire its tracking hooks by default; `--no-delivery-tracking` removes them. Both
-choices are kept in `.agents/sdlc-skills.lock.json`, the install record.
+choices are kept in `.agents/sdlc-skills.lock.json`, the install record. If it
+cannot be read, `init` warns, leaves the hooks as they are and does not rewrite it.
 
 **Team factories.** A factory is a named team preset that installs a curated
 set of agents (with their skills), seeds per-role stack briefings into

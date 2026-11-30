@@ -3466,9 +3466,13 @@ async function main() {
   }
 
   // The previous install record. Its exclusions apply unless --exclude is given.
+  // A lock that exists but cannot be read holds choices this run cannot see: its exclusions are not applied, the delivery
+  // hooks are left exactly as they are (unless --no-delivery-tracking asks), and the file is not overwritten.
   const prevLock = readLock(CWD);
-  if (!prevLock && existsSync(join(CWD, LOCK_FILE))) {
-    console.error(`  ! ${LOCK_FILE} is not a readable v1 lock — ignoring it; this run rewrites it.`);
+  const lockUnreadable = !prevLock && existsSync(join(CWD, LOCK_FILE));
+  if (lockUnreadable) {
+    console.error(`  ! ${LOCK_FILE} cannot be read (not JSON, or not a v1 lock): its remembered exclusions and delivery-tracking choice were not applied,`);
+    console.error(`    the delivery hooks were left as they are, and the file was not rewritten. To fix: repair or delete it, then run init again.`);
   }
   args.excluded = args.exclude ?? (prevLock && Array.isArray(prevLock.excluded) ? prevLock.excluded : []);
 
@@ -3762,12 +3766,12 @@ async function main() {
   }
 
   // Delivery tracking, after every other settings.json writer of this run.
-  const deliveryTracking = mcpOnly
+  const deliveryTracking = mcpOnly || (lockUnreadable && !args.noDeliveryTracking)
     ? null
     : applyDeliveryTracking(targets, args.noDeliveryTracking || (prevLock && prevLock.delivery_tracking === "off"));
 
   // The install record, written last: only a run that got this far is recorded.
-  writeLock(
+  if (!lockUnreadable) writeLock(
     CWD,
     mergeLock(prevLock, {
       package: packageInfo(PKG_ROOT),

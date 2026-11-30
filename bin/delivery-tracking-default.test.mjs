@@ -117,6 +117,29 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.equal(lock(cwd).delivery_tracking, "off");
   });
 
+  test("an unreadable lock after an off install: warns, leaves the hooks absent and the lock bytes unchanged", async () => {
+    for (const bad of ["{not json", JSON.stringify({ v: 99, delivery_tracking: "off", excluded: [] })]) {
+      const cwd = project();
+      await init(cwd, "--factory", "feature-development", "--no-delivery-tracking");
+      const file = join(cwd, ".agents", "sdlc-skills.lock.json");
+      writeFileSync(file, bad);
+      const r = await run("node", [INIT, "init", "--target", "claude", "--yes", "--exclude", EXTERNALS, "--factory", "feature-development", "--update"], { cwd, env, encoding: "utf8" });
+      assertNone(cwd);
+      assert.equal(readFileSync(file, "utf8"), bad, "the lock is not overwritten");
+      assert.ok(!r.stdout.includes(NOTICE));
+      assert.match(r.stderr, /\.agents\/sdlc-skills\.lock\.json cannot be read.*remembered exclusions and delivery-tracking choice were not applied/s);
+      assert.match(r.stderr, /repair or delete it/);
+    }
+  });
+
+  test("an unreadable lock after an on install leaves the wired hooks in place", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    writeFileSync(join(cwd, ".agents", "sdlc-skills.lock.json"), "{not json");
+    await init(cwd, "--factory", "feature-development", "--update");
+    assertWired(cwd);
+  });
+
   test("a factory without delivery-monitor wires none; lock says n/a", async () => {
     const cwd = project();
     const out = await init(cwd, "--factory", "product-management");
