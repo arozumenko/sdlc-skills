@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseLinkedWorktreeMain } from "./init.mjs";
 
 const run = promisify(execFile);
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -205,7 +206,7 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assertNone(wt);
     assert.ok(!out.includes(NOTICE));
     assert.ok(out.includes("delivery tracking: on, not wired from this linked worktree (init never writes another checkout's settings); once this install reaches "));
-    assert.match(out, /wire it there: node \.claude\/skills\/delivery-monitor\/scripts\/install-hooks\.mjs --no-submodule/);
+    assert.match(out, /wire it there \(from .+\): node \.claude\/skills\/delivery-monitor\/scripts\/install-hooks\.mjs --no-submodule/);
     assert.equal(lock(wt).delivery_tracking, "on");
   });
 
@@ -216,7 +217,16 @@ describe("delivery tracking default", { concurrency: true }, () => {
     writeFileSync(join(main, ".claude", "settings.json"), seeded);
     const out = await init(wt, "--factory", "feature-development", "--no-delivery-tracking");
     assert.equal(readFileSync(join(main, ".claude", "settings.json"), "utf8"), seeded);
-    assert.match(out, /delivery tracking: off, hooks in .+ not changed from this linked worktree; to remove them there: node \.claude\/skills\/delivery-monitor\/scripts\/install-hooks\.mjs --remove/);
+    assert.match(out, /delivery tracking: off, hooks in .+ not changed from this linked worktree; to remove them there \(from .+\): node \.claude\/skills\/delivery-monitor\/scripts\/install-hooks\.mjs --remove/);
     assert.equal(lock(wt).delivery_tracking, "off");
+  });
+
+  test("linked worktree detection: relative output, a plain repo and a bare or custom git dir are not linked worktrees", () => {
+    assert.equal(parseLinkedWorktreeMain("/r/.git/worktrees/w\n/r/.git\n"), "/r");
+    assert.equal(parseLinkedWorktreeMain("/r/.git\n/r/.git\n"), null);
+    assert.equal(parseLinkedWorktreeMain("--path-format=absolute\n--path-format=absolute\n"), null);
+    assert.equal(parseLinkedWorktreeMain(".git\n.git\n"), null);
+    assert.equal(parseLinkedWorktreeMain("/r.git/worktrees/w\n/r.git\n"), null);
+    assert.equal(parseLinkedWorktreeMain(""), null);
   });
 });
