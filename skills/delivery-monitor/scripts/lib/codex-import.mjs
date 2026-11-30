@@ -13,7 +13,7 @@
 // Units. Codex `input_tokens` includes the cached and cache-written tokens; `output_tokens` already includes reasoning:
 //   input = input_tokens - cached_input_tokens - cache_write_input_tokens; cache_read = cached_input_tokens;
 //   cache_write = cache_write_input_tokens; output = output_tokens.
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as zlib from 'node:zlib';
@@ -146,12 +146,16 @@ const hasUsage = (r) => [...Object.values(r.messages), ...Object.values(r.anon.u
  * stored as `none` that now matches a launch is re-linked (`relinked`: `none` keys retracted). `skipped`: rollouts of the repo
  * not written (unchanged, retracted, no usage). Present only when not zero: `unreadable`, files that could not be read or
  * decompressed, or name an unusable session id (whose they are is unknown); `unsupported`, `.jsonl.zst` files this Node cannot
- * decompress and that have no `.jsonl` beside them. `zstd` is the decompressor (null: none). */
-export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now(), zstd = ZSTD } = {}) {
-  const owner = resolveOwnerRepo(repo), roots = checkouts(owner), out = { imported: 0, skipped: 0 };
+ * decompress and that have no `.jsonl` beside them. `zstd` is the decompressor (null: none).
+ * `since` (a report's period start): a rollout file last written before it is not read and is counted in `before_since`; none
+ * of its records can fall in the period. This assumes a Codex parent writes after its children (it waits for their results):
+ * a child read without its parent would link to none and count the parent's restated responses. */
+export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now(), zstd = ZSTD, since = null } = {}) {
+  const owner = resolveOwnerRepo(repo), roots = checkouts(owner), out = { imported: 0, skipped: 0, ...(since ? { before_since: 0 } : {}) };
   if (!existsSync(codexDir)) return out;
-  const found = new Map(), seen = new Set(), tally = (k) => { out[k] = (out[k] ?? 0) + 1; };
+  const found = new Map(), seen = new Set(), tally = (k) => { out[k] = (out[k] ?? 0) + 1; }, cutoff = since ? Date.parse(since) : null;
   for (const file of rolloutFiles(codexDir)) {
+    if (cutoff != null) { let m; try { m = statSync(file).mtimeMs; } catch { m = Infinity; } if (m < cutoff) { out.before_since++; continue; } }
     if (file.endsWith('.zst') && !zstd) { if (!existsSync(file.slice(0, -4))) tally('unsupported'); continue; }
     let r; try { r = readRollout(file, roots, seen, zstd); } catch { tally('unreadable'); continue; }
     if (!r || found.has(r.meta.id)) continue; // a session present as both .jsonl and .jsonl.zst counts once

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -180,6 +180,26 @@ test('importCodex: a marker string from a reply in the fixture is absent from th
     assert.doesNotMatch(text, new RegExp(MARK), name);
     assert.doesNotMatch(text, /example\.invalid|abc123/, `${name}: only the whitelisted session fields are kept`);
   }
+});
+
+test('importCodex: an unreadable rollout is counted as unreadable and the others are imported', (t) => {
+  const f = fixture();
+  const bad = rollout(f, { id: 'thread-bad', at: NOW, records: [['resp-bad', usage(10, 0, 0, 1)]] });
+  rollout(f, { id: 'thread-good', at: NOW + 1000 });
+  chmodSync(bad, 0o000); t.after(() => chmodSync(bad, 0o644));
+  try { readFileSync(bad); return; } catch { /* unreadable, as wanted (not root) */ }
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }), { imported: 1, skipped: 0, unreadable: 1 });
+  assert.deepEqual(codexKeys(f), ['codex:thread-good:none']);
+});
+
+test('importCodex: with since, a rollout last written before it is not read', () => {
+  const f = fixture();
+  const old = rollout(f, { id: 'thread-old', at: NOW - 86_400_000 * 20 });
+  rollout(f, { id: 'thread-new', at: NOW });
+  utimesSync(old, new Date(NOW - 86_400_000 * 20), new Date(NOW - 86_400_000 * 20));
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW, since: iso(NOW - 86_400_000 * 10) }), { imported: 1, skipped: 0, before_since: 1 });
+  assert.deepEqual(codexKeys(f), ['codex:thread-new:none']);
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }), { imported: 1, skipped: 1 }, 'without since every rollout is read');
 });
 
 test('importCodex: a rollout in a worktree of the repo is imported', () => {

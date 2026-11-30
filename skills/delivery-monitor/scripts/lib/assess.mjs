@@ -127,7 +127,8 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
 /** `{ period, rows: { R1, R2, R7, R8, R9 }, steps }`. Each row: `{ value, numerator, denominator, method, sources, misses }`, plus
  * `reason` when the value is "no data" and row-specific detail (R2 `by_kind`, R7 `missing_from_store`, R8 `limits`/`crossings`,
  * R9 `outside`). Options: `prs` (array) or `prsJson` (file) instead of gh; `exec` (gh runner, tests); `defaultBranch`; `env`
- * (Claude config location for transcript coverage). Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does. */
+ * (Claude config location for transcript coverage). Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does, and USAGE
+ * for a profile limit that is not a positive number. */
 export function assess(repo, { since = null, until = null, prs = null, prsJson = null, exec = ghExec, defaultBranch: branchOption = null, env = process.env } = {}) {
   const period = checkedPeriod(since, until), owner = resolveOwnerRepo(repo);
   const prices = loadPricesChecked(repo).prices;
@@ -135,7 +136,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const doc = attributeSpend(repo, spendReport(repo));
   const tc = taskCosts(repo, { resolved, enriched: doc });
   const { runs } = loadRunsChecked(repo);
-  const limits = stepLimits(profile(repo));
+  let limits; try { limits = stepLimits(profile(repo)); } catch (e) { throw cliError('USAGE', `profile.json: ${e.message} (must be a positive number of USD)`); }
   const own = stepOwnership({ runs, resolved, doc, tc }), { byRun, itemOf, spendKey, tcKey, launches } = own;
   const crossedKeys = new Set(resolved.active.filter((o) => BUDGET_EVENTS.includes(o.event)).map((o) => o.source_record_id));
   const rel = (p) => { const r = relative(owner, p); return r && !r.startsWith('..') ? r : p; };
