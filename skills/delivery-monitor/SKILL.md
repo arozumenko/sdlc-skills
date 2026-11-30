@@ -110,8 +110,8 @@ earliest resolved legacy `dispatched` time, else the store's start. `unknown-sta
 `backfill --transcripts` scans the main checkout's Claude project transcripts (`$CLAUDE_CONFIG_DIR/projects`, else
 `~/.claude/projects`), children first, then parents for enrichment and coverage. Each child failure is isolated, reported on stderr, and counted as `failed=N`. It captures orphan children when their identity is corroborated by parent results, metadata, or their own records. Uncorroborated files count as unidentified. `--since`
 selects children whose last record is at or after that time; `--dry-run` counts without writing. Repeating it is safe.
-`doctor` reads coverage without writing: identifiable dispatches, in/missing from store, resolved/unresolved capture gaps,
-interrupted calls, unreadable children and oldest transcript date. Missing transcripts remain unresolved gaps until captured.
+`doctor` reads coverage without writing: identifiable dispatches, in/missing from store, resolved/unresolved capture gaps (recorded by older versions),
+interrupted calls, unreadable children, oldest transcript date. Missing transcripts remain unresolved gaps until captured.
 
 To exclude a dispatch from all spend totals permanently, run
 `delivery.mjs retract --dispatch claude|codex:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
@@ -131,7 +131,7 @@ limit. It refuses tool calls when it can show that a task's recorded cost is ove
 - A refused tool call is not verified on a real host to end all spending. The refused subagent still writes a final message,
   and the orchestrator continues.
 - It judges the task's sub-agent cost. A `codex:` key (a Codex run, imported by `backfill --codex [--codex-dir <dir>]`)
-  does not count; it reaches attribution through its launch's item. A `codex exec` launch naming a budgeted task is checked.
+  counts toward no task's cost. A `codex exec` launch that names a budgeted task is checked before it starts.
 - It is not a security control. A subagent's transcript is the evidence for its own live usage, so a subagent that writes
   usage lines into its transcript raises its own task's cost. That can only refuse later work on that task, and a
   retraction removes it.
@@ -167,8 +167,8 @@ not on repair.
 
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
 lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
-`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Steps with no plan range (a sub-agent outside a budgeted task, a Codex run) fall under `budgetDefaultUsd` (10), each
-main-session segment under `budgetSessionUsd` (250); the report checks them, the runtime never does. The guard refuses only on a plan task range. The project total includes ownerless
+`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile settings for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
+`budgetSessionUsd` (250) per main-session segment. Never enforced at runtime: the guard refuses only on a plan task range. The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
 Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced by a rename, never
 rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.

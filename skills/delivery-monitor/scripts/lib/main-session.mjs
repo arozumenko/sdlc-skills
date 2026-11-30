@@ -8,7 +8,7 @@ import { ingestDispatch, snapshotFromTranscript } from './dispatches.mjs';
 import { usageRecord } from './transcript-usage.mjs';
 
 export const CHUNK = 64 * 1024;
-/** Assistant records closer than this belong to one stretch of agent activity (the vault `human_effort.py` method). */
+/** Agent time: assistant records at most this far apart join one stretch of activity, and the stretches are summed. */
 export const AGENT_GAP_MS = 300_000;
 const HUMAN_TEXT = /^(?:<command-name>|<bash-input>)/;
 const iso = (ms) => new Date(ms).toISOString();
@@ -79,7 +79,7 @@ export function readMainDelta(path, cursor = {}) {
   } finally { closeSync(fd); }
 }
 
-/** Records what the main session did since its last Stop. The key's segment is the plan bound to the session at this Stop
+/** Records what the main session did since its last Stop. The key's segment is the open plan bound to the session at this Stop
  * (first 8 hex of sha256 of the run id), else `unbound`: a session with no plan is recorded, never dropped. The snapshot is a
  * delta (only messages read now; `reduce` unions message ids per key and joins intervals), with no refs, so attribution never
  * gives it a task. The cursor advances only after the snapshot is stored, so a failed write is read again at the next Stop. A
