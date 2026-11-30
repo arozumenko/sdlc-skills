@@ -342,6 +342,14 @@ test('Bash "grep \'codex exec\' f" and "echo codex exec" are not launches',()=>{
  for(const command of ["grep 'codex exec' f",'echo codex exec','git log --grep="codex exec"','mycodex exec x','codex execute','# codex exec']) assert.deepEqual(hook(f,launch(f,command)),{},command);
  assert.equal(launches(f).length,0);
 });
+// The launch pattern runs on every Bash call. A child process with a time limit keeps a catastrophic backtrack from hanging the run.
+test('a line of 30 "a=b=c=d" words without "codex exec" is classified at once and is not a launch',()=>{
+ const command=Array(30).fill('a=b=c=d').join(' ');
+ const code=`const {handleBudget}=await import(${JSON.stringify(SCRIPT)});const t=performance.now();const r=handleBudget({tool_name:'Bash',session_id:'s',tool_input:{command:${JSON.stringify(command)}}});process.stdout.write(JSON.stringify({r,ms:performance.now()-t}));`;
+ const p=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',timeout:10000});
+ assert.equal(p.status,0,`classification did not finish: ${p.signal??p.stderr}`);
+ const {r,ms}=JSON.parse(p.stdout);assert.deepEqual(r,{});assert.ok(ms<100,`took ${ms} ms`);
+});
 test('a launch line may start with "cd <dir> &&" or "cd <dir>;", and "-C"/"--cd" name the folder: the launch folder is the effective one',()=>{
  const f=fixture();mkdirSync(join(f.repo,'.worktrees','x'),{recursive:true});mkdirSync(join(f.repo,'sub','deep'),{recursive:true});
  const cases=[['cd .worktrees/x && codex exec "Build T"','.worktrees/x'],['cd "sub"; codex exec "Build T"','sub'],['codex exec -C sub "Build T"','sub'],

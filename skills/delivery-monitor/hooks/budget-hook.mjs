@@ -24,7 +24,7 @@ async function loadEngine() {
  * `NAME=value` assignments. A command that only mentions it (`grep 'codex exec' f`, `echo codex exec`) is not one. Read from the
  * command text alone: the folders it names (that `cd`, then `-C`/`--cd` on the `codex exec` line), or null for no launch. */
 const WORD = `"[^"]*"|'[^']*'|[^\\s;&|]+`;
-const CODEX_LAUNCH = new RegExp(`^\\s*(?:cd\\s+(${WORD})\\s*(?:&&|;)\\s*)?(?:\\S+=\\S+\\s+)*codex\\s+exec\\b(.*)$`);
+const CODEX_LAUNCH = new RegExp(`^\\s*(?:cd\\s+(${WORD})\\s*(?:&&|;)\\s*)?(?:\\S[^\\s=]*=\\S+\\s+)*codex\\s+exec\\b(.*)$`);
 const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
 function codexLaunch(command) {
   for (const line of command.split('\n')) {
