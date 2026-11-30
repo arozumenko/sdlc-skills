@@ -262,7 +262,8 @@ export function reduce(input) {
     const timestamps = (field) => all.map((s) => s[field]).filter((v) => v !== null).sort((a, b) => Date.parse(a) - Date.parse(b) || a.localeCompare(b));
     const starts = timestamps('started_at'), ends = timestamps('last_at');
     // A main key's deltas each carry their own intervals: joined, one copy per distinct snapshot (a line written twice counts once).
-    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); list.push(...s[field]); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
+    // Appended one by one: a spread of a very long interval list overflows the call stack.
+    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of s[field]) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
       dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars,
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,

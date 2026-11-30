@@ -231,6 +231,14 @@ test('main-key intervals: a reversed pair, a string that is not a date and a 3-e
   }
 });
 
+test('reduce joins a main key with more intervals than a call can take as arguments', () => {
+  const n = 150_000, base = Date.parse(at(0)), iso = (ms) => new Date(ms).toISOString();
+  const snap = { ...snapshotFromTranscript({ firstTs: at(0), records: 1, messages: {} }, { session: 'S', agent_id: 'main.x', agent_type: 'orchestrator', now: NOW }), branch: null };
+  const agent = Array.from({ length: n }, (_, i) => [iso(base + i * 2000), iso(base + i * 2000 + 1000)]);
+  const [[, s]] = [...reduce([{ ...snap, human: [], agent }]).entries()];
+  assert.equal(s.agent.length, n);
+});
+
 test('installClaude wires Stop with --session-stop; --remove removes it', () => {
   const repo = tmp(), file = installClaude(repo, '.claude/skills/delivery-monitor', {});
   let s = JSON.parse(readFileSync(file, 'utf8'));
