@@ -1,8 +1,8 @@
-// STDLIB ONLY. Report-time figures for EPAM Level 4 requirements R1, R2, R7, R8, R9, from data already recorded. Reads only:
-// it writes nothing and gives no pass/fail verdict.
+// STDLIB ONLY. Report-time figures for EPAM Level 4 requirements R1, R2, R7, R8, R9, from data already recorded. `assess()` reads
+// only: it writes nothing and gives no pass/fail verdict (`report --assess` imports Codex runs before it calls it).
 //
 // Steps: every key of the dispatch store (sub-agent `claude:<session>:<agent>`, main segment `claude:<session>:main.<8hex|unbound>`,
-// Codex `codex:<thread>:<launch tool_use_id | none>`) whose start falls in [since, until), as `spend --since` selects them.
+// Codex `codex:<thread>:<launch tool_use_id | none>`) whose `started_at` in the store falls in [since, until).
 // Deliverables: three sets of merged PRs.
 //   P = PRs merged into the default branch in the period.
 //   L = P linked to a done plan item: a done event whose `git_sha` (or `pr`) names the PR, else the tool's own PR linker
@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { attributeSpend, loadRunsChecked } from './attribution.mjs';
 import { BUDGET_EVENTS, budgetedItem, stepLimits } from './budget.mjs';
+import { launchToolOf } from './codex-import.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
@@ -33,7 +34,6 @@ export const DELIVERABLE_METHOD = 'deliverable = PR merged into the default bran
 export const BUDGET_METHOD = 'budget in USD = tokens × list price per model and token kind';
 const COUNTERS = ['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read'];
 const HEURISTIC = new Set(['branch-only', 'branch-plan', 'brief-only', 'brief-plan']);
-const LAUNCH_ID = /^codex-launch:([^\s:/\\]+):([^\s:/\\]+)$/;
 const round = (n) => Math.round(n * 1e6) / 1e6;
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const share = (n, d) => (d ? n / d : NO_DATA);
@@ -101,7 +101,7 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
   const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
   const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
   const launches = new Map();
-  for (const o of resolved.active) if (o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id)) launches.set(LAUNCH_ID.exec(o.source_record_id)[2], o);
+  for (const o of resolved.active) { const tool = launchToolOf(o); if (tool) launches.set(tool, o); }
   const owner = (key, s) => {
     const kind = stepKind(key), out = { plan: null, item: null, items: [], factory: false };
     if (kind === 'sub-agent') {
@@ -145,8 +145,9 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
 
   // ---------- steps ----------
   const steps = [];
+  let noStart = 0; // left out of a windowed period: a step with no recorded start cannot be placed in it
   for (const [key, s] of stored) {
-    if (!within(period, s.started_at)) continue;
+    if (!within(period, s.started_at)) { if (!s.started_at) noStart++; continue; }
     const kind = stepKind(key);
     const priced = costOf(s.usage, prices), sp = spendKey.get(key), models = modelsOf(s.usage), tokens = tokensOf(s.usage);
     const cost_usd = round(sp?.usd ?? priced.cost_usd), unpriced_models = priced.unpriced;
@@ -169,15 +170,15 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   }
   const startOf = (s) => (s.started_at ? Date.parse(s.started_at) : -Infinity); // a step with no start appears only with no window
   steps.sort((a, b) => (startOf(a) - startOf(b)) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const N = steps.length, noSteps = 'no step started in the period';
+  const N = steps.length, noSteps = 'no step started in the period', noStartNote = `; left out: ${noStart} step${noStart === 1 ? '' : 's'} with no recorded start`;
 
   // ---------- R2 ----------
   const by_kind = Object.fromEntries(['sub-agent', 'main', 'codex'].map((k) => [k, { factory: 0, all: 0 }]));
   for (const s of steps) { by_kind[s.kind].all++; if (s.factory) by_kind[s.kind].factory++; }
   const factory = steps.filter((s) => s.factory).length, sub = by_kind['sub-agent'];
   const subShare = sub.all ? `${sub.factory}/${sub.all} (${(100 * sub.factory / sub.all).toFixed(1)}%)` : 'none (no sub-agent step)';
-  const R2 = { value: share(factory, N), numerator: factory, denominator: N, by_kind,
-    method: `step = a sub-agent, main-session segment or Codex run started in the period; factory step = a sub-agent with a roster role inside a registered plan, a main segment bound to a registered plan, or a Codex run linked to a launch from a bound session; outside: main.unbound, codex:*:none and sub-agents with no plan or role; sub-agent-only share ${subShare}`,
+  const R2 = { value: share(factory, N), numerator: factory, denominator: N, by_kind, no_start: noStart,
+    method: `step = a sub-agent, main-session segment or Codex run started in the period; factory step = a sub-agent with a roster role inside a registered plan, a main segment bound to a registered plan, or a Codex run linked to a launch from a bound session; outside: main.unbound, codex:*:none and sub-agents with no plan or role; sub-agent-only share ${subShare}${noStartNote}`,
     sources: ledgerSources, misses: steps.filter((s) => !s.factory).map((s) => ({ key: s.key, kind: s.kind, role: s.role, reason: s.kind === 'main' ? 'main segment not bound to a registered plan' : s.kind === 'codex' ? 'Codex run not linked to a launch from a bound session' : s.plan ? 'role not on the plan roster' : 'not inside a registered plan' })),
     ...(N ? {} : { reason: noSteps }) };
 
@@ -185,8 +186,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   let missing = null, coverageProblem = null;
   try { missing = coverage(repo, { env }).missing_from_store; } catch (e) { coverageProblem = String(e.message).split('\n')[0]; }
   const traced = steps.filter((s) => s.traced).length;
-  const R7 = { value: share(traced, N), numerator: traced, denominator: N, missing_from_store: missing, ...(coverageProblem ? { missing_from_store_problem: coverageProblem } : {}),
-    method: `traced = model, tokens and cost recorded (a step with an unpriced model is missing its cost; role not required); missing_from_store = ${missing ?? 'unknown'} steps whose transcripts exist but never reached the store (all time, transcript coverage as doctor reads it; recover with ${CLI} backfill --transcripts)`,
+  const R7 = { value: share(traced, N), numerator: traced, denominator: N, no_start: noStart, missing_from_store: missing, ...(coverageProblem ? { missing_from_store_problem: coverageProblem } : {}),
+    method: `traced = model, tokens and cost recorded (a step with an unpriced model is missing its cost; role not required); missing_from_store = ${missing ?? 'unknown'} steps whose transcripts exist but never reached the store (all time, transcript coverage as doctor reads it; recover with ${CLI} backfill --transcripts)${noStartNote}`,
     sources: [...ledgerSources, 'Claude project transcripts (coverage only)'], misses: steps.filter((s) => !s.traced).map((s) => ({ key: s.key, kind: s.kind, reason: !s.models.length || !s.tokens ? 'no model or tokens recorded' : `unpriced: ${s.unpriced_models.join(', ') || 'legacy cost unpriced'}` })),
     ...(N ? {} : { reason: noSteps }) };
 
@@ -196,8 +197,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const crossings = steps.filter((s) => s.crossed).map((s) => ({ key: s.key, kind: s.kind, limit: s.limit.kind, ...(s.limit.usd != null ? { limit_usd: s.limit.usd } : { items: s.limit.items }), cost_usd: s.cost_usd, tokens: s.tokens }));
   const nDefault = dispatch.steps + session.steps;
   const R8 = { value: N ? { plan_range: ranged.steps / N, default: nDefault / N } : NO_DATA, numerator: { plan_range: ranged.steps, default: nDefault }, denominator: N,
-    limits: { plan_range: { ...ranged, enforced: 'runtime (budget guard)' }, default_dispatch: { ...dispatch, enforced: 'report only' }, default_session: { ...session, enforced: 'report only' } }, crossings,
-    method: `${BUDGET_METHOD}; two shares, never merged: steps under a plan task range (enforced at runtime; crossed = the guard recorded budget_exceeded or budget_stopped for that dispatch) and steps under a default limit (budgetDefaultUsd ${limits.dispatchUsd} per sub-agent or Codex run, budgetSessionUsd ${limits.sessionUsd} per main segment; checked here, a step costing strictly more crosses)`,
+    limits: { plan_range: { ...ranged, enforced: 'checked by the best-effort budget guard (fails open, not a ceiling)' }, default_dispatch: { ...dispatch, enforced: 'report only' }, default_session: { ...session, enforced: 'report only' } }, crossings,
+    method: `${BUDGET_METHOD}; two shares, never merged: steps under a plan task range (checked by the best-effort budget guard, which fails open and is not a ceiling; crossed = the guard recorded budget_exceeded or budget_stopped for that dispatch) and steps under a default limit (budgetDefaultUsd ${limits.dispatchUsd} per sub-agent or Codex run, budgetSessionUsd ${limits.sessionUsd} per main segment; checked here, a step costing strictly more crosses)`,
     sources: [...ledgerSources, rel(profilePath(repo))], misses: [], ...(N ? {} : { reason: noSteps }) };
 
   // ---------- R1, R9 ----------
@@ -208,8 +209,14 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     R1 = none(DELIVERABLE_METHOD); R9 = { ...none('R9 = |A| ÷ |L|'), outside: [] };
   } else {
     const branch = defaultBranch(repo, { given: branchOption, gh: got.gh, exec, runs });
-    const P = got.prs.filter((p) => object(p) && typeof p.mergedAt === 'string' && Number.isFinite(Date.parse(p.mergedAt)) && within(period, new Date(p.mergedAt).toISOString()) && p.baseRefName === branch.name)
-      .sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
+    // A PR whose merge time cannot be read, or that names no base branch, cannot be placed in P: counted, never silently dropped.
+    const dropped = { merged_at: 0, base: 0 };
+    const P = got.prs.filter((p) => {
+      if (!object(p) || typeof p.mergedAt !== 'string' || !Number.isFinite(Date.parse(p.mergedAt))) { dropped.merged_at++; return false; }
+      if (typeof p.baseRefName !== 'string' || !p.baseRefName) { dropped.base++; return false; }
+      return within(period, new Date(p.mergedAt).toISOString()) && p.baseRefName === branch.name;
+    }).sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
+    const droppedNote = `; dropped from P: ${dropped.merged_at} with no valid mergedAt, ${dropped.base} with no baseRefName`;
     const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan));
     const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
     const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
@@ -265,10 +272,10 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     const prSource = [got.source, `default branch ${branch.name} (${branch.source})`];
     const emptyP = `no PR merged into ${branch.name} in the period`;
     R1 = { value: share(A.length, P.length), numerator: A.length, denominator: P.length,
-      method: `${DELIVERABLE_METHOD}; R1 = |A| ÷ |P|: A = PRs linked to a done plan item with at least one recorded step (model and cost) on that item`,
+      method: `${DELIVERABLE_METHOD}; R1 = |A| ÷ |P|: A = PRs linked to a done plan item with at least one recorded step (model and cost) on that item${droppedNote}`, dropped,
       sources: [...prSource, ...ledgerSources], misses: [...missesL, ...outside].sort((a, b) => a.pr - b.pr), ...(P.length ? {} : { reason: emptyP }) };
     R9 = { value: share(A.length, L.length), numerator: A.length, denominator: L.length,
-      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title of a plan whose source_epoch, and close for a closed plan, covers the merge); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count',
+      method: 'R9 = |A| ÷ |L|: L = PRs merged into the default branch linked to a done plan item (done event git_sha or pr, else branch alias, branch_map or ref in the title of a plan whose source_epoch, and close for a closed plan, covers the merge); A = those with at least one recorded step (model and cost) on the PR\'s own item; plan-level steps do not count' + droppedNote, dropped,
       sources: [...prSource, ...ledgerSources], misses: missesL, outside, ...(L.length ? {} : { reason: P.length ? 'no PR in the period is linked to a done plan item' : emptyP }) };
   }
   return { period, rows: { R1, R2, R7, R8, R9 }, steps };

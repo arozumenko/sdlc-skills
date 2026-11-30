@@ -261,3 +261,31 @@ test('a full gh PR list that reaches back past since gives numbers', (t) => {
   assert.equal(rows.R1.denominator, PR_LIMIT - 1); assert.equal(rows.R1.numerator, 1);
   assert.equal(rows.R9.numerator, 1); assert.equal(rows.R9.denominator, 1);
 });
+
+test('R2 and R7: a step with no recorded start is left out of the period and counted in the method', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  f.snaps.push(snapshotFromTranscript({ firstTs: null, lastRecordAt: null, records: 0, complete: false, last_uuid: null, messages: {}, firstUserText: '' }, { session: 's', agent_id: 'nostart', agent_type: 'js-dev', description: '', now: NOW }));
+  const { R2, R7 } = f.assess().rows;
+  assert.equal(R2.denominator, 1); assert.equal(R2.no_start, 1); assert.equal(R7.no_start, 1);
+  assert.match(R2.method, /left out: 1 step with no recorded start/); assert.match(R7.method, /left out: 1 step with no recorded start/);
+});
+
+test('R1: PRs with no valid mergedAt or no baseRefName are dropped from P and counted', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
+  const { R1, R9 } = f.assess({ prs: [pr(1, 'feat/t1'), { ...pr(2, 'feat/t2'), mergedAt: 'soon' }, { ...pr(3, 'feat/t3'), mergedAt: null }, { ...pr(4, 'feat/t3'), baseRefName: undefined }, 'not a PR'] }).rows;
+  assert.equal(R1.denominator, 1);
+  assert.deepEqual(R1.dropped, { merged_at: 3, base: 1 }); assert.deepEqual(R9.dropped, R1.dropped);
+  assert.match(R1.method, /dropped from P: 3 with no valid mergedAt, 1 with no baseRefName/);
+  assert.match(R9.method, /dropped from P: 3 with no valid mergedAt, 1 with no baseRefName/);
+});
+
+test('R8: the plan-range bucket is the best-effort guard, never "enforced at runtime"', (t) => {
+  const f = fixture(t, { budgeted: ['T1'] });
+  subagent(f, { agent: 'a1', ref: 'T1' });
+  const { R8 } = f.assess().rows;
+  assert.equal(R8.limits.plan_range.enforced, 'checked by the best-effort budget guard (fails open, not a ceiling)');
+  assert.doesNotMatch(JSON.stringify(R8), /enforced at runtime|runtime \(budget guard\)/);
+  assert.match(R8.method, /best-effort budget guard, which fails open and is not a ceiling/);
+});

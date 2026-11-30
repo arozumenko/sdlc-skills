@@ -27,6 +27,9 @@ export const LINK_WINDOW_MS = 120_000;
 const PART = /^[^\s:/\\]+$/;
 const LAUNCH_ID = /^codex-launch:([^\s:/\\]+):([^\s:/\\]+)$/;
 export const launchId = (session, toolUseId) => `codex-launch:${session}:${toolUseId}`;
+/** The tool_use_id of a Codex launch: a hook `dispatched` observation with `meta.launch` and a `codex-launch:` id; else null. */
+export const launchToolOf = (o) => (o?.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch)
+  && typeof o.source_record_id === 'string' && LAUNCH_ID.test(o.source_record_id) ? LAUNCH_ID.exec(o.source_record_id)[2] : null);
 export const defaultCodexDir = (env = process.env) => join(env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
 
 /** A path as the file system spells it: the deepest part that exists is resolved (a symlinked temp folder, a deleted subfolder). */
@@ -162,9 +165,9 @@ export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now
     if (!PART.test(r.meta.id)) { tally('unreadable'); continue; }
     found.set(r.meta.id, r);
   }
-  const launches = resolveObservations(owner).active.filter((o) => o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id))
+  const launches = resolveObservations(owner).active.filter((o) => launchToolOf(o) != null)
     // A launch recorded before folders were stored relative to the repo holds an absolute path: compared the same way.
-    .map((o) => ({ tool: LAUNCH_ID.exec(o.source_record_id)[2], cwd: typeof o.meta.launch.cwd !== 'string' ? null : isAbsolute(o.meta.launch.cwd) ? placeOf(owner, o.meta.launch.cwd) : o.meta.launch.cwd, at: Date.parse(o.meta.launch.at) }))
+    .map((o) => ({ tool: launchToolOf(o), cwd: typeof o.meta.launch.cwd !== 'string' ? null : isAbsolute(o.meta.launch.cwd) ? placeOf(owner, o.meta.launch.cwd) : o.meta.launch.cwd, at: Date.parse(o.meta.launch.at) }))
     .filter((l) => l.cwd != null && Number.isFinite(l.at));
   const ownLink = (r) => {
     const start = Date.parse(r.meta.timestamp), cwd = placeOf(owner, r.meta.cwd);
