@@ -63,7 +63,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "fs";
-import { join, dirname, basename, resolve } from "path";
+import { join, dirname, basename, resolve, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import {
   resolveSelection as resolveDevRoleSelection,
@@ -1472,6 +1472,14 @@ function applyDeliveryTracking(targets, off, cwd = CWD) {
   if (!claude) return off ? "off" : null;
   const rel = join(claude.dir, "skills", "delivery-monitor", "scripts", "install-hooks.mjs");
   const script = join(cwd, rel);
+  // install-hooks maps a linked worktree to its main checkout, so from a linked
+  // worktree init would edit another checkout's settings. Run nothing there.
+  const main = linkedWorktreeMain(cwd);
+  if (main) {
+    if (off) console.log(`\n  delivery tracking: off, hooks in ${main} not changed from this linked worktree; to remove them there (from ${main}): node ${rel} --remove`);
+    else console.log(`\n  delivery tracking: on, not wired from this linked worktree (init never writes another checkout's settings); once this install reaches ${main}, wire it there (from ${main}): node ${rel} --no-submodule`);
+    return off ? "off" : "on";
+  }
   const runHooks = (...flags) => {
     const r = spawnSync(process.execPath, [script, ...flags, "--repo", cwd], { cwd, encoding: "utf8", timeout: 60000 });
     if (r.status === 0) return null;
@@ -1493,6 +1501,23 @@ function applyDeliveryTracking(targets, off, cwd = CWD) {
   }
   console.log(`\n  ${DELIVERY_NOTICE}`);
   return "on";
+}
+
+// The main checkout's path when `cwd` is a linked git worktree, else null (a
+// plain repo, not a repo, or git missing).
+function linkedWorktreeMain(cwd) {
+  const r = spawnSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
+  return r.status === 0 ? parseLinkedWorktreeMain(r.stdout) : null;
+}
+
+// The main checkout for the two lines `git rev-parse --git-dir --git-common-dir`
+// prints, or null. Git older than 2.31 echoes --path-format=absolute as text, and a
+// bare main repo or custom GIT_DIR has a common dir that is not <checkout>/.git.
+export function parseLinkedWorktreeMain(stdout) {
+  const [gitDir, common] = (stdout || "").trim().split("\n");
+  if (!gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return null;
+  if (gitDir === common || basename(common) !== ".git") return null;
+  return dirname(common);
 }
 
 // Whether a Claude settings file holds a delivery-monitor hook entry (the
