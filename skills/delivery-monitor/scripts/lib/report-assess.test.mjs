@@ -134,6 +134,24 @@ test('A2 lists a main segment and a codex step in time order with a budget cross
   assert.match(section(stdout, 'R8'), /crossings: 1/);
 });
 
+test('A2: a stop with no agent run behind it is not a loose diagnostic; other loose kinds still are', async (t) => {
+  const f = fixture(t);
+  mainStep(f, { human: [[at('09:58:00'), at('10:00:00')]], agent: [[at('10:00:00'), at('10:30:00')]] });
+  const d = (kind, agent_id) => JSON.stringify({ at: at('10:10:00'), kind, session: 'phantom', agent_id, detail: 'x' });
+  writeFileSync(join(deliveryDir(f.repo), 'diagnostics-t.jsonl'), `${[d('stop-without-transcript', 'a1'), d('stop-without-transcript', 'a2'), d('stop-without-transcript', 'a3'), d('unknown-role', 'a4')].join('\n')}\n`);
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  const a2 = section(stdout, 'A2');
+  assert.match(a2, /diagnostics in the period not tied to a listed step: unknown-role=1/);
+  assert.doesNotMatch(a2, /stop-without-transcript/);
+});
+
+test('--out does not apply to --assess: USAGE', async (t) => {
+  const f = fixture(t);
+  const r = await f.cli([...period, '--out', 'assess.md']);
+  assert.equal(r.code, 2); assert.match(r.stderr, /^USAGE.*--out/);
+});
+
 test('R8 prints both shares, never merged, with tokens beside each USD limit', async (t) => {
   const f = fixture(t);
   subagent(f, { agent: 'a', usd: 2, from: at('10:00:00'), to: at('10:10:00') });

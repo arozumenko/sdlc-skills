@@ -936,7 +936,8 @@ function a2Row(a, effort, diagnostics) {
     }
     blocks.push(...L);
   }
-  const loose = inPeriod.filter((d) => !used.has(d));
+  // A SubagentStop with no agent run behind it (the host fires it again for a finished agent) names no step: it is not loose.
+  const loose = inPeriod.filter((d) => !used.has(d) && d.kind !== 'stop-without-transcript');
   const plans = order.filter((p) => p != null).length;
   return {
     value: steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'} in ${plans} plan${plans === 1 ? '' : 's'}${groups.has(null) ? ' and outside any plan' : ''}, per plan below` : 'no data',
