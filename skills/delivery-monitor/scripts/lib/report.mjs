@@ -861,12 +861,11 @@ const limitText = (s) => (s.limit.kind === 'plan-range' ? s.limit.items.map((i) 
 /** Per-person ledger files (`events-<user slug>.jsonl` and the like) as their pattern, so the handout names no person. */
 const LEDGER_FILE = /\b(events|dispatches|diagnostics|history)-(?!\*)[^\s,/'"()|]+\.jsonl\b/g;
 const ledgerPattern = (s) => String(s).replace(LEDGER_FILE, '$1-*.jsonl');
-const sourceList = (xs) => [...new Set(xs.map(ledgerPattern))].join(', ');
 const keyParts = (key) => { const [host, session, agent] = key.split(':'); return { host, session, agent }; };
 
-function measuredRow(id, a, effort, declared, declaredSource) {
+function measuredRow(id, a, effort, declared, declaredSource, clean) {
   const rows = a.rows, ledger = rows.R2.sources;
-  const reason = (r) => (r.value === 'no data' && r.reason ? [`reason: ${r.reason}`] : []);
+  const reason = (r) => (r.value === 'no data' && r.reason ? [`reason: ${clean(r.reason)}`] : []);
   switch (id) {
     case 'R1': return { value: fraction(rows.R1), method: rows.R1.method, sources: rows.R1.sources, lines: [...reason(rows.R1), ...listed('misses', rows.R1.misses, missText)] };
     case 'R2': {
@@ -881,7 +880,7 @@ function measuredRow(id, a, effort, declared, declaredSource) {
     }
     case 'R7': {
       const r = rows.R7;
-      return { value: fraction(r), method: r.method, sources: r.sources, lines: [...reason(r), `missing from the store (all time): ${r.missing_from_store ?? `unknown${r.missing_from_store_problem ? ` (${r.missing_from_store_problem})` : ''}`}`, ...listed('not traced', r.misses, missText)] };
+      return { value: fraction(r), method: r.method, sources: r.sources, lines: [...reason(r), `missing from the store (all time): ${r.missing_from_store ?? `unknown${r.missing_from_store_problem ? ` (${clean(r.missing_from_store_problem)})` : ''}`}`, ...listed('not traced', r.misses, missText)] };
     }
     case 'R8': {
       const r = rows.R8, l = r.limits;
@@ -948,13 +947,15 @@ function a2Row(a, effort, diagnostics) {
   };
 }
 
-/** The assessment report is a handout for an outside validator, so it carries no local path. Each spelling of a root
- * (as given and as the file system resolves it) is cut to a repo-relative path, the built-in price table becomes its name and
- * date, any other absolute path (`/…` after a space, quote, bracket or `=`, never the `//` of a URL) becomes its basename, and a
- * per-person ledger file its pattern. */
+/** The assessment report is a handout for an outside validator, so the paths the tool itself prints (sources, the declared
+ * file's name, the Codex failure note, reasons from gh or the file system) carry no local path and no person's name. On one such
+ * string: the built-in price table becomes its name and date; each spelling of a root (as given and as the file system resolves
+ * it) is cut to a repo-relative path; a per-person ledger file becomes its pattern; any other absolute path (`/…` after a space,
+ * quote, bracket or `=`, never the `//` of a URL) becomes its basename. Never applied to user content: declared statements and
+ * links and PR titles pass through as written. */
 export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf = null } = {}) {
   const spellings = (p) => { const out = [p]; try { out.push(realpathSync(p)); } catch { /* as given */ } return [...new Set(out)]; };
-  let t = text;
+  let t = String(text);
   if (builtinPrices) for (const p of spellings(builtinPrices)) t = t.split(p).join(`delivery-monitor built-in prices (as of ${builtinAsOf ?? 'unknown'})`);
   for (const r of roots.flatMap(spellings).sort((a, b) => b.length - a.length)) t = t.split(r + sep).join('');
   return ledgerPattern(t).replace(/(^|[\s'"(\[=,])(\/(?!\/)[^\s'"(),;\]|]+)/gm, (_, lead, p) => { const slash = p.endsWith('/') && p.length > 1, b = basename(slash ? p.slice(0, -1) : p); return `${lead}${b}${slash ? '/' : ''}`; });
@@ -965,10 +966,12 @@ export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf
  * builtinAsOf } for `scrubPaths`) }`. */
 export function renderAssessMarkdown(doc) {
   const a = doc.assessed, { since, until } = a.period, declared = doc.declared ?? {};
-  const rows = ASSESS_ROWS.map((r) => ({ ...r, ...(r.id === 'A2' ? a2Row(a, doc.effort, doc.diagnostics ?? []) : measuredRow(r.id, a, doc.effort, declared, doc.declaredSource)) }));
+  const clean = (x) => scrubPaths(x, doc.paths), sourceList = (xs) => [...new Set(xs.map(clean))].join(', ');
+  const declaredName = doc.declaredSource ? clean(doc.declaredSource) : null;
+  const rows = ASSESS_ROWS.map((r) => ({ ...r, ...(r.id === 'A2' ? a2Row(a, doc.effort, doc.diagnostics ?? []) : measuredRow(r.id, a, doc.effort, declared, declaredName, clean)) }));
   const days = Math.round(((Date.parse(until) - Date.parse(since)) / 86_400_000) * 10) / 10;
   const ci = doc.codexImport ?? {};
-  const codexLine = ci.error ? `Codex import failed (${ci.error}); this report uses the runs already in the store`
+  const codexLine = ci.error ? `Codex import failed (${clean(ci.error)}); this report uses the runs already in the store`
     : `Codex import: imported=${ci.imported ?? 0} skipped=${ci.skipped ?? 0}${ci.before_since != null ? `; ${ci.before_since} rollout file(s) last written before the period start not read` : ''}`;
   const L = ['# Level 4 evidence', '',
     `- period: ${since} to ${until} (end excluded; ${days} days; EPAM: the period must not exceed one month)`,
@@ -980,12 +983,12 @@ export function renderAssessMarkdown(doc) {
     `- ledger: ${sourceList(a.rows.R2.sources)}`,
     `- ${codexLine}`,
     `- ${BUDGET_METHOD}`,
-    `- declared: ${doc.declaredSource ? `${doc.declaredSource} (${Object.keys(declared).join(', ') || 'no entries'})` : `none; ${DECLARABLE.join(', ')} print "no data" without it`}`, ''];
+    `- declared: ${declaredName ? `${declaredName} (${Object.keys(declared).join(', ') || 'no entries'})` : `none; ${DECLARABLE.join(', ')} print "no data" without it`}`, ''];
   for (const r of rows) {
     if (r.id === 'R1') L.push('## Level 4', '');
     if (r.id === 'A1') L.push('## Level 4 Advanced', '');
     L.push(`### ${r.id} ${r.wording}`, '', `- dimension: ${r.dimension}`, `- value: ${r.value}`, `- period: ${since} to ${until}`, ...r.lines.map((x) => (x.startsWith('  ') ? x : `- ${x}`)),
       `- method: ${r.method}`, `- sources: ${sourceList(r.sources)}`, ...(r.blocks ?? []), '');
   }
-  return scrubPaths(`${L.join('\n')}\n`, doc.paths);
+  return `${L.join('\n')}\n`;
 }

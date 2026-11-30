@@ -180,6 +180,10 @@ test('a bad budget profile value is a USAGE error, not INTERNAL', async (t) => {
   writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ budgetDefaultUsd: -1 }));
   const r = await f.cli(period);
   assert.equal(r.code, 2); assert.match(r.stderr, /^USAGE.*budgetDefaultUsd/);
+  writeFileSync(join(deliveryDir(f.repo), 'profile.json'), '{ not json');
+  const unreadable = await f.cli(period);
+  assert.equal(unreadable.code, 2); assert.match(unreadable.stderr, /^USAGE.*profile\.json unreadable/);
+  assert.doesNotMatch(unreadable.stderr, /profile\.json: profile\.json/, 'an unreadable profile is reported once, not wrapped');
 });
 
 test('the report prints no local path: repo files relative, built-in prices by name, other files by basename', async (t) => {
@@ -209,4 +213,18 @@ test('the report prints no local path: repo files relative, built-in prices by n
   assert.match(stdout, /\.agents\/telemetry\/delivery\/plans\//);
   assert.match(stdout, /https:\/\/example\.invalid\/env/, 'links are left alone');
   assert.match(stdout, /Codex import failed \(ENOTDIR[^)]*codex-sessions/);
+});
+
+test('user content passes through untouched: declared links with ?path=/…, statements and PR titles with /word', async (t) => {
+  const f = fixture(t);
+  const ado = 'https://dev.azure.com/o/p/_git/r?path=/src/x&version=GBmain', next = 'https://example.invalid/login?next=/dash/home';
+  const declared = f.declared({ R4: { statement: 'Factories expose the /plan command and the /review command.', links: [ado, next], date: '2026-11-15' } });
+  writeFileSync(join(f.repo, 'prs.json'), JSON.stringify([{ number: 5, title: 'add /plan command', headRefName: 'chore/x', baseRefName: 'main', createdAt: '2026-11-12T09:00:00Z', mergedAt: '2026-11-12T09:00:00Z', mergeCommit: { oid: 'b'.repeat(40) }, url: 'https://example.invalid/pr/5' }]));
+  const { code, stdout, stderr } = await f.cli([...period, '--declared', declared]);
+  assert.equal(code, 0, stderr);
+  const r4 = section(stdout, 'R4');
+  assert.ok(r4.includes(`links: ${ado}, ${next}`), r4);
+  assert.ok(r4.includes('statement: Factories expose the /plan command and the /review command.'), r4);
+  assert.ok(section(stdout, 'R1').includes('PR #5 "add /plan command"'), section(stdout, 'R1'));
+  assert.ok(r4.includes('sources: --declared declared.json'), 'the declared file itself is still shown relative');
 });

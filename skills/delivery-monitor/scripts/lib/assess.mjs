@@ -136,7 +136,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const doc = attributeSpend(repo, spendReport(repo));
   const tc = taskCosts(repo, { resolved, enriched: doc });
   const { runs } = loadRunsChecked(repo);
-  let limits; try { limits = stepLimits(profile(repo)); } catch (e) { throw cliError('USAGE', `profile.json: ${e.message} (must be a positive number of USD)`); }
+  const prof = profile(repo); // its own USAGE when unreadable
+  let limits; try { limits = stepLimits(prof); } catch (e) { throw cliError('USAGE', `profile.json: ${e.message} (must be a positive number of USD)`); }
   const own = stepOwnership({ runs, resolved, doc, tc }), { byRun, itemOf, spendKey, tcKey, launches } = own;
   const crossedKeys = new Set(resolved.active.filter((o) => BUDGET_EVENTS.includes(o.event)).map((o) => o.source_record_id));
   const rel = (p) => { const r = relative(owner, p); return r && !r.startsWith('..') ? r : p; };
