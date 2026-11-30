@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -191,6 +191,44 @@ test('a main.* key changes no task cost, no budget verdict, no calibration input
   const { key } = recordMainSession(repo, { session: 'S', transcriptPath: p, now: NOW });
   assert.ok(spendReport(repo).keys.some((k) => k.dispatch_key === key && k.usd > 0), 'the main key is in the store and priced');
   assert.deepEqual(view(), before);
+});
+
+test('main-session privacy: no prompt, reply, folder, branch or e-mail from the transcript reaches the store, the cursor or the events', () => {
+  const repo = repoOf(), M = 'PRIVACY-MARKER-7f3', extra = { cwd: `/Users/${M}-cwd/proj`, gitBranch: `${M}-branch`, userEmail: `${M}-mail@example.invalid` };
+  const reply = (id, s) => { const a = A(id, s, extra); a.message.content = [{ type: 'text', text: `${M} assistant reply` }]; return a; };
+  const p = transcript([{ ...H(0, `${M} user prompt on branch task/${M}`), ...extra }, reply('m1', 5)]);
+  writeBinding(repo, 'claude', 'S', 'camp/r1', NOW);
+  assert.ok(handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW })?.wrote);
+  grow(p, [{ ...H(60, `${M} second prompt`), ...extra }, reply('m2', 65)]);
+  assert.ok(handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW + 1000 })?.wrote);
+  const dir = deliveryDir(repo), scanned = readdirSync(dir).filter((n) => /^(dispatches-.*\.jsonl|\.pending-main-.*\.json|events-.*\.jsonl|diagnostics-.*\.jsonl)$/.test(n));
+  assert.ok(scanned.some((n) => n.startsWith('dispatches-')) && scanned.some((n) => n.startsWith('.pending-main-')), scanned.join(','));
+  for (const n of scanned) { const body = readFileSync(join(dir, n), 'utf8'); assert.ok(!body.includes(M) && !body.includes('example.invalid'), `${n} holds transcript text`); }
+});
+
+test('the cursor persists through recordMainSession: a second Stop stores only the new message and human pair; a Stop with no new bytes stores nothing', () => {
+  const repo = repoOf(), p = transcript([H(0), A('m1', 5, { input: 100 })]);
+  recordMainSession(repo, { session: 'S', transcriptPath: p, now: NOW });
+  grow(p, [H(60), A('m2', 65, { input: 700 })]);
+  assert.equal(recordMainSession(repo, { session: 'S', transcriptPath: p, now: NOW + 1000 }).wrote, true);
+  const snaps = readDispatches(repo).snapshots, second = snaps[1];
+  assert.equal(snaps.length, 2);
+  assert.equal(Object.keys(second.messages).length, 1, 'only the new message');
+  assert.equal(Object.values(second.messages)[0].input, 700);
+  assert.deepEqual(second.human, [pair(5, 60)], 'only the new human pair');
+  const cursor = JSON.parse(readFileSync(join(deliveryDir(repo), `.pending-main-${sha256('S')}.json`), 'utf8'));
+  assert.equal(cursor.offset, statSync(p).size);
+  assert.equal(recordMainSession(repo, { session: 'S', transcriptPath: p, now: NOW + 2000 }).wrote, false);
+  assert.equal(readDispatches(repo).snapshots.length, 2, 'no snapshot for a Stop with no new bytes');
+});
+
+test('main-key intervals: a reversed pair, a string that is not a date and a 3-element pair are refused', () => {
+  const repo = repoOf();
+  const snap = { ...snapshotFromTranscript({ firstTs: at(0), records: 1, messages: {} }, { session: 'S', agent_id: 'main.x', agent_type: 'orchestrator', now: NOW }), branch: null };
+  assert.equal(ingestDispatch(repo, { ...snap, human: [pair(0, 1)], agent: [pair(0, 1)] }).result, 'ingested', 'the valid form is admitted');
+  for (const bad of [[pair(5, 1)], [['not a date', at(1)]], [[at(0), at(1), at(2)]]]) {
+    for (const f of ['human', 'agent']) assert.throws(() => ingestDispatch(repo, { ...snap, [f]: bad }), /SCHEMA-INVALID/, `${f} ${JSON.stringify(bad)}`);
+  }
 });
 
 test('installClaude wires Stop with --session-stop; --remove removes it', () => {

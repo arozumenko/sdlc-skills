@@ -8,7 +8,7 @@ import { importCodex } from './codex-import.mjs';
 import { handleBudget } from '../../hooks/budget-hook.mjs';
 import { handleStop } from '../../hooks/dispatch-hook.mjs';
 import { readDispatches, reduce, tombstone } from './dispatches.mjs';
-import { appendObservation, resolveObservations } from './events.mjs';
+import { appendObservation, makeObservation, resolveObservations } from './events.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { saveRun } from './plan.mjs';
 import { makeRoster } from './roster.mjs';
@@ -16,6 +16,7 @@ import { deliveryDir, sessionPath } from './paths.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { budgetSummary } from './budget.mjs';
 import { assemble } from './report.mjs';
+import { collect } from './calibrate.mjs';
 
 const NOW = Date.parse('2026-11-20T12:00:00Z'), R = 'codex/r1', MARK = 'SECRET-REPLY-MARKER';
 const iso = (ms) => new Date(ms).toISOString();
@@ -226,7 +227,11 @@ test('a codex:* key changes no task cost or budget verdict', () => {
   // The task's report view: cost, its gaps (a launch has no end, so it must not read as a dispatch still running) and the share
   // of dispatches the hook could not attribute.
   const reported = (now) => { const doc = assemble(f.repo, { now }), t = doc.plans[0].items.find((i) => i.ref === 'T'); return { cost: t.cost_usd, gaps: t.cost_gaps, share: doc.envelope.coverage.unattributed_share }; };
-  const before = costs(), view = reported(NOW + 60_000);
+  // T is done, so calibration has a sample for it to protect.
+  appendObservation(f.repo, makeObservation({ host: 'cli', basis: 'observed', level: 'task', plan: R, item_id: `${R}/task-T`, ref: 'T', event: 'done', at: iso(NOW - 1000), source: 'cli', source_record_id: 'done-T', transition_id: `${R}/task-T/done/episode-1`, meta: { version: 1 } }, { now: NOW }), { now: NOW });
+  const calibration = () => collect(f.repo, { now: NOW + 60_000 });
+  const before = costs(), view = reported(NOW + 60_000), calBefore = calibration();
+  assert.deepEqual(calBefore.samples.map((x) => [x.ref, x.cost_usd]), [['T', 8]], 'the fixture has a calibration sample to protect');
   assert.equal(before[taskKey(R, `${R}/task-T`)], 8); assert.equal(view.share, 0.5);
   assert.deepEqual(handleBudget(pre, { repo: f.repo, now: NOW }), {});
   assert.deepEqual(crossings(), ['budget_exceeded'], 'above the soft threshold, below the guard threshold');
@@ -236,6 +241,7 @@ test('a codex:* key changes no task cost or budget verdict', () => {
   assert.equal(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }).imported, 1);
   assert.equal(costOf(store(f).get('codex:thread-big:toolu_1').usage, loadPricesChecked(f.repo).prices).cost_usd, 500);
   assert.deepEqual(costs(), before, 'task costs unchanged');
+  assert.deepEqual(calibration(), calBefore, 'calibration inputs unchanged');
   assert.deepEqual(reported(NOW + 60_000), view, 'report cost, gaps and share unchanged');
   assert.deepEqual(handleBudget(pre, { repo: f.repo, now: NOW + 10_000 }), {}, 'not refused');
   assert.deepEqual(launch(f, 'codex exec "Build T"', 'toolu_2', NOW + 20_000), {}, 'a further launch for T is not refused either');
