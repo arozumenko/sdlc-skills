@@ -148,11 +148,13 @@ test("a slow file outside every area and off the main-only list is reported", ()
     "ab/slow.test.mjs",
   ]);
   assert.deepEqual(slowWithoutPullRequestRun(slow, ["a"], { "b/slow.test.mjs": "" }).includes("b/slow.test.mjs"), true, "a main-only entry needs a reason");
+  const groups = { g: { when: ["src"], files: ["c/slow.test.mjs"] } };
+  assert.deepEqual(slowWithoutPullRequestRun(slow, ["a"], { "b/slow.test.mjs": "needs the network" }, groups), ["ab/slow.test.mjs"], "a file a group names runs on pull requests too");
 });
 
 test("every SLOW file runs on pull requests to its area, or is main-only with a reason", () => {
-  const uncovered = slowWithoutPullRequestRun(SLOW, PR_AREAS, MAIN_ONLY);
-  assert.deepEqual(uncovered, [], `add an area to PR_AREAS, or a reason to MAIN_ONLY, for: ${uncovered.join(", ")}`);
+  const uncovered = slowWithoutPullRequestRun(SLOW, PR_AREAS, MAIN_ONLY, PR_GROUPS);
+  assert.deepEqual(uncovered, [], `add an area to PR_AREAS, a group to PR_GROUPS, or a reason to MAIN_ONLY, for: ${uncovered.join(", ")}`);
   for (const file of Object.keys(MAIN_ONLY)) assert.ok(SLOW.includes(file), `${file} is main-only but not in SLOW`);
   for (const area of PR_AREAS) assert.ok(testsInArea(REPO, area).length > 0, `${area} holds no test file`);
 });
@@ -167,9 +169,11 @@ test("changed files select their areas, by directory and not by name prefix", ()
 
 // Some tests guard code that lives in another directory. The installer (bin/)
 // and the shared hooks (hooks/) are exercised by two install tests that sit
-// under skills/delivery-monitor, so a pull request that changes bin/ or hooks/
-// runs those two files as the extra entry "installer-integration".
-const INSTALL_TESTS = ["skills/delivery-monitor/scripts/installed.test.mjs", "skills/delivery-monitor/scripts/install-hooks.test.mjs"];
+// under skills/delivery-monitor, and by bin/safe-update.test.mjs (slow, so not
+// in the fast set). A pull request that changes bin/ or hooks/ runs those three
+// files as the extra entry "installer-integration". `bin` is not an area: that
+// would also run the network-bound bin/lib/shared-sections.test.mjs.
+const INSTALL_TESTS = ["skills/delivery-monitor/scripts/installed.test.mjs", "skills/delivery-monitor/scripts/install-hooks.test.mjs", "bin/safe-update.test.mjs"];
 
 test("a change under bin/ alone runs the installer-integration tests", () => {
   assert.deepEqual(changedAreas(["bin/init.mjs"]), ["installer-integration"]);
@@ -180,9 +184,15 @@ test("a change under hooks/ alone runs the hooks area and the installer-integrat
   assert.deepEqual(changedAreas(["hooks/agent-start.sh"]), ["hooks", "installer-integration"]);
 });
 
-test("bin/ plus delivery-monitor runs the delivery-monitor area only: it already covers both install tests", () => {
-  assert.deepEqual(changedAreas(["bin/init.mjs", "skills/delivery-monitor/scripts/delivery.mjs"]), ["skills/delivery-monitor"]);
-  assert.deepEqual(changedAreas(["hooks/agent-start.sh", "skills/delivery-monitor/SKILL.md"]), ["skills/delivery-monitor", "hooks"]);
+test("bin/ plus delivery-monitor runs the delivery-monitor area and the group: the area does not cover safe-update", () => {
+  assert.deepEqual(changedAreas(["bin/init.mjs", "skills/delivery-monitor/scripts/delivery.mjs"]), ["skills/delivery-monitor", "installer-integration"]);
+  assert.deepEqual(changedAreas(["hooks/agent-start.sh", "skills/delivery-monitor/SKILL.md"]), ["skills/delivery-monitor", "hooks", "installer-integration"]);
+});
+
+test("safe-update is slow: out of the fast set, and in the installer-integration group", () => {
+  assert.ok(SLOW.includes("bin/safe-update.test.mjs"));
+  assert.ok(PR_GROUPS["installer-integration"].files.includes("bin/safe-update.test.mjs"));
+  assert.ok(!PR_AREAS.includes("bin"), "bin is not an area: it would run the network-bound shared-sections test on pull requests");
 });
 
 test("an unrelated change runs nothing extra, and a name that only starts like bin or hooks does not count", () => {
@@ -245,7 +255,7 @@ test("--area lists the files it would run, and refuses a directory that is not a
   assert.match(bad.stderr, /not an area in PR_AREAS or a group in PR_GROUPS/);
 });
 
-test("--area installer-integration runs exactly the two install tests", () => {
+test("--area installer-integration runs exactly the installer-integration files", () => {
   const r = spawnSync(process.execPath, [join(REPO, "bin/fast-tests.mjs"), "--area", "installer-integration", "--list"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.stdout.trim().split("\n"), INSTALL_TESTS);
