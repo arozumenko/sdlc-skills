@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../delivery.mjs';
@@ -159,10 +160,10 @@ test('R8 prints both shares, never merged, with tokens beside each USD limit', a
   const { code, stdout, stderr } = await f.cli(period);
   assert.equal(code, 0, stderr);
   const r8 = section(stdout, 'R8');
-  assert.match(r8, /^- value: under a plan task range 0\.0% \(0 of 2\); under a default limit 100\.0% \(2 of 2\)/m);
+  assert.match(r8, /^- value: under a plan task range 0\.0% \(0 of 2; budget check unavailable 0 times in the period\); under a default limit 100\.0% \(2 of 2\)/m);
   assert.match(r8, /default per sub-agent or Codex run \$10: 1 steps?, 2,000,000 tokens, \$2/);
   assert.match(r8, /default per main segment \$250: 1 steps?, 5,000,000 tokens, \$5/);
-  assert.match(stdout, /\| R8 \| token budget per step \| under a plan task range 0\.0% \(0 of 2\); under a default limit 100\.0% \(2 of 2\) \|/);
+  assert.match(stdout, /\| R8 \| token budget per step \| under a plan task range 0\.0% \(0 of 2; budget check unavailable 0 times in the period\); under a default limit 100\.0% \(2 of 2\) \|/);
 });
 
 test('a malformed declared file is a USAGE error naming the problem', async (t) => {
@@ -206,6 +207,9 @@ test('a bad budget profile value is a USAGE error, not INTERNAL', async (t) => {
 
 test('the report prints no local path: repo files relative, built-in prices by name, other files by basename', async (t) => {
   const f = fixture(t);
+  // A long, unique git identity, so the check below always has a name, an e-mail and a slug to look for.
+  const NAME = 'Quillon Marrowfeather-Zentrick', EMAIL = 'quillon.marrowfeather.zentrick@example.invalid';
+  for (const args of [['init', '-q'], ['config', 'user.name', NAME], ['config', 'user.email', EMAIL]]) execFileSync('git', ['-C', f.repo, ...args], { stdio: 'ignore' });
   mainStep(f, { human: [[at('10:00:00'), at('10:05:00')]], agent: [[at('10:05:00'), at('10:30:00')]] });
   const outside = mkdtempSync(join(tmpdir(), 'dm-ra-declared-')); t.after(() => rmSync(outside, { recursive: true, force: true }));
   const declared = join(outside, 'team-declared.json');
@@ -218,7 +222,8 @@ test('the report prints no local path: repo files relative, built-in prices by n
   const { code, stdout, stderr } = await f.cli([...period, '--declared', declared, '--codex-dir', notADir]);
   assert.equal(code, 0, stderr);
   assert.ok(!stdout.includes(`-${slug}.jsonl`) && !stdout.includes('dispatches-t.jsonl'), 'no per-person ledger file name');
-  if (slug.length > 3) assert.ok(!stdout.includes(slug), `the user slug ${slug} does not appear`);
+  assert.equal(slug, 'quillon-marrowfeather-zentrick');
+  for (const who of [NAME, EMAIL, slug]) assert.ok(!stdout.toLowerCase().includes(who.toLowerCase()), `${who} does not appear`);
   for (const pattern of ['events-*.jsonl', 'dispatches-*.jsonl', 'diagnostics-*.jsonl']) assert.ok(stdout.includes(`.agents/telemetry/delivery/${pattern}`), `${pattern} printed as a pattern`);
   assert.ok(!stdout.includes('events-*.jsonl, .agents/telemetry/delivery/events-*.jsonl'), 'a pattern is listed once');
   assert.ok(!stdout.includes(outside), 'no temp dir path');
@@ -245,4 +250,45 @@ test('user content passes through untouched: declared links with ?path=/…, sta
   assert.ok(r4.includes('statement: Factories expose the /plan command and the /review command.'), r4);
   assert.ok(section(stdout, 'R1').includes('PR #5 "add /plan command"'), section(stdout, 'R1'));
   assert.ok(r4.includes('sources: --declared declared.json'), 'the declared file itself is still shown relative');
+});
+
+
+test('handout privacy: text markers on main and Codex steps never reach the report', async (t) => {
+  const f = fixture(t), M = 'QXZPRIV-4417';
+  const human = [[at('10:00:00'), at('10:05:00')]], agent = [[at('10:05:00'), at('10:30:00')]];
+  const agent_id = `main.${sha256(R).slice(0, 8)}`;
+  const main = snapshotFromTranscript({ firstTs: at('10:00:00'), lastRecordAt: at('10:30:00'), records: 2, complete: true, last_uuid: `${M}-uuid`, branch: `feat/${M}`, firstUserText: `${M} first prompt`, messages: { [`${M}-msg`]: { model: 'm', input: tok(1) } } },
+    { session: 'm1', agent_id, agent_type: 'orchestrator', description: `Implement T1 ${M} by hand`, now: NOW });
+  f.snaps.push({ ...main, human, agent });
+  recordLaunch(f.repo, { run: f.run, item: f.run.items.find((i) => i.ref === 'T1'), session: 'm1', toolUseId: 'toolu_p', cwd: f.repo, now: Date.parse(at('10:59:30')) });
+  const { prompts, ...codex } = snapshotFromTranscript({ firstTs: at('11:00:00'), lastRecordAt: at('11:20:00'), records: 2, complete: true, torn: false, last_uuid: null, branch: `codex/${M}`, messages: { [`${M}-r1`]: { model: 'm', input: tok(2) } }, anon: { records: 0, usage: {} } },
+    { session: 'th1', agent_id: 'toolu_p', agent_type: 'codex', capture: 'codex-import', host: 'codex', description: `${M} codex brief`, now: NOW });
+  f.snaps.push(codex);
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  assert.match(section(stdout, 'A2'), /\| main \|[\s\S]*\| codex \|/, 'both steps are listed');
+  assert.ok(!stdout.includes(M), 'no marker in the report');
+});
+
+test('R3: agent time with no human event prints "no data" and the reason, never 0% human', async (t) => {
+  const f = fixture(t);
+  codexStep(f, { thread: 'th1', from: at('11:00:00'), to: at('11:20:00') });
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  const r3 = section(stdout, 'R3');
+  assert.match(r3, /^- value: no data/m); assert.match(r3, /reason: no human events recorded in the period/); assert.match(r3, /0 human events/);
+  assert.doesNotMatch(stdout, /\| R3 \| [^|]+ \| 0\.0%/);
+});
+
+test('R8: the plan-range share names the best-effort guard and its unavailable checks in the period', async (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a', usd: 2, from: at('10:00:00'), to: at('10:10:00') });
+  const d = (at) => JSON.stringify({ at, kind: 'budget-check-unavailable', session: 's', agent_id: null, detail: 'x' });
+  writeFileSync(join(deliveryDir(f.repo), 'diagnostics-t.jsonl'), `${[d(at('10:05:00')), d(at('11:05:00')), d('2026-10-01T00:00:00.000Z')].join('\n')}\n`);
+  const { code, stdout, stderr } = await f.cli(period);
+  assert.equal(code, 0, stderr);
+  const r8 = section(stdout, 'R8');
+  assert.match(r8, /^- value: under a plan task range 0\.0% \(0 of 1; budget check unavailable 2 times in the period\)/m);
+  assert.match(r8, /plan task ranges: 0 steps, 0 tokens, \$0; checked by the best-effort budget guard \(fails open, not a ceiling\)/);
+  assert.doesNotMatch(stdout, /enforced at runtime|runtime \(budget guard\)/);
 });

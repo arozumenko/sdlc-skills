@@ -863,7 +863,7 @@ const LEDGER_FILE = /\b(events|dispatches|diagnostics|history)-(?!\*)[^\s,/'"()|
 const ledgerPattern = (s) => String(s).replace(LEDGER_FILE, '$1-*.jsonl');
 const keyParts = (key) => { const [host, session, agent] = key.split(':'); return { host, session, agent }; };
 
-function measuredRow(id, a, effort, declared, declaredSource, clean) {
+function measuredRow(id, a, effort, declared, declaredSource, clean, diagnostics = []) {
   const rows = a.rows, ledger = rows.R2.sources;
   const reason = (r) => (r.value === 'no data' && r.reason ? [`reason: ${clean(r.reason)}`] : []);
   switch (id) {
@@ -875,7 +875,8 @@ function measuredRow(id, a, effort, declared, declaredSource, clean) {
     case 'R3': {
       const s = effort.shares, v = s[300] === 'no data' ? 'no data' : `${ratio(s[300])} human (cap 300 s)`;
       const others = [120, 900].map((c) => `cap ${c} s ${s[c] === 'no data' ? 'no data' : ratio(s[c])}`).join(', ');
-      return { value: v, method: effort.method, sources: ledger, lines: [`human ${fmtDur(effort.human_s)} (cap 300 s), agent clock ${fmtDur(effort.agent_clock_s)}, agent hours ${fmtDur(effort.agent_hours_s)}`, `other caps: ${others}`,
+      return { value: v, method: effort.method, sources: ledger, lines: [...(v === 'no data' && effort.share_reason ? [`reason: ${effort.share_reason}`] : []),
+        `human ${fmtDur(effort.human_s)} (cap 300 s, ${effort.human_events} human event${effort.human_events === 1 ? '' : 's'}), agent clock ${fmtDur(effort.agent_clock_s)}, agent hours ${fmtDur(effort.agent_hours_s)}`, `other caps: ${others}`,
         ...(effort.steps_without_span ? [`steps without a start or end, left out: ${effort.steps_without_span}`] : [])] };
     }
     case 'R7': {
@@ -883,8 +884,10 @@ function measuredRow(id, a, effort, declared, declaredSource, clean) {
       return { value: fraction(r), method: r.method, sources: r.sources, lines: [...reason(r), `missing from the store (all time): ${r.missing_from_store ?? `unknown${r.missing_from_store_problem ? ` (${clean(r.missing_from_store_problem)})` : ''}`}`, ...listed('not traced', r.misses, missText)] };
     }
     case 'R8': {
-      const r = rows.R8, l = r.limits;
-      const v = r.value === 'no data' ? 'no data' : `under a plan task range ${ratio(r.value.plan_range)} (${r.numerator.plan_range} of ${r.denominator}); under a default limit ${ratio(r.value.default)} (${r.numerator.default} of ${r.denominator})`;
+      const r = rows.R8, l = r.limits, { since, until } = a.period;
+      // The guard fails open: each time it could not read its evidence is a budget-check-unavailable diagnostic, shown beside its share.
+      const off = diagnostics.filter((d) => d.kind === 'budget-check-unavailable' && Date.parse(d.at) >= Date.parse(since) && Date.parse(d.at) < Date.parse(until)).length;
+      const v = r.value === 'no data' ? 'no data' : `under a plan task range ${ratio(r.value.plan_range)} (${r.numerator.plan_range} of ${r.denominator}; budget check unavailable ${off} time${off === 1 ? '' : 's'} in the period); under a default limit ${ratio(r.value.default)} (${r.numerator.default} of ${r.denominator})`;
       const bucket = (label, b) => `${label}: ${b.steps} step${b.steps === 1 ? '' : 's'}, ${count(b.tokens)} tokens, ${usd(b.cost_usd)}; ${b.enforced}`;
       return { value: v, method: r.method, sources: r.sources, lines: [...reason(r), bucket('plan task ranges', l.plan_range), bucket(`default per sub-agent or Codex run $${l.default_dispatch.usd}`, l.default_dispatch), bucket(`default per main segment $${l.default_session.usd}`, l.default_session),
         ...listed('crossings', r.crossings, (c) => `${c.key} (${c.kind}): ${usd(c.cost_usd)}, ${count(c.tokens)} tokens, over ${c.limit_usd != null ? `$${c.limit_usd} ${c.limit}` : c.items.map((i) => `$${i.high_usd} (${i.ref ?? i.item_id})`).join('; ')}`)] };
@@ -905,7 +908,7 @@ function measuredRow(id, a, effort, declared, declaredSource, clean) {
 
 /** A2: per plan, the period's steps in time order with role, models, tokens, cost, limit, crossing and diagnostics, and the
  * plan's human and agent time. Session-level diagnostics (no agent id) go to that session's main segments. */
-function a2Row(a, effort, diagnostics) {
+function a2Row(a, effort, diagnostics, clean) {
   const { since, until } = a.period, steps = a.steps;
   const inPeriod = diagnostics.filter((d) => { const t = Date.parse(d.at); return t >= Date.parse(since) && t < Date.parse(until); });
   const used = new Set();
@@ -919,12 +922,12 @@ function a2Row(a, effort, diagnostics) {
   const groups = new Map();
   for (const s of steps) { const p = s.plan ?? null; if (!groups.has(p)) groups.set(p, []); groups.get(p).push({ s, d: diagOf(s) }); }
   const order = [...groups.keys()].filter((p) => p != null).sort().concat(groups.has(null) ? [null] : []);
-  const timeLine = (t) => `time: human ${fmtDur(t.human_s)} (cap 300 s), agent clock ${fmtDur(t.agent_clock_s)}, agent hours ${fmtDur(t.agent_hours_s)}${t.share != null ? `, human share ${t.share === 'no data' ? 'no data' : ratio(t.share)}` : ''}`;
+  const timeLine = (t) => `time: human ${fmtDur(t.human_s)} (cap 300 s), agent clock ${fmtDur(t.agent_clock_s)}, agent hours ${fmtDur(t.agent_hours_s)}${t.share != null ? `, human share ${t.share === 'no data' ? `no data${t.share_reason ? ` (${t.share_reason})` : ''}` : ratio(t.share)}` : ''}`;
   const blocks = [];
   for (const p of order) {
     const xs = groups.get(p), L = ['', p ? `#### Plan ${p}` : '#### Outside any plan', ''];
     const t = p ? effort.by_plan?.[p] : effort.outside_plans;
-    if (!effort.by_plan) L.push(`- time per plan unavailable: ${effort.by_plan_unavailable ?? 'unknown'}`);
+    if (!effort.by_plan) L.push(`- time per plan unavailable: ${clean(effort.by_plan_unavailable ?? 'unknown')}`);
     else L.push(`- ${t ? timeLine(t) : 'time: none recorded in the period'}`);
     if (p && t?.items?.length) L.push(`- items, agent clock / agent hours (a sub-agent shared by several tasks counts its span on each task's clock, so item clocks can add up to more than the plan's): ${t.items.map((i) => `${i.ref ?? i.item_id} ${fmtDur(i.agent_clock_s)} / ${fmtDur(i.agent_hours_s)}`).join(', ')}`);
     L.push(`- steps: ${xs.length}, cost ${usd(xs.reduce((n, x) => n + x.s.cost_usd, 0))}, budget crossings ${xs.filter((x) => x.s.crossed).length}, diagnostics ${kinds(xs.flatMap((x) => x.d))}`, '');
@@ -969,7 +972,7 @@ export function renderAssessMarkdown(doc) {
   const a = doc.assessed, { since, until } = a.period, declared = doc.declared ?? {};
   const clean = (x) => scrubPaths(x, doc.paths), sourceList = (xs) => [...new Set(xs.map(clean))].join(', ');
   const declaredName = doc.declaredSource ? clean(doc.declaredSource) : null;
-  const rows = ASSESS_ROWS.map((r) => ({ ...r, ...(r.id === 'A2' ? a2Row(a, doc.effort, doc.diagnostics ?? []) : measuredRow(r.id, a, doc.effort, declared, declaredName, clean)) }));
+  const rows = ASSESS_ROWS.map((r) => ({ ...r, ...(r.id === 'A2' ? a2Row(a, doc.effort, doc.diagnostics ?? [], clean) : measuredRow(r.id, a, doc.effort, declared, declaredName, clean, doc.diagnostics ?? [])) }));
   const days = Math.round(((Date.parse(until) - Date.parse(since)) / 86_400_000) * 10) / 10;
   const ci = doc.codexImport ?? {};
   const codexLine = ci.error ? `Codex import failed (${clean(ci.error)}); this report uses the runs already in the store`
@@ -977,7 +980,7 @@ export function renderAssessMarkdown(doc) {
   const L = ['# Level 4 evidence', '',
     `- period: ${since} to ${until} (end excluded; ${days} days; EPAM: the period must not exceed one month)`,
     `- generated: ${doc.generated_at}`,
-    '- Figures are measured from the delivery ledger; R4, R5, R6, A1 and A3–A7 are statements the team declared. This report gives no verdict.', '',
+    '- Figures are measured from the delivery ledger and the sources listed per row; R4, R5, R6, A1 and A3–A7 are statements the team declared. This report gives no verdict.', '',
     '| Row | EPAM wording | Value |', '|---|---|---|',
     ...rows.map((r) => `| ${r.id} | ${cell(r.wording)} | ${cell(r.value)} |`), '',
     '## Sources and method', '',
