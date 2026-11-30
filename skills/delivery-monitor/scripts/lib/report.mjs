@@ -858,6 +858,10 @@ const listed = (label, xs, fmt) => (xs?.length ? [`${label}: ${xs.length}`, ...x
 const missText = (m) => (m.pr != null ? `PR #${m.pr}${m.ref ? ` ${m.ref}` : ''}${m.title ? ` "${m.title}"` : ''}: ${m.reason}` : `${m.key}${m.role ? ` (${m.role})` : ''}: ${m.reason}`);
 const limitText = (s) => (s.limit.kind === 'plan-range' ? s.limit.items.map((i) => `$${i.high_usd} plan range (${i.ref ?? i.item_id})`).join('; ')
   : s.limit.kind === 'default-session' ? `$${s.limit.usd} default per segment` : `$${s.limit.usd} default per run`);
+/** Per-person ledger files (`events-<user slug>.jsonl` and the like) as their pattern, so the handout names no person. */
+const LEDGER_FILE = /\b(events|dispatches|diagnostics|history)-(?!\*)[^\s,/'"()|]+\.jsonl\b/g;
+const ledgerPattern = (s) => String(s).replace(LEDGER_FILE, '$1-*.jsonl');
+const sourceList = (xs) => [...new Set(xs.map(ledgerPattern))].join(', ');
 const keyParts = (key) => { const [host, session, agent] = key.split(':'); return { host, session, agent }; };
 
 function measuredRow(id, a, effort, declared, declaredSource) {
@@ -946,13 +950,14 @@ function a2Row(a, effort, diagnostics) {
 
 /** The assessment report is a handout for an outside validator, so it carries no local path. Each spelling of a root
  * (as given and as the file system resolves it) is cut to a repo-relative path, the built-in price table becomes its name and
- * date, and any other absolute path (`/…` after a space, quote, bracket or `=`, never the `//` of a URL) becomes its basename. */
+ * date, any other absolute path (`/…` after a space, quote, bracket or `=`, never the `//` of a URL) becomes its basename, and a
+ * per-person ledger file its pattern. */
 export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf = null } = {}) {
   const spellings = (p) => { const out = [p]; try { out.push(realpathSync(p)); } catch { /* as given */ } return [...new Set(out)]; };
   let t = text;
   if (builtinPrices) for (const p of spellings(builtinPrices)) t = t.split(p).join(`delivery-monitor built-in prices (as of ${builtinAsOf ?? 'unknown'})`);
   for (const r of roots.flatMap(spellings).sort((a, b) => b.length - a.length)) t = t.split(r + sep).join('');
-  return t.replace(/(^|[\s'"(\[=,])(\/(?!\/)[^\s'"(),;\]|]+)/gm, (_, lead, p) => { const slash = p.endsWith('/') && p.length > 1, b = basename(slash ? p.slice(0, -1) : p); return `${lead}${b}${slash ? '/' : ''}`; });
+  return ledgerPattern(t).replace(/(^|[\s'"(\[=,])(\/(?!\/)[^\s'"(),;\]|]+)/gm, (_, lead, p) => { const slash = p.endsWith('/') && p.length > 1, b = basename(slash ? p.slice(0, -1) : p); return `${lead}${b}${slash ? '/' : ''}`; });
 }
 
 /** `doc`: `{ generated_at, assessed (assess()), effort (effortRollup()), declared (parseDeclared() or {}), declaredSource, diagnostics
@@ -972,7 +977,7 @@ export function renderAssessMarkdown(doc) {
     '| Row | EPAM wording | Value |', '|---|---|---|',
     ...rows.map((r) => `| ${r.id} | ${cell(r.wording)} | ${cell(r.value)} |`), '',
     '## Sources and method', '',
-    `- ledger: ${a.rows.R2.sources.join(', ')}`,
+    `- ledger: ${sourceList(a.rows.R2.sources)}`,
     `- ${codexLine}`,
     `- ${BUDGET_METHOD}`,
     `- declared: ${doc.declaredSource ? `${doc.declaredSource} (${Object.keys(declared).join(', ') || 'no entries'})` : `none; ${DECLARABLE.join(', ')} print "no data" without it`}`, ''];
@@ -980,7 +985,7 @@ export function renderAssessMarkdown(doc) {
     if (r.id === 'R1') L.push('## Level 4', '');
     if (r.id === 'A1') L.push('## Level 4 Advanced', '');
     L.push(`### ${r.id} ${r.wording}`, '', `- dimension: ${r.dimension}`, `- value: ${r.value}`, `- period: ${since} to ${until}`, ...r.lines.map((x) => (x.startsWith('  ') ? x : `- ${x}`)),
-      `- method: ${r.method}`, `- sources: ${r.sources.join(', ')}`, ...(r.blocks ?? []), '');
+      `- method: ${r.method}`, `- sources: ${sourceList(r.sources)}`, ...(r.blocks ?? []), '');
   }
   return scrubPaths(`${L.join('\n')}\n`, doc.paths);
 }

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { main } from '../delivery.mjs';
 import { recordLaunch } from './codex-import.mjs';
 import { snapshotFromTranscript } from './dispatches.mjs';
-import { deliveryDir, sha256 } from './paths.mjs';
+import { deliveryDir, sha256, whoAmI } from './paths.mjs';
 import { saveRun } from './plan.mjs';
 import { makeRoster } from './roster.mjs';
 import { ASSESS_ROWS } from './report.mjs';
@@ -189,8 +189,16 @@ test('the report prints no local path: repo files relative, built-in prices by n
   const declared = join(outside, 'team-declared.json');
   writeFileSync(declared, JSON.stringify({ R5: { statement: 'One shared environment.', links: ['https://example.invalid/env'], date: '2026-11-15' } }));
   const notADir = join(outside, 'codex-sessions'); writeFileSync(notADir, 'a file');
+  // Per-person ledger files: events-<slug> (the launch), diagnostics-<slug>, and the fixture's dispatches-t.
+  recordLaunch(f.repo, { run: f.run, item: f.run.items.find((i) => i.ref === 'T1'), session: 'm1', toolUseId: 'toolu_9', cwd: f.repo, now: Date.parse(at('10:10:00')) });
+  const { slug } = whoAmI(f.repo);
+  writeFileSync(join(deliveryDir(f.repo), `diagnostics-${slug}.jsonl`), JSON.stringify({ at: at('10:01:00'), kind: 'unbound-session', session: 'm1', agent_id: null, detail: 'x' }) + '\n');
   const { code, stdout, stderr } = await f.cli([...period, '--declared', declared, '--codex-dir', notADir]);
   assert.equal(code, 0, stderr);
+  assert.ok(!stdout.includes(`-${slug}.jsonl`) && !stdout.includes('dispatches-t.jsonl'), 'no per-person ledger file name');
+  if (slug.length > 3) assert.ok(!stdout.includes(slug), `the user slug ${slug} does not appear`);
+  for (const pattern of ['events-*.jsonl', 'dispatches-*.jsonl', 'diagnostics-*.jsonl']) assert.ok(stdout.includes(`.agents/telemetry/delivery/${pattern}`), `${pattern} printed as a pattern`);
+  assert.ok(!stdout.includes('events-*.jsonl, .agents/telemetry/delivery/events-*.jsonl'), 'a pattern is listed once');
   assert.ok(!stdout.includes(outside), 'no temp dir path');
   assert.ok(!stdout.includes(homedir()), 'no home directory path');
   assert.ok(!stdout.includes(f.repo), 'no repo root path');
