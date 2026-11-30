@@ -126,7 +126,12 @@ test('codex backfill imports rollouts from --codex-dir and prints a one-line sum
   assert.match((await run(repo, ['backfill', '--codex', '--codex-dir', codexDir])).stdout, /^BACKFILL codex imported=0 skipped=1$/m);
   // With no --codex-dir: $CODEX_HOME/sessions.
   const home = (await run(repo, ['backfill', '--codex'], { env: { DELIVERY_NO_SYNC: '1', CODEX_HOME: join(repo, 'no-codex') } }));
-  assert.equal(home.code, 0, home.stderr); assert.match(home.stdout, /^BACKFILL codex imported=0 skipped=0$/m);
+  assert.equal(home.code, 0, home.stderr); assert.match(home.stdout, /^BACKFILL codex imported=0 skipped=0$/m);  // A folder named on the command line that does not exist is a usage error, not a quiet zero.
+  const missing = await run(repo, ['backfill', '--codex', '--codex-dir', join(repo, 'no-such-dir')]);
+  assert.equal(missing.code, 2); assert.match(missing.stderr, /^USAGE.*--codex-dir/);
+  // A rollout that cannot be read is counted on its own.
+  writeFileSync(join(dir, 'rollout-b.jsonl.zst'), 'not zstd');
+  assert.match((await run(repo, ['backfill', '--codex', '--codex-dir', codexDir])).stdout, /^BACKFILL codex imported=0 skipped=1 unreadable=1$/m);
 });
 
 test('doctor coverage is count-only, read-only, and exits zero', async () => {

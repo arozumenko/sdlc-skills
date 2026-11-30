@@ -1,6 +1,6 @@
 // STDLIB ONLY. Codex runs that Claude starts. Before the run, the PreToolUse hook records the launch (`recordLaunch`). After it,
 // `importCodex` reads Codex's own rollout files and writes one `codex:<codex session>:<launch tool_use_id | none>` snapshot per
-// rollout to the dispatch store. Run by the owner (`backfill --codex`) or by a report; not on every Stop.
+// rollout to the dispatch store. Run by `backfill --codex`; not on every Stop.
 //
 // WHITELIST, the octoshell tokenomics collector's: the only fields read from a rollout are
 //   session_meta        id, timestamp, cwd, git.branch, parent_thread_id
@@ -64,12 +64,12 @@ function checkouts(owner) {
   const listed = (git(owner, ['worktree', 'list', '--porcelain', '-z']) ?? '').split('\0').filter((v) => v.startsWith('worktree ')).map((v) => v.slice(9));
   return [...new Set([owner, ...listed].map(physical))];
 }
-const zstd = typeof zlib.zstdDecompressSync === 'function' ? zlib.zstdDecompressSync : null;
+const ZSTD = typeof zlib.zstdDecompressSync === 'function' ? zlib.zstdDecompressSync : null;
 function* rolloutFiles(dir) {
   for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const full = join(dir, e.name);
     if (e.isDirectory()) yield* rolloutFiles(full);
-    else if (e.name.endsWith('.jsonl') || (zstd && e.name.endsWith('.jsonl.zst'))) yield full;
+    else if (e.name.endsWith('.jsonl') || e.name.endsWith('.jsonl.zst')) yield full;
   }
 }
 /** The first line of a plain rollout, read in chunks: enough to see whose folder it ran in without reading the whole file. */
@@ -98,7 +98,7 @@ const sessionMeta = (p) => ({ id: text(p.id), timestamp: date(p.timestamp), cwd:
 
 /** One rollout → its whitelisted facts, or null when it has no session meta or ran outside `roots`. `seen` holds the response
  * ids already counted in this import: a child restates its parent's history, and a response counts once. */
-function readRollout(file, roots, seen) {
+function readRollout(file, roots, seen, zstd) {
   if (!file.endsWith('.zst')) {
     let head; try { head = JSON.parse(firstLine(file)); } catch { head = null; }
     if (head?.type === 'session_meta' && object(head.payload)) { const m = sessionMeta(head.payload); if (!m.cwd || !inside(physical(m.cwd), roots)) return null; }
@@ -144,15 +144,18 @@ const hasUsage = (r) => [...Object.values(r.messages), ...Object.values(r.anon.u
  * same folder that precedes its start by at most 120 s, else `none`; a child rollout (Codex's own sub-agent) takes its root's
  * link, and a child whose root is not among the imported rollouts is `none`. A rollout stored under a launch keeps that link; one
  * stored as `none` that now matches a launch is re-linked (`relinked`: `none` keys retracted). `skipped`: rollouts of the repo
- * not written (unchanged, retracted, no usage, unreadable). */
-export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now() } = {}) {
+ * not written (unchanged, retracted, no usage). Present only when not zero: `unreadable`, files that could not be read or
+ * decompressed, or name an unusable session id (whose they are is unknown); `unsupported`, `.jsonl.zst` files this Node cannot
+ * decompress and that have no `.jsonl` beside them. `zstd` is the decompressor (null: none). */
+export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now(), zstd = ZSTD } = {}) {
   const owner = resolveOwnerRepo(repo), roots = checkouts(owner), out = { imported: 0, skipped: 0 };
   if (!existsSync(codexDir)) return out;
-  const found = new Map(), seen = new Set();
+  const found = new Map(), seen = new Set(), tally = (k) => { out[k] = (out[k] ?? 0) + 1; };
   for (const file of rolloutFiles(codexDir)) {
-    let r; try { r = readRollout(file, roots, seen); } catch { out.skipped++; continue; }
+    if (file.endsWith('.zst') && !zstd) { if (!existsSync(file.slice(0, -4))) tally('unsupported'); continue; }
+    let r; try { r = readRollout(file, roots, seen, zstd); } catch { tally('unreadable'); continue; }
     if (!r || found.has(r.meta.id)) continue; // a session present as both .jsonl and .jsonl.zst counts once
-    if (!PART.test(r.meta.id)) { out.skipped++; continue; }
+    if (!PART.test(r.meta.id)) { tally('unreadable'); continue; }
     found.set(r.meta.id, r);
   }
   const launches = resolveObservations(owner).active.filter((o) => o.event === 'dispatched' && o.source === 'hook' && object(o.meta?.launch) && LAUNCH_ID.test(o.source_record_id))

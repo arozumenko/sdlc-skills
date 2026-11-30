@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -188,6 +188,23 @@ test('importCodex: a rollout in a worktree of the repo is imported', () => {
   rollout(f, { id: 'thread-wt', at: NOW, cwd: wt });
   assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }), { imported: 1, skipped: 0 });
   assert.deepEqual(codexKeys(f), ['codex:thread-wt:none']);
+});
+
+test('importCodex: a rollout that cannot be read counts as unreadable, not as skipped', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const f = fixture();
+  rollout(f, { id: 'thread-ok', at: NOW });
+  const locked = rollout(f, { id: 'thread-locked', at: NOW + 1000 }); chmodSync(locked, 0o000);
+  writeFileSync(join(f.codexDir, 'rollout-broken.jsonl.zst'), 'not zstd at all');
+  try { assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW }), { imported: 1, skipped: 0, unreadable: 2 }); }
+  finally { chmodSync(locked, 0o600); }
+});
+
+test('importCodex: without zstd support a .jsonl.zst rollout counts as unsupported, unless its .jsonl is beside it', () => {
+  const f = fixture();
+  const plain = rollout(f, { id: 'thread-both', at: NOW });
+  writeFileSync(`${plain}.zst`, 'compressed copy');
+  writeFileSync(join(f.codexDir, 'rollout-only.jsonl.zst'), 'compressed only');
+  assert.deepEqual(importCodex(f.repo, { codexDir: f.codexDir, now: NOW, zstd: null }), { imported: 1, skipped: 0, unsupported: 1 });
 });
 
 test('a codex:* key changes no task cost or budget verdict', () => {

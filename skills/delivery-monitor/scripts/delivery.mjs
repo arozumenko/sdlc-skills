@@ -606,8 +606,10 @@ function cmdBackfill(repo, p, io, now) {
     // The import has no dry run and no window: a flag it would ignore is refused rather than run without it.
     for (const flag of ['dry-run', 'since']) if (f[flag] != null) throw cliError('USAGE', `backfill --codex does not take --${flag}`);
     const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
+    // The default folder missing means Codex never ran here: zero. A folder the owner named that is missing is a mistake.
+    if (f['codex-dir'] != null && !existsSync(codexDir)) throw cliError('USAGE', `--codex-dir ${f['codex-dir']} does not exist`);
     const result = importCodex(repo, { codexDir, now });
-    out(io, `BACKFILL codex imported=${result.imported} skipped=${result.skipped}${result.relinked ? ` relinked=${result.relinked}` : ''}`);
+    out(io, `BACKFILL codex imported=${result.imported} skipped=${result.skipped}${['relinked', 'unreadable', 'unsupported'].map((k) => (result[k] ? ` ${k}=${result[k]}` : '')).join('')}`);
     return 0;
   }
   if (f.transcripts) {
