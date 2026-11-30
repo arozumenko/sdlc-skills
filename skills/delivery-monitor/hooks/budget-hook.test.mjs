@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { handleStop } from './dispatch-hook.mjs';
+import { codexLaunch, launchCwd } from './budget-hook.mjs';
 import { saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { deliveryDir, sessionPath } from '../scripts/lib/paths.mjs';
@@ -400,4 +401,40 @@ test('a launch naming a task with no USD range records dispatched on that task a
  assert.equal(budgets(f).length,0,'no budget check, no crossing');
  assert.deepEqual(view(),before,'no dispatch-not-ended gap, cost unchanged');
  assert.deepEqual(collect(f.repo,{now:NOW}),samples,'calibration unchanged');
+});
+
+test('the launch detector: shapes it takes, with the folders after expansion, and lines that only mention codex exec',()=>{
+ const dirs=c=>codexLaunch(c)?.dirs,S='/tmp/x/scratchpad';
+ assert.deepEqual(dirs(`S=${S}; T=/p/.worktrees/t2; cd $T && (codex exec -m m -C $T --json -o $S/a.md "Follow $S/b.md" < /dev/null > $S/c.jsonl 2>&1; echo $? > $S/d.exit)`),['/p/.worktrees/t2','/p/.worktrees/t2']);
+ assert.deepEqual(dirs(`S=${S}; T=/p/.worktrees/t3; cd $T && git status --short; codex exec -m m -C $T --json "Follow $S/b.md" < /dev/null > $S/c.jsonl 2>&1`),['/p/.worktrees/t3','/p/.worktrees/t3']);
+ assert.deepEqual(dirs('cd /p/.worktrees/t3 && git branch --show-current && codex exec -m m "Build T"'),['/p/.worktrees/t3']);
+ assert.deepEqual(dirs('cd /p && X=1 && codex exec -m m "Build T"'),['/p']);
+ assert.deepEqual(dirs('codex exec -C $UNSET_VAR "Build T"'),[null]);
+ assert.equal(launchCwd({cwd:'/base',tool_input:{command:'codex exec -C $UNSET_VAR "Build T"'}}),null);
+ assert.equal(launchCwd({cwd:'/base',tool_input:{command:'T=/abs/wt; codex exec -C ${T} "Build T"'}}),'/abs/wt');
+ for(const c of ['echo codex exec',"grep 'codex exec' f",'echo "a; codex exec b"']) assert.equal(codexLaunch(c),null,c);
+});
+test('a launch from a folder inside the .agents/telemetry submodule records in the project ledger, and nothing under .git/modules',{skip:process.platform==='win32'},()=>{
+ const f=fixture(),env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@x',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@x'};
+ const git=(cwd,...a)=>execFileSync('git',['-C',cwd,...a],{env,stdio:['ignore','pipe','pipe']});
+ const sub=mkdtempSync(join(tmpdir(),'dm-budget-sub-'));git(sub,'init','-q','-b','main');mkdirSync(join(sub,'experiments','x'),{recursive:true});writeFileSync(join(sub,'experiments','x','f'),'1');git(sub,'add','.');git(sub,'commit','-q','-m','s');
+ git(f.repo,'init','-q','-b','main');writeFileSync(join(f.repo,'.gitignore'),'.agents/telemetry/delivery\n');git(f.repo,'add','.gitignore');git(f.repo,'commit','-q','-m','i');
+ rmSync(join(f.repo,'.agents','telemetry','experiments'),{recursive:true,force:true});
+ // The ledger lives in the submodule's folder: move it aside, add the submodule, and put it back.
+ const keep=mkdtempSync(join(tmpdir(),'dm-budget-keep-'));execFileSync('cp',['-R',join(f.repo,'.agents','telemetry','delivery'),join(keep,'delivery')]);rmSync(join(f.repo,'.agents','telemetry'),{recursive:true});
+ git(f.repo,'-c','protocol.file.allow=always','submodule','add','-q',sub,'.agents/telemetry');
+ execFileSync('cp',['-R',join(keep,'delivery'),join(f.repo,'.agents','telemetry','delivery')]);
+ const cwd=join(f.repo,'.agents','telemetry','experiments','x');
+ assert.deepEqual(hook(f,{...launch(f,'codex exec -m m "Build T"','toolu_sm'),cwd}),{});
+ assert.deepEqual(launches(f).map(o=>o.source_record_id),['codex-launch:s:toolu_sm']);
+ assert.equal(launches(f)[0].meta.launch.cwd,'.agents/telemetry/experiments/x');
+ assert.equal(existsSync(join(f.repo,'.git','modules','.agents','telemetry','.agents')),false,'no stray ledger under .git/modules');
+});
+test('T=/abs/wt; codex exec -C $T records the place of /abs/wt, not a $T path; an unknown $VAR folder records null',()=>{
+ const f=fixture(),wt=join(f.repo,'.worktrees','wt');mkdirSync(wt,{recursive:true});
+ assert.deepEqual(hook(f,launch(f,`T=${wt}; codex exec -C $T "Build T"`,'toolu_v1')),{});
+ assert.deepEqual(hook(f,launch(f,'codex exec -C $UNSET_VAR "Build U"','toolu_v2')),{});
+ assert.deepEqual(hook(f,launch(f,`T=${wt}; cd $T && (codex exec "Build U"; echo $?)`,'toolu_v3')),{});
+ const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
+ assert.equal(byId.get('codex-launch:s:toolu_v1'),'.worktrees/wt');assert.equal(byId.get('codex-launch:s:toolu_v2'),null);assert.equal(byId.get('codex-launch:s:toolu_v3'),'.worktrees/wt');
 });
