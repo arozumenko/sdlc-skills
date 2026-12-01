@@ -32,7 +32,8 @@ export function git(work, ...args) {
 
 // Untracked/modified files, ignoring the factory's own runtime dirs.
 export function changedFiles(work) {
-  return git(work, "status", "--porcelain", "--untracked-files=all")
+  // Not git(): its trim() eats the leading space of " M path" on the first line.
+  return run("git", ["status", "--porcelain", "--untracked-files=all"], work).out
     .split("\n").filter(Boolean)
     .map((l) => l.slice(3))
     .filter((p) => !p.startsWith(".agents/") && !p.startsWith(".claude/"));
