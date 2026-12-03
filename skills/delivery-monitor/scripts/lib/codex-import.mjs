@@ -104,7 +104,7 @@ function readRollout(file, roots, seen, zstd) {
     if (head?.type === 'session_meta' && object(head.payload)) { const m = sessionMeta(head.payload); if (!m.cwd || !inside(physical(m.cwd), roots)) return null; }
   }
   const buf = readFileSync(file), body = (file.endsWith('.zst') ? zstd(buf) : buf).toString('utf8');
-  let meta = null, model = null, records = 0, lastAt = null, prevTotal = null;
+  let meta = null, model = null, records = 0, lastAt = null, prevTotal = null, perResponse = false;
   const turns = new Map(), messages = {}, anon = { records: 0, usage: {} }, totals = {};
   const stamp = (t) => { if (t && (!lastAt || t > lastAt)) lastAt = t; };
   const lines = body.split('\n'), torn = lines.at(-1).trim().length > 0;
@@ -118,6 +118,7 @@ function readRollout(file, roots, seen, zstd) {
     if (d.type === 'session_meta') { if (!meta) { meta = sessionMeta(p); records++; } continue; } // a later one restates a parent's
     if (d.type === 'turn_context') { model = text(p.model) ?? model; if (text(p.turn_id)) turns.set(p.turn_id, model); records++; stamp(at); continue; }
     if (d.type === 'token_usage_record' && object(p.usage)) {
+      perResponse = true;
       const rid = text(p.response_id), m = (text(p.turn_id) && turns.get(p.turn_id)) || model || '(unknown)';
       if (rid && seen.has(rid)) continue;
       records++; stamp(at);
@@ -134,7 +135,7 @@ function readRollout(file, roots, seen, zstd) {
   }
   if (!meta?.id || !meta.cwd || !inside(physical(meta.cwd), roots)) return null;
   // The per-response records are the run's usage; the cumulative totals only stand in for a rollout that has none.
-  const usage = Object.keys(messages).length || anon.records ? { messages, anon } : { messages: Object.fromEntries(Object.entries(totals).map(([m, u]) => [`total:${m}`, { model: m, ...u }])), anon: { records: 0, usage: {} } };
+  const usage = perResponse ? { messages, anon } : { messages: Object.fromEntries(Object.entries(totals).map(([m, u]) => [`total:${m}`, { model: m, ...u }])), anon: { records: 0, usage: {} } };
   return { meta, records, lastAt, torn, ...usage };
 }
 const hasUsage = (r) => [...Object.values(r.messages), ...Object.values(r.anon.usage)].some((u) => ['input', 'output', 'cache_write', 'cache_read'].some((k) => u[k] > 0));

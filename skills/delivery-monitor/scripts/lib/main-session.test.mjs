@@ -286,3 +286,27 @@ test('dispatch-hook.mjs --session-stop records the main session, prints nothing 
   assert.equal(r.status, 0); assert.equal(r.stdout, '');
   assert.deepEqual(mainKeys(repo).map(([k]) => k), ['claude:S:main.unbound']);
 });
+
+test('a lost cursor replays the transcript under the new plan key, and each message and human event still counts once', () => {
+  const repo = repoOf(), p = transcript([H(0), A('m1', 5, { input: 100 })]);
+  const first = recordMainSession(repo, { session: 'S', transcriptPath: p, now: NOW });
+  rmSync(join(deliveryDir(repo), `.pending-main-${sha256('S')}.json`));
+  const run = { run: 'camp/r1', status: 'open', version: 1, items: [] };
+  mkdirSync(join(deliveryDir(repo), 'plans'), { recursive: true }); writeFileSync(runPath(repo, run.run), JSON.stringify(run));
+  writeBinding(repo, 'claude', 'S', run.run, NOW);
+  grow(p, [H(60), A('m2', 65, { input: 700 })]);
+  const second = recordMainSession(repo, { session: 'S', transcriptPath: p, now: NOW + 1000 });
+  const keys = new Map(mainKeys(repo));
+  assert.equal(keys.get(first.key).usage.m.input, 100);
+  assert.equal(keys.get(second.key).usage.m.input, 700);
+  assert.deepEqual(keys.get(second.key).human, [pair(5, 60)]);
+});
+
+test('a transcript line that cannot be read leaves an incomplete-transcript diagnostic, once per new skip', () => {
+  const repo = repoOf(), p = transcript([H(0), '{"type":"assistant",', A('m1', 5)]);
+  handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW });
+  assert.equal(readDiagnostics(repo)['incomplete-transcript'], 1);
+  grow(p, [H(60), A('m2', 65)]);
+  handleSessionStop({ session_id: 'S', transcript_path: p, cwd: repo }, { repo, now: NOW + 1000 });
+  assert.equal(readDiagnostics(repo)['incomplete-transcript'], 1, 'no new skip, no new diagnostic');
+});

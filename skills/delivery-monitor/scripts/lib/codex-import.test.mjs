@@ -250,3 +250,11 @@ test('a codex:* key changes no task cost or budget verdict', () => {
   // It is in the spend totals, as Codex coverage.
   assert.deepEqual(budgetSummary(f.repo).coverage.codex, { count: 1, usd: 500 });
 });
+
+test('importCodex: a child read before its first own response is charged nothing, not its cumulative totals', () => {
+  const f = fixture();
+  rollout(f, { id: 'root', at: NOW });
+  rollout(f, { id: 'child-new', at: NOW + 10_000, parent: 'root', records: [['resp-1', usage(1000, 600, 100, 50)]], totals: [usage(1000, 600, 100, 50)] });
+  importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
+  assert.deepEqual(codexKeys(f), ['codex:root:none']);
+});

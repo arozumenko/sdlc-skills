@@ -219,6 +219,21 @@ function max(a, b) { return Object.fromEntries(COUNTERS.map((k) => [k, Math.max(
 const hash = (s) => lineHashes.get(s) ?? snapshotDigest(s);
 const ranked = (a, b) => b.records - a.records || (hash(a) < hash(b) ? -1 : hash(a) > hash(b) ? 1 : 0);
 
+/** A run counts once across keys: a Codex thread's `none` key gives way to its linked key, and a main-session message or
+ * interval belongs to the session's key that recorded it first (a replay under a later plan key adds nothing). */
+function oneCount(groups) {
+  const linked = new Set([...groups.keys()].filter((k) => k.startsWith('codex:') && !k.endsWith(':none')).map((k) => k.split(':')[1]));
+  for (const key of [...groups.keys()]) if (key.startsWith('codex:') && key.endsWith(':none') && linked.has(key.split(':')[1])) groups.delete(key);
+  const owner = new Map(), id = (s, kind, x) => `${s.session}\0${kind}\0${x}`;
+  const main = [...groups.values()].flat().filter((s) => isMainKey(s.dispatch_key))
+    .sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at) || (a.dispatch_key < b.dispatch_key ? -1 : 1));
+  for (const s of main) {
+    for (const m of Object.keys(s.messages)) if (!owner.has(id(s, 'm', m))) owner.set(id(s, 'm', m), s.dispatch_key);
+    for (const f of ['human', 'agent']) for (const iv of s[f] ?? []) if (!owner.has(id(s, f, iv))) owner.set(id(s, f, iv), s.dispatch_key);
+  }
+  return (s, kind, x) => !isMainKey(s.dispatch_key) || owner.get(id(s, kind, x)) === s.dispatch_key;
+}
+
 /** Union stable identities and maximize anonymous counters. No later partial capture can erase earlier spend or evidence. */
 export function reduce(input) {
   const admitted = Array.isArray(input) ? input.filter((s) => !problem(s)).map(expand) : null;
@@ -232,7 +247,7 @@ export function reduce(input) {
     if (!groups.has(s.dispatch_key)) groups.set(s.dispatch_key, []);
     groups.get(s.dispatch_key).push(s);
   }
-  const out = new Map();
+  const owns = oneCount(groups), out = new Map();
   for (const key of [...groups.keys()].sort()) {
     const all = groups.get(key).sort(ranked), best = all[0];
     const evidence_conflicts = [], scalars = {};
@@ -240,7 +255,7 @@ export function reduce(input) {
       scalars[field] = all.find((s) => s[field] != null)?.[field] ?? null;
       if (new Set(all.map((s) => s[field]).filter((v) => v != null)).size > 1) evidence_conflicts.push(field);
     }
-    const ids = sortedUnique(all.flatMap((s) => Object.keys(s.messages))), messages = {}, exact_usage = {}, anonUsage = {};
+    const ids = sortedUnique(all.flatMap((s) => Object.keys(s.messages))).filter((m) => owns(best, 'm', m)), messages = {}, exact_usage = {}, anonUsage = {};
     let model_conflict = false;
     for (const id of ids) {
       const variants = all.filter((s) => Object.hasOwn(s.messages, id)).map((s) => s.messages[id]);
@@ -263,7 +278,7 @@ export function reduce(input) {
     const starts = timestamps('started_at'), ends = timestamps('last_at');
     // A main key's deltas each carry their own intervals: joined, one copy per distinct snapshot (a line written twice counts once).
     // Appended one by one: a spread of a very long interval list overflows the call stack.
-    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of s[field]) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
+    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of s[field]) if (owns(s, field, iv)) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
       dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars,
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,
