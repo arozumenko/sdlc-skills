@@ -3,10 +3,13 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.1`, tagged `v0.3.1`.
+The version in `package.json` and the plugin manifests is `0.3.2`, tagged `v0.3.2`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
-## Unreleased
+## 0.3.2 - 2026-12-03
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.2 init …`. `delivery-monitor` records every
+agent step with its cost and time, and reports the evidence for EPAM Level 4 and Advanced over a period.
 
 ### Changes that need attention when you update
 
@@ -22,6 +25,11 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
 ### Added
 
+- `delivery-monitor`: each main-session step also stores when a person typed and when the agent worked, as time
+  intervals only (no text, no name); `report --assess` sums them into the human share of active time at 2, 5 and
+  15 minute caps.
+- `delivery-monitor`: two default USD limits for steps without a plan range, `budgetDefaultUsd` (10) and
+  `budgetSessionUsd` (250) in the profile. They are reported, never enforced at runtime.
 - `delivery-monitor report --assess --since <iso> --until <iso>`: a Markdown evidence report for EPAM Level 4 and Advanced over
   a period of at most one month. It imports Codex runs first.
 - `delivery-monitor report --assess` leaves merged PRs out of R1 and R9 when their title starts with `board`, `chore`,
@@ -30,6 +38,7 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
 ### Fixes
 
+- `delivery-monitor`: a sub-agent stop with no transcript is a once-per-agent diagnostic, not a `gap` record.
 - `delivery-monitor`: a folder inside a git submodule (such as `.agents/telemetry`) now counts as the project that
   contains it. Before, a hook run from there looked for its plan in the submodule's git directory, found none, and
   could write a stray ledger under `.git/modules`.
