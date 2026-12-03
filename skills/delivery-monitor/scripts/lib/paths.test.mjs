@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, existsSync, utimesSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, utimesSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveOwnerRepo, ownerRepo, deliveryDir, encodeSegment, decodeSegment, runPath, eventsPath, sessionPath, withLock, nowIso, sha256, whoAmI, cliError, isInputError } from './paths.mjs';
+import { resolveOwnerRepo, ownerRepo, deliveryDir, encodeSegment, decodeSegment, runPath, eventsPath, sessionPath, withLock, retryBusy, sleepMs, nowIso, sha256, whoAmI, cliError, isInputError } from './paths.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'dm-paths-'));
 
@@ -25,6 +25,33 @@ test('owner is shared before telemetry exists, from linked and nested directorie
   assert.equal(runPath(wt, 'a/b'), runPath(repo, 'a/b'));
   assert.equal(sessionPath(wt, 'claude', 's'), sessionPath(repo, 'claude', 's'));
   assert.equal(resolveOwnerRepo(tmp()).startsWith('/'), true);
+});
+
+test('a folder inside a git submodule belongs to the project that contains it', () => {
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const sub = tmp(); git(sub, 'init', '-q', '-b', 'main'); mkdirSync(join(sub, 'experiments', 'x'), { recursive: true });
+  writeFileSync(join(sub, 'experiments', 'x', 'f'), '1'); git(sub, 'add', '.'); git(sub, 'commit', '-q', '-m', 'sub');
+  const project = tmp(); git(project, 'init', '-q', '-b', 'main'); git(project, 'commit', '-q', '--allow-empty', '-m', 'init');
+  git(project, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, '.agents/telemetry'); git(project, 'commit', '-q', '-m', 'sm');
+  const inSub = join(project, '.agents', 'telemetry');
+  assert.equal(resolveOwnerRepo(inSub), realpathSync(project));
+  assert.equal(resolveOwnerRepo(join(inSub, 'experiments', 'x')), realpathSync(project));
+  assert.equal(deliveryDir(join(inSub, 'experiments')), deliveryDir(project));
+  // A superproject that is itself a linked worktree maps on to its main checkout.
+  const wt = join(tmp(), 'arbitrary'); git(project, 'worktree', 'add', '-q', '-b', 'work', wt);
+  git(wt, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init');
+  assert.equal(existsSync(join(wt, '.agents', 'telemetry', 'experiments')), true);
+  assert.equal(resolveOwnerRepo(join(wt, '.agents', 'telemetry', 'experiments', 'x')), realpathSync(project));
+  // A plain repo and a non-git folder resolve as before.
+  assert.equal(resolveOwnerRepo(sub), realpathSync(sub));
+  const plain = tmp(); assert.equal(resolveOwnerRepo(plain), plain);
+  // The injected runner is used for the climb too.
+  const calls = [];
+  const run = (cwd, args) => { calls.push(args[0] + ' ' + (args[1] ?? '')); try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const other = join(inSub, 'experiments', 'x', '..');
+  assert.equal(resolveOwnerRepo(other, run), realpathSync(project));
+  assert.ok(calls.includes('rev-parse --show-superproject-working-tree'), calls.join('|'));
 });
 
 test('encodeSegment percent-encodes / % : reversibly and leaves the rest', () => {
@@ -52,6 +79,27 @@ test('withLock: mkdir lock, LOCK-BUSY while fresh, reclaimed when stale', () => 
   utimesSync(join(deliveryDir(repo), '.lock'), old, old);
   withLock(repo, () => { ran++; }, { now: Date.now() });
   assert.equal(ran, 2);
+});
+
+test('retryBusy: a lock released within the retry window runs fn; one held through every retry is still LOCK-BUSY', () => {
+  const repo = tmp(), lock = join(deliveryDir(repo), '.lock');
+  mkdirSync(lock, { recursive: true });
+  let waits = 0;
+  const released = retryBusy(() => withLock(repo, () => 'ran'), { sleep: () => { waits++; if (waits === 2) rmSync(lock, { recursive: true }); } });
+  assert.equal(released, 'ran'); assert.equal(waits, 2);
+  mkdirSync(lock, { recursive: true }); waits = 0;
+  assert.throws(() => retryBusy(() => withLock(repo, () => 'ran'), { sleep: () => { waits++; } }), (e) => e.code === 'LOCK-BUSY');
+  assert.equal(waits, 5, 'five retries, then the error');
+  // Any other error is not retried.
+  waits = 0; assert.throws(() => retryBusy(() => { throw new Error('boom'); }, { sleep: () => { waits++; } }), /boom/); assert.equal(waits, 0);
+});
+
+test('sleepMs blocks for about the time asked, without a busy loop', () => {
+  const t = process.hrtime.bigint(), cpu = process.cpuUsage();
+  sleepMs(40);
+  const ms = Number(process.hrtime.bigint() - t) / 1e6, used = process.cpuUsage(cpu);
+  assert.ok(ms >= 35, `slept ${ms} ms`);
+  assert.ok((used.user + used.system) / 1000 < ms / 2, 'the wait does not spin the CPU');
 });
 
 test('nowIso, sha256, cliError, whoAmI', () => {

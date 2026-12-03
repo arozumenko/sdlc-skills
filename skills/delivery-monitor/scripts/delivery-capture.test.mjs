@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { main } from './delivery.mjs';
+import { readDispatches } from './lib/dispatches.mjs';
 import { deliveryDir, profilePath } from './lib/paths.mjs';
 import { saveRun } from './lib/plan.mjs';
 
@@ -93,8 +94,16 @@ test('retract --dispatch requires reason, works without a plan, and is permanent
   assert.equal(JSON.parse((await run(repo, ['spend', '--json'])).stdout).total_usd, 0);
 });
 
+test('retract --dispatch takes a codex: key', async () => {
+  const repo = temp(), first = { ...snapshot('a'), dispatch_key: 'codex:thread-a:none', session: 'thread-a', agent_id: 'none' };
+  store(repo, [first]);
+  const r = await run(repo, ['retract', '--dispatch', 'codex:thread-a:none', '--reason', 'not ours']);
+  assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /^RETRACT codex:thread-a:none$/m);
+  assert.deepEqual([...readDispatches(repo).tombstones], ['codex:thread-a:none']);
+});
+
 test('dispatch retraction selectors and backfill modes are exclusive', async () => {
-  for (const args of [['retract', '--dispatch', 'claude:s1:a', '--agent', 'a', '--reason', 'x'], ['backfill', '--transcripts', '--git'], ['backfill', '--transcripts', '--pr']]) {
+  for (const args of [['retract', '--dispatch', 'claude:s1:a', '--agent', 'a', '--reason', 'x'], ['backfill', '--transcripts', '--git'], ['backfill', '--transcripts', '--pr'], ['backfill', '--codex', '--transcripts'], ['backfill', '--codex', '--git'], ['backfill', '--codex', '--pr'], ['backfill', '--codex', '--dry-run'], ['backfill', '--codex', '--since', '2026-11-01'], ['retract', '--dispatch', 'codex:thread-a', '--reason', 'x'], ['retract', '--dispatch', 'gemini:s:a', '--reason', 'x']]) {
     const r = await run(temp(), args); assert.equal(r.code, 2); assert.match(r.stderr, /^USAGE/);
   }
 });
@@ -104,6 +113,26 @@ test('transcript backfill works without a plan and prints all recovery counters'
   const r = await run(repo, ['backfill', '--transcripts', '--since', '2026-11-01', '--dry-run']);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /^BACKFILL children=0 ingested=0 unchanged=0 tombstoned=0 unidentified=0 unreadable=0 failed=0 parents=0 interrupted=0 no-child=0$/m);
+});
+
+test('codex backfill imports rollouts from --codex-dir and prints a one-line summary', async () => {
+  const repo = temp(), dir = join(temp(), '2026', '11', '20'); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'rollout-a.jsonl'), [{ timestamp: '2026-11-17T00:00:00Z', type: 'session_meta', payload: { id: 'thread-a', timestamp: '2026-11-17T00:00:00Z', cwd: repo } },
+    { timestamp: '2026-11-17T00:00:01Z', type: 'turn_context', payload: { turn_id: 't', model: 'gpt-6.1-sol' } },
+    { timestamp: '2026-11-17T00:00:02Z', type: 'token_usage_record', payload: { turn_id: 't', response_id: 'r', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } } }].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const codexDir = dirname(dirname(dirname(dir)));
+  const r = await run(repo, ['backfill', '--codex', '--codex-dir', codexDir]);
+  assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /^BACKFILL codex imported=1 skipped=0$/m);
+  assert.match((await run(repo, ['backfill', '--codex', '--codex-dir', codexDir])).stdout, /^BACKFILL codex imported=0 skipped=1$/m);
+  // With no --codex-dir: $CODEX_HOME/sessions.
+  const home = (await run(repo, ['backfill', '--codex'], { env: { DELIVERY_NO_SYNC: '1', CODEX_HOME: join(repo, 'no-codex') } }));
+  assert.equal(home.code, 0, home.stderr); assert.match(home.stdout, /^BACKFILL codex imported=0 skipped=0$/m);
+  // A folder named on the command line that does not exist is a usage error, not a quiet zero.
+  const missing = await run(repo, ['backfill', '--codex', '--codex-dir', join(repo, 'no-such-dir')]);
+  assert.equal(missing.code, 2); assert.match(missing.stderr, /^USAGE.*--codex-dir/);
+  // A rollout that cannot be read is counted on its own.
+  writeFileSync(join(dir, 'rollout-b.jsonl.zst'), 'not zstd');
+  assert.match((await run(repo, ['backfill', '--codex', '--codex-dir', codexDir])).stdout, /^BACKFILL codex imported=0 skipped=1 unreadable=1$/m);
 });
 
 test('doctor coverage is count-only, read-only, and exits zero', async () => {

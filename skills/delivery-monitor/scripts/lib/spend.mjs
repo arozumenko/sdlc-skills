@@ -3,11 +3,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { resolveObservations } from './events.mjs';
-import { readDispatches, reduce } from './dispatches.mjs';
+import { isOrchestratorOrExternalKey, readDispatches, reduce } from './dispatches.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { cliError, deliveryDir, sha256 } from './paths.mjs';
-/** What every total in this skill covers. The hook and the transcript backfill capture subagent transcripts only. */
-export const SPEND_SCOPE = 'subagent dispatches only; the orchestrating session is not counted';
+/** What the spend totals cover: the Stop hook records the orchestrating session, `backfill --codex` imports Codex runs. */
+export const SPEND_SCOPE = 'sub-agent dispatches, the orchestrating session and imported Codex runs; a task is charged for its sub-agents only';
+/** What a plan or task cost covers (the report's Cost section and panel): main.* and codex:* keys are never a task cost. */
+export const TASK_COST_SCOPE = 'sub-agent dispatches only; the orchestrating session and Codex runs are not counted';
 const round = (n) => Math.round(n * 1e6) / 1e6;
 const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
 const COUNTERS = new Set(['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read']);
@@ -55,6 +57,8 @@ export function spendReport(repo, { since = null, until = null } = {}) {
     catch { /* The checked loader reports unreadable prices; there are no readable bytes to hash. */ }
   }
   if (loaded.problem) doc.prices_problem=loaded.problem;
+  // The unattributed share measures sub-agent dispatches only: the orchestrating session and Codex runs are in the totals, not in it.
+  const share = { total: 0, plan: 0, 'not-in-ledger': 0 };
   const priced = (u) => loaded.problem ? {cost_usd:0,unpriced:['<prices-unreadable>']} : costOf(u,loaded.prices);
   for (const key of [...new Set([...stored.keys(),...legacy.keys()])].sort()) {
     if (raw.tombstones.has(key)) continue;
@@ -81,12 +85,15 @@ export function spendReport(repo, { since = null, until = null } = {}) {
     const exact_usd=round(usd-estimated_usd);
     doc.total_usd+=usd;doc.exact_usd+=exact_usd;doc.estimated_usd+=estimated_usd;
     doc.by_class[cls].usd+=usd;doc.by_class[cls].count++;
+    if(!isOrchestratorOrExternalKey(key)){share.total+=usd;if(cls!=='item')share[cls]+=usd;}
     doc.keys.push({dispatch_key:key,started_at,class:cls,usd,exact_usd,estimated_usd,unpriced,flags:s?.flags ?? []});
   }
   for(const k of ['total_usd','exact_usd','estimated_usd']) doc[k]=round(doc[k]);
   for(const c of Object.values(doc.by_class)) c.usd=round(c.usd);
   doc.discrepancy.usd=round(doc.discrepancy.usd);
-  doc.unattributed_share=doc.total_usd ? (doc.by_class.plan.usd+doc.by_class['not-in-ledger'].usd)/doc.total_usd:null;
+  // Rounded as the class totals are, so a store with no such keys gives the same share as before.
+  const shareTotal=round(share.total);
+  doc.unattributed_share=shareTotal ? (round(share.plan)+round(share['not-in-ledger']))/shareTotal:null;
   doc.flag=doc.unattributed_share!==null && doc.unattributed_share>0.1;
   return doc;
 }

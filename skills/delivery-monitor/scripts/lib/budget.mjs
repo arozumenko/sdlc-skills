@@ -10,6 +10,17 @@ import { selectOccurrences } from './timeline.mjs';
 
 export const BUDGET_EVENTS = ['budget_exceeded', 'budget_stopped'];
 export const BUDGET_DEFAULTS = { budgetSoftMultiplier: 1, budgetHardMultiplier: 3 };
+export const DEFAULT_CAPS = { budgetDefaultUsd: 10, budgetSessionUsd: 250 };
+/** Profile limits for steps with no plan range (a sub-agent or Codex run; a main-session segment). Never enforced at runtime. */
+export function stepLimits(profile = {}) {
+  const v = { ...DEFAULT_CAPS };
+  for (const k of Object.keys(DEFAULT_CAPS)) {
+    if (profile?.[k] === undefined) continue;
+    if (!Number.isFinite(profile[k]) || profile[k] <= 0) throw new Error(`invalid ${k}`);
+    v[k] = profile[k];
+  }
+  return { dispatchUsd: v.budgetDefaultUsd, sessionUsd: v.budgetSessionUsd };
+}
 export function budgetProfile(repo) {
   let local = {};
   try { local = JSON.parse(readFileSync(profilePath(repo), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -40,7 +51,7 @@ export function budgetInputs(repo, { runs = budgetRuns(repo) } = {}) {
   return { runs, resolved, profile, prices: loaded.prices };
 }
 /** What the budget feature is, printed wherever a budget line is: a guard that works when it can, not a spending limit. */
-export const BUDGET_GUARD_NOTE = 'best effort, not a ceiling: it fails open when it cannot read its evidence; it counts subagent dispatches only, not the orchestrating session; subagents working on the same task at the same time do not see each other\'s live spend; a refused tool call is not verified to end all spending';
+export const BUDGET_GUARD_NOTE = 'best effort, not a ceiling: it fails open when it cannot read its evidence; it charges a task for its subagent dispatches only, never the orchestrating session; subagents working on the same task at the same time do not see each other\'s live spend; a refused tool call is not verified to end all spending';
 export const BUDGET_CHECK_WINDOW_DAYS = 7;
 /** Whether the hook recently allowed work it could not evaluate. The hook writes one `budget-check-unavailable` diagnostic per
  * session and nothing when it works, so this reports the latest such line of the last 7 days (its time, reason and session)

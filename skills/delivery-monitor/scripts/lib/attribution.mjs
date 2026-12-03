@@ -2,7 +2,7 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cliError, decodeSegment, isInputError, plansDir, sha256 } from './paths.mjs';
-import { captureRefs, readDispatches, reduce } from './dispatches.mjs';
+import { captureRefs, isOrchestratorOrExternalKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
 import { expandRef } from './associate.mjs';
 
@@ -167,14 +167,19 @@ export function attributeSpend(repo, baseDoc, {byPlan=false} = {}) {
       const [source,record,,event]=c.observation_id.split(':').map(decodeURIComponent);
       if(source==='hook' && event==='dispatch_ended' && /^claude:[^:]+:[^:]+$/.test(record)) conflicts.add(record);
     }
-    const keys=baseDoc.keys.map(k=>({...k,attribution:k.class!=='not-in-ledger' ? result(`legacy-${k.class}`,'legacy') : conflicts.has(k.dispatch_key)?result('none','legacy-conflict'):withdrawn.has(k.dispatch_key)?result('none','legacy-withdrawn'):infer(k,stored.get(k.dispatch_key),runs,qualifiers)}));
+    // The orchestrating session and Codex runs are in the spend totals but are no sub-agent dispatch: they are never inferred,
+    // and every attribution measure below (shares, levels, evidence, per plan) leaves them out.
+    const keys=baseDoc.keys.map(k=>({...k,attribution:isOrchestratorOrExternalKey(k.dispatch_key) ? result('none','orchestrator-or-external') : k.class!=='not-in-ledger' ? result(`legacy-${k.class}`,'legacy') : conflicts.has(k.dispatch_key)?result('none','legacy-conflict'):withdrawn.has(k.dispatch_key)?result('none','legacy-withdrawn'):infer(k,stored.get(k.dispatch_key),runs,qualifiers)}));
     const by_level=Object.fromEntries(LEVELS.map(n=>[n,{count:0,usd:0}]));
     const by_evidence=Object.fromEntries(EVIDENCES.map(n=>[n,{count:0,usd:0}]));
     const rows=new Map(runs.map(r=>[r.run,{plan:r.run,recovered_item:{confident:0,heuristic:0},recovered_plan:{confident:0,heuristic:0}}]));
     const project=Object.fromEntries(['legacy-item','legacy-plan','legacy-withdrawn','legacy-conflict','unattributed'].map(n=>[n,0]));
-    let confident=0, inclusive=0;
+    let confident=0, inclusive=0, total=0;
+    const excluded={count:0,usd:0};
     for(const k of keys) {
       const d=k.attribution;
+      if(isOrchestratorOrExternalKey(k.dispatch_key)) {excluded.count++;excluded.usd+=k.usd;continue;}
+      total+=k.usd;
       for(const bucket of [by_level[d.level],by_evidence[d.evidence]]) {bucket.count++;bucket.usd+=k.usd;}
       if(d.level!=='none') {inclusive+=k.usd;if(!heuristic(d))confident+=k.usd;}
       if(d.plan) rows.get(d.plan)[d.level==='plan'?'recovered_plan':'recovered_item'][heuristic(d)?'heuristic':'confident']+=k.usd;
@@ -183,7 +188,10 @@ export function attributeSpend(repo, baseDoc, {byPlan=false} = {}) {
     for(const b of [...Object.values(by_level),...Object.values(by_evidence)])b.usd=round(b.usd);
     for(const row of rows.values())for(const b of [row.recovered_item,row.recovered_plan])for(const n of Object.keys(b))b[n]=round(b[n]);
     for(const n of Object.keys(project))project[n]=round(project[n]);
-    const attribution={policy:'pr2.v1',by_level,by_evidence,attributed_share:baseDoc.total_usd?round(confident)/baseDoc.total_usd:null,attributed_share_incl_heuristic:baseDoc.total_usd?round(inclusive)/baseDoc.total_usd:null,inputs};
+    // Rounded as spend rounds its total, so a store with none of those keys gives the same shares as before.
+    total=round(total);
+    const attribution={policy:'pr2.v1',by_level,by_evidence,attributed_share:total?round(confident)/total:null,attributed_share_incl_heuristic:total?round(inclusive)/total:null,inputs};
+    if(excluded.count) attribution.excluded={count:excluded.count,usd:round(excluded.usd)};
     if(byPlan) {attribution.by_plan=[...rows.values()];attribution.project=project;}
     return {...baseDoc,keys,attribution};
   } catch(e) {if(!isInputError(e))throw e;return {...baseDoc,attribution:{unavailable:e.message}};}
@@ -192,7 +200,9 @@ export function renderAttribution(doc) {
   const a=doc.attribution;
   if(a.unavailable)return `ATTRIBUTION unavailable: ${a.unavailable}\n`;
   const money=n=>`$${n.toFixed(6)}`;
-  const out=['ATTRIBUTION policy=pr2.v1',`  recovered: ${['task','mission','plan','none'].map(n=>`${n}=${money(a.by_level[n].usd)}`).join(' ')} (of not-in-ledger ${money(doc.by_class['not-in-ledger'].usd)})`];
+  const outsideNil=(doc.keys??[]).filter(k=>isOrchestratorOrExternalKey(k.dispatch_key) && k.class==='not-in-ledger').reduce((n,k)=>n+k.usd,0);
+  const nil=a.excluded ? `${money(round(doc.by_class['not-in-ledger'].usd-outsideNil))}; orchestrator and external ${money(a.excluded.usd)} left out` : money(doc.by_class['not-in-ledger'].usd);
+  const out=['ATTRIBUTION policy=pr2.v1',`  recovered: ${['task','mission','plan','none'].map(n=>`${n}=${money(a.by_level[n].usd)}`).join(' ')} (of not-in-ledger ${nil})`];
   for(const [name,b] of Object.entries(a.by_evidence))out.push(`  ${name}: count=${b.count} usd=${b.usd.toFixed(6)}`);
   out.push(`  attributed_share=${a.attributed_share??'null'}`,`  attributed_share_incl_heuristic=${a.attributed_share_incl_heuristic??'null'}`);
   if(a.by_plan) {

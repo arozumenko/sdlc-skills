@@ -105,7 +105,8 @@ function reduceTimelineSnapshot({ occurrences, plan, end }) {
         // separately in `proxy_dispatches` and must never upgrade to a measured start.
         if (o.basis !== 'observed') { it.proxy_dispatches++; }
         else if (START_STAGES.has(o.meta.stage) && !it.started_at && !terminal && it.level === 'task') { it.started_at = o.at; it.start_basis = 'observed'; it.start_source = o.source; }
-        if (o.source === 'hook') { const sp = { from: o.at, to: null, agent: o.agentId ?? null, stage: o.meta.stage ?? null }; it.hook_spans.push(sp); if (o.meta.stage === 'fix') it.fix_spans.push(sp); }
+        // A Codex launch (`meta.launch`) has no `dispatch_ended`: its run is imported from Codex's rollout, so it opens no span.
+        if (o.source === 'hook' && !o.meta.launch) { const sp = { from: o.at, to: null, agent: o.agentId ?? null, stage: o.meta.stage ?? null }; it.hook_spans.push(sp); if (o.meta.stage === 'fix') it.fix_spans.push(sp); }
         if (it.state === 'planned') it.state = 'in_progress';
         break;
       case 'first_commit': if (!it.first_commit_at) { it.first_commit_at = o.at; it.first_commit_source = o.source; } if (it.state === 'planned') it.state = 'in_progress'; break;

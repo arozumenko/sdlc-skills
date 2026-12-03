@@ -6,7 +6,7 @@
 // cost (not ended, unpriced, first dispatch, crossing, unstable attribution, no cost) are recomputed from all of a task's keys.
 import { attributeSpend, loadRunsChecked, rejectedQualifiers, runsInScope } from './attribution.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
-import { readDispatches, reduce } from './dispatches.mjs';
+import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
 import { cliError, isInputError } from './paths.mjs';
 import { spendReport } from './spend.mjs';
@@ -46,7 +46,8 @@ export function taskCosts(repo, { resolved = resolveObservations(repo), enriched
   if (doc.attribution.unavailable) throw unavailable(doc.attribution.unavailable);
   const prices = loaded.prices, endT = end == null ? null : Date.parse(end);
   const spendKeys = new Set(doc.keys.map((k) => k.dispatch_key));
-  const counted = endT == null ? doc.keys : doc.keys.filter((k) => k.started_at && Date.parse(k.started_at) < endT), admitted = new Set(counted.map((k) => k.dispatch_key));
+  // The orchestrating session (main.* keys) is a step, not a task's dispatch: never a task cost, budget or calibration input.
+  const counted = doc.keys.filter((k) => !isMainKey(k.dispatch_key) && (endT == null || (k.started_at && Date.parse(k.started_at) < endT))), admitted = new Set(counted.map((k) => k.dispatch_key));
   // Bounded: a hook end counts toward `noCost` when its key is admitted, or, for a key `spend` does not list (tombstoned), when
   // the end itself was observed before `end`.
   const endCounts = (o) => endT == null || (spendKeys.has(o.source_record_id) ? admitted.has(o.source_record_id) : Date.parse(o.at) < endT);

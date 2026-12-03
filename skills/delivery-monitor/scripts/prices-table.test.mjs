@@ -2,13 +2,14 @@
 // (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-23):
 // a 5-minute cache write is 1.25x the input price; a cache read is 0.1x the
 // input price, except 0.025x on Fable 5.2 and 5.1 and 0.05x on Opus 5.5 and
-// Sonnet 5.5.
+// Sonnet 5.5. The gpt-* rows (Codex runs, from the octoshell tokenomics table) follow the same rules: cache read 0.05x input on
+// gpt-6.1-sol and gpt-6.1-terra.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const { models } = JSON.parse(readFileSync(new URL('../references/prices.json', import.meta.url), 'utf8'));
-const CACHE_READ = { 'claude-fable-5-2': 0.025, 'claude-fable-5-1': 0.025, 'claude-opus-5-5': 0.05, 'claude-sonnet-5-5': 0.05 };
+const CACHE_READ = { 'claude-fable-5-2': 0.025, 'claude-fable-5-1': 0.025, 'claude-opus-5-5': 0.05, 'claude-sonnet-5-5': 0.05, 'gpt-6.1-sol': 0.05, 'gpt-6.1-terra': 0.05 };
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 
 for (const [id, p] of Object.entries(models)) {

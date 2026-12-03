@@ -1,29 +1,84 @@
 #!/usr/bin/env node
 // Synchronous Claude PreToolUse: pre-dispatch and subagent tool calls. No decision on any unavailable input.
 import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The hook is wired with matcher `*`: it starts for every tool call of every session. Only an Agent/Task dispatch and a
-// subagent's own calls can concern a budget, so the engine (the dispatch hook and scripts/lib) is loaded after that is known.
+// The hook is wired with matcher `*`: it starts for every tool call of every session. Only an Agent/Task dispatch, a Codex
+// launch through Bash and a subagent's own calls can concern a budget, so the engine (the dispatch hook and scripts/lib) is
+// loaded after that is known.
 // Run as the hook, the entry reads the payload first and loads the engine only for such a call. Imported as a module, the
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
-  deliveryDir, ownerRepo, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage;
+  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch;
 async function loadEngine() {
   ({ bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
-  ({ deliveryDir, ownerRepo, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
+  ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
+  ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
 }
-/** The fast guard, from the payload alone: an Agent/Task dispatch or a subagent's call, on Claude, with a session. A
+/** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
+ * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
+ * each `cd` before it that is still in effect (not in a pipeline or a closed subshell), then its own `-C`/`--cd`; `$NAME` comes from the
+ * command's `NAME=value` words, and a folder that starts with `$PWD` is kept for `launchCwd`. Any other `$` leaves it unknown (null). */
+const ASSIGN = /(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g, PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/;
+const blank = (s) => s.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length));
+const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
+function withoutHeredocs(command) {
+  const kept = []; let end = null;
+  for (const line of command.split('\n')) {
+    if (end) { if (line.replace(/^\t+/, '') === end) end = null; continue; }
+    kept.push(line);
+    const at = blank(line).indexOf('<<'), m = at < 0 ? null : /^<<-?\s*((?:[^\s;&|<>()'"]|'[^']*'|"[^"]*")+)/.exec(line.slice(at));
+    if (m) end = m[1].replace(/['"]/g, '');
+  }
+  return kept.join('\n');
+}
+function codexLaunch(command) {
+  const text = withoutHeredocs(command), flat = blank(text), vars = {};
+  for (const [, k, v] of text.matchAll(ASSIGN)) vars[k] = unquote(v);
+  const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.replace(PWD, '').includes('$') ? null : d; };
+  const scopes = [[]], SEP = /\n|;|&&|\|\||\||\(|\)/g;
+  for (let from = 0, prev = null; ;) {
+    const sep = SEP.exec(flat), words = text.slice(from, sep ? sep.index : text.length).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    let i = 0; while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;
+    const piped = prev === '|' || sep?.[0] === '|';
+    if (words[i] === 'cd' && words[i + 1]) { if (!piped) scopes.at(-1).push(fold(words[i + 1])); }
+    else if (words[i] === 'codex' && words[i + 1] === 'exec') {
+      const dirs = scopes.flat();
+      for (let j = i + 2; j < words.length; j++) {
+        if ((words[j] === '-C' || words[j] === '--cd') && words[j + 1]) dirs.push(fold(words[++j]));
+        else if (words[j].startsWith('--cd=')) dirs.push(fold(words[j].slice(5)));
+      }
+      return { dirs };
+    }
+    if (!sep) return null;
+    if (sep[0] === '(') scopes.push([]); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
+    from = sep.index + sep[0].length; if (words.length || sep[0] !== '\n') prev = sep[0];
+  }
+}
+const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' && codexLaunch(payload.tool_input.command) !== null;
+/** The folder a launch runs in: Claude's cwd, then each folder the command names, in order (`$PWD` is the folder reached so far);
+ * null where one is unknown. */
+function launchCwd(payload) {
+  let at = typeof payload.cwd === 'string' ? payload.cwd : null;
+  for (let d of codexLaunch(payload.tool_input.command).dirs) {
+    if (d !== null && PWD.test(d)) d = `.${d.replace(PWD, '')}`;
+    at = d === null ? null : isAbsolute(d) ? d : at == null ? null : resolve(at, d);
+  }
+  return at;
+}
+export { codexLaunch, launchCwd };
+/** The fast guard, from the payload alone: an Agent/Task dispatch, a Codex launch or a subagent's call, on Claude, with a session. A
  * subagent's SubagentHandback is exempt: it ends the run and is the only way its report reaches the caller, so refusing
  * it after a stop loses the report and makes the caller retry, which costs more than the stop saved. */
-const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name)) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
+const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || isCodexLaunch(payload)) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
 
 const decision = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-export function handleBudget(payload, { repo, now = Date.now() } = {}) {
+export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
   if (!concernsBudget(payload)) return {};
   let slug;
@@ -42,6 +97,21 @@ export function handleBudget(payload, { repo, now = Date.now() } = {}) {
     // A rename replaces the cache whole, so a reader never finds it half written and two writers cannot interleave
     // (parallel tool calls of one subagent run this hook at the same time).
     const writeCache = (value) => { const tmp = `${cache}.${process.pid}.tmp`; try { writeFileSync(tmp, JSON.stringify(value)); renameSync(tmp, cache); } catch (e) { rmSync(tmp, { force: true }); throw e; } };
+    // A Codex launch in a bound session is recorded before the run, on the single task its command names (with or without a USD
+    // range), else on the plan's campaign item; then a task with a USD range gets the pre-dispatch check. A subagent's launch goes
+    // on to its own in-run check. The launch is written once, at this call: a busy lock is retried before it is lost.
+    if (isCodexLaunch(payload)) {
+      const match = resolveRefs(run, { description: payload.tool_input.command, firstUserText: '' });
+      const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null;
+      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload), now }), lockRetry);
+      if (budgetedItem(task)) {
+        const launchCost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
+        if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');
+        const result = retryBusy(() => recordBudget(repo, { run, item: task, cost: launchCost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now }), lockRetry);
+        if (result.stopped) return decision(result.reason);
+      }
+      if (!payload.agent_id) return {};
+    }
     // The plan as it is now. An "unbudgeted" verdict holds only for this exact plan and the exact text of the dispatch
     // metadata it was made from: a re-cut, a new estimate, a refreshed roster, or metadata that gains a description
     // changes a mark and the subagent is evaluated again. The subagent's first message is not marked: a transcript is
@@ -104,7 +174,7 @@ export function handleBudget(payload, { repo, now = Date.now() } = {}) {
     if (state && ['Agent', 'Task'].includes(payload.tool_name)) return handleBudget({ ...payload, agent_id: null, agent_type: null }, { repo, now });
     return {};
   } catch (e) {
-    try { repo ??= ownerRepo(payload, process.env); slug ??= whoAmI(repo).slug; diagnose(repo, slug, 'budget-check-unavailable', payload, String(e.message), now); } catch { /* diagnostics are best effort */ }
+    try { repo ??= ownerRepo(payload, process.env); slug ??= whoAmI(repo).slug; diagnose(repo, slug, 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); } catch { /* diagnostics are best effort */ }
     return {};
   }
 }

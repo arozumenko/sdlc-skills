@@ -2,7 +2,7 @@
 name: delivery-monitor
 description: Delivery monitor for harness work items — the cycle-time and cadence sibling of tokenomics. Registers a plan (campaign → mission → task) with ranged, human-accepted estimates, records dispatch/merge/cancel transitions into a git-committed event ledger (.agents/telemetry/delivery/), captures dispatch usage, backfills history from git or Claude transcripts, and reports cycle time, cadence, estimate accuracy and global spend. Use when the user asks "how fast are we delivering", "register the plan / estimates", "record that TASK-023 merged", "delivery report / status", "delivery spend / unattributed spend", "recover dispatches from transcripts", "enable delivery tracking", or "how good were our estimates". For cost per case use tokenomics; for sizing new work use automation-scoping.
 license: Apache-2.0
-compatibility: "Requires Node 18+ and git. Automatic dispatch capture on Claude Code only (SubagentStop hook, opt-in via scripts/install-hooks.mjs); every other host records transitions with the CLI and the git backfill."
+compatibility: "Requires Node 18+ and git. Automatic dispatch capture on Claude Code only (wired by init by default; init --no-delivery-tracking switches it off); every other host records transitions with the CLI and the git backfill."
 metadata:
   authors:
     - Daniel Sallai <daniel_sallai@epam.com>
@@ -48,7 +48,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan 
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --pr --plan sec/run-1 [--from-json prs.json] [--since <iso>] [--dry-run]
 #    Recover dispatch usage independently of any plan; this does not add task observations
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --transcripts [--since <iso>] [--dry-run]
-# 4. Optional: automatic dispatch start/end on Claude Code (+ shared telemetry submodule)
+# 4. Claude Code hooks (init wires them; run by hand for the telemetry submodule)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status
@@ -76,14 +76,14 @@ record: a crash, two writers at the same time, or an older installed copy can le
 changes what a command or hook does. A command prints one `WARN history not recorded: <reason>` line on stderr. Nothing reads
 the file yet. After upgrading, run `history snapshot` once to log the files as they are now.
 
-`spend` works without a plan. Every total covers subagent dispatches only: the orchestrating session's own usage is not
-captured and not counted, and `spend`, `status` and the report say so next to the total. It counts each dispatch once, using
+`spend` works without a plan. Totals cover sub-agents, the main session (`main.*`) and Codex runs (`codex:*`); task costs,
+budgets and calibration omit both, as `spend`, `status` and the report say. It counts each dispatch once, using
 the greater of captured usage cost and active legacy `dispatch_ended` usage cost, repriced with the current price table. Its classes are `item` (allocated to a task or other item),
 `plan` (allocated without an item), and `not-in-ledger` (captured with no active allocation). Withdrawing an observation
 removes that allocation; captured spend remains visible as unattributed. Output includes unpriced dispatches (including partly
 priced ones), store/legacy discrepancies, inconsistent legacy allocations, observation conflicts and legacy starts without an end.
 Anonymous estimates are shown apart from exact spend. Inputs include file hashes. The unattributed share is `(plan + not-in-ledger)
-/ total` by spend, null for a zero total; above 10% it prints `FLAG`.
+/ total` of subagent spend, null when zero; above 10% it prints `FLAG`.
 
 `spend` appends an `ATTRIBUTION` block for dispatches outside the ledger. Exact task or mission refs in the description
 win. The first brief is used only when the description has no matching refs. A standalone campaign code can restrict
@@ -98,7 +98,7 @@ Work before `observation_start` is excluded. A closed run uses `updated_at` as a
 Incomplete captured refs cannot yield text attribution. A conflicting captured branch cannot yield branch attribution.
 The `crossed` flag means a follow-up names another item in the same run. It does not split the spend.
 
-`attributed_share` excludes the branch and brief heuristics. `attributed_share_incl_heuristic` includes them. Both are null for a zero total.
+`attributed_share` excludes the branch and brief heuristics. `attributed_share_incl_heuristic` includes them. Both use subagent spend; null if zero.
 Use `--by plan` for recovered item and plan totals per run, plus project totals for legacy and unresolved spend.
 JSON adds `attribution` and per-key decisions. If a run file cannot be read or fails validation, attribution is unavailable.
 The base spend report still succeeds. Recovered spend is shown in `spend`, and `report` and calibration count it in task costs (see below).
@@ -110,11 +110,11 @@ earliest resolved legacy `dispatched` time, else the store's start. `unknown-sta
 `backfill --transcripts` scans the main checkout's Claude project transcripts (`$CLAUDE_CONFIG_DIR/projects`, else
 `~/.claude/projects`), children first, then parents for enrichment and coverage. Each child failure is isolated, reported on stderr, and counted as `failed=N`. It captures orphan children when their identity is corroborated by parent results, metadata, or their own records. Uncorroborated files count as unidentified. `--since`
 selects children whose last record is at or after that time; `--dry-run` counts without writing. Repeating it is safe.
-`doctor` reads coverage without writing: identifiable dispatches, in/missing from store, resolved/unresolved capture gaps,
-interrupted calls, unreadable children and oldest transcript date. Missing transcripts remain unresolved gaps until captured.
+`doctor` reads coverage without writing: identifiable dispatches, in/missing from store, resolved/unresolved capture gaps (recorded by older versions),
+interrupted calls, unreadable children, oldest transcript date. Missing transcripts remain unresolved gaps until captured.
 
 To exclude a dispatch from all spend totals permanently, run
-`delivery.mjs retract --dispatch claude:<session>:<agent> --reason "<why>" [--dry-run]`. This appends a tombstone; future
+`delivery.mjs retract --dispatch claude|codex:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
 captures of the key are ignored. Use the existing `--agent` or `--observation` mode to withdraw task allocations instead.
 Profile `captureRefs: false` disables identifier refs and follow-up refs; `captureBranch: false` disables branch evidence.
 Both default to true. Refs use a capped identifier grammar, which can still capture sensitive identifiers.
@@ -125,13 +125,13 @@ limit. It refuses tool calls when it can show that a task's recorded cost is ove
 
 - It fails open. When it cannot read its evidence (run files, events ledger, profile, price table, a live transcript), the
   work proceeds.
-- It counts subagent dispatches only. The orchestrating session's own usage is not counted.
+- It charges a task for its subagent dispatches only, never the orchestrating session.
 - Two subagents working on the same task at the same time do not see each other's live spend. Each adds only its own live
   usage to the task cost recorded at its first tool call.
 - A refused tool call is not verified on a real host to end all spending. The refused subagent still writes a final message,
   and the orchestrator continues.
-- It judges the task's whole recorded cost, whichever host produced it. A key recorded for another host and attributed to
-  the task (a `codex:` key, for example) counts toward the threshold, although a Codex dispatch is itself never refused.
+- It judges the task's sub-agent cost. A `codex:` key (a Codex run, imported by `backfill --codex [--codex-dir <dir>]`)
+  counts toward no task's cost. A `codex exec` launch that names a budgeted task is checked before it starts.
 - It is not a security control. A subagent's transcript is the evidence for its own live usage, so a subagent that writes
   usage lines into its transcript raises its own task's cost. That can only refuse later work on that task, and a
   retraction removes it.
@@ -140,7 +140,7 @@ Leave task estimates empty in the plan block so `plan register` fills calibrated
 USD ranges. Keep human effort in the board's `tokenomics.effort_days`. A missing calibration cell is a planning gap;
 check `CALIBRATED ... no-cell=0` before dispatching. In-flight hours estimates remain valid and unbudgeted.
 
-Run `install-hooks.mjs` to install both synchronous hooks (only in a consumer project you are authorized to configure).
+`init` wires the hooks; `install-hooks.mjs` re-wires them (only in a consumer project you may configure).
 A settings file that does not parse is never replaced: install and `--remove` stop with `USAGE` (exit 2) and write nothing.
 `--repo <root>` wins over the current folder and `CLAUDE_PROJECT_DIR`, and must name a repository root (a folder inside a
 repository is refused). The hooks are always wired to the target's own copy of the skill; a target without one is refused.
@@ -160,19 +160,18 @@ the next action.
 Profile settings `budgetSoftMultiplier` (default 1) and `budgetHardMultiplier` (default 3) are finite positive numbers;
 hard must be at least soft. Crossings are recorded once per task/threshold, including across `supersedes.item_map`
 renames. The first writer's `cost_at_crossing` stays unchanged. Details: `references/event-model.md`, "Budget events".
-Unreadable evidence lets work proceed and writes one `budget-check-unavailable` diagnostic per session.
+Unreadable evidence lets work proceed and writes one `budget-check-unavailable` diagnostic a session.
 While the latest such diagnostic is at most 7 days old, `status` prints `BUDGET check: OFF since <time> — <reason>` and
-`doctor` prints `budget check: OFF …` as a warning; otherwise both print `ok`. The line clears 7 days after the last failure,
-not when the cause is repaired.
+`doctor` prints `budget check: OFF …` as a warning; otherwise both print `ok`. It clears 7 days after the last failure,
+not on repair.
 
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
-current lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
-`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). A dispatch without a
-named USD task, outside an open plan, or from Codex is unbudgeted and is never refused. Codex coverage includes only
-keys available to the cost projection; this skill does not capture Codex spend. The project total includes ownerless
+lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
+`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile settings for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
+`budgetSessionUsd` (250) per main-session segment. Never enforced at runtime: the guard refuses only on a plan task range. The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
-Transient per-agent cursors are `.pending-budget-*.json` (ignored by the existing transient patterns). Each is replaced
-by a rename, never rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.
+Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced by a rename, never
+rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.
 
 **Effort calibration (estimate → actual → calibrate).** On Claude Code the dispatch hook prices every finished subagent's tokens
 per model (`references/prices.json`; a project `.agents/telemetry/delivery/prices.json` overrides it) and records the dollar cost

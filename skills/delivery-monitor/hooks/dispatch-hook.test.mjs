@@ -9,6 +9,7 @@ import { classifyStage, crossedTasks, resolveRefs, handleStop, ownerRepo, parseT
 import { loadRun, saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
+import { readDiagnostics } from '../scripts/lib/report.mjs';
 import { deliveryDir, plansDir, sessionsDir, sessionPath, sha256 } from '../scripts/lib/paths.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./dispatch-hook.mjs', import.meta.url));
@@ -144,14 +145,24 @@ test('handleStop: fix stage adds rework_observed; unresolved/ambiguous → unatt
   const un = resolveObservations(repo).active.filter((o) => o.meta.unattributed); assert.equal(un.length, 2); assert.equal(un[0].item_id, null); assert.equal(un[0].plan, R);
 });
 
-test('guards: no open plan has no observations; unbound session → diagnostic; foreign role → no observations; unknown role → admitted; no transcript → gap', () => {
+test('guards: no open plan has no observations; unbound session → diagnostic; foreign role → no observations; unknown role → admitted; no transcript → diagnostic', () => {
   const t = transcripts();
   const none = tmp(); assert.deepEqual(handleStop(payload(t), { repo: none, now: NOW }), { wrote: [], diagnostic: null }); assert.ok(readdirSync(deliveryDir(none)).some((f) => f.startsWith('dispatches-')));
   const unbound = setup({ bind: false }); assert.equal(handleStop(payload(t), { repo: unbound, now: NOW }).diagnostic, 'unbound-session'); assert.equal(resolveObservations(unbound).active.length, 0); assert.ok(readdirSync(deliveryDir(unbound)).some((f) => f.startsWith('diagnostics-')));
   const positive = setup(); assert.equal(handleStop(payload(transcripts({ agentType: 'test-automation-lead' })), { repo: positive, now: NOW }).wrote.length, 2);
   const foreign = setup(); assert.deepEqual(handleStop(payload(transcripts({ agentType: 'qa-auditor' })), { repo: foreign, now: NOW }), { wrote: [], diagnostic: null }, 'qa-auditor is not in the plan roster even if installed');
   const unknown = setup(); const ru = handleStop(payload(transcripts({ agentType: '' })), { repo: unknown, now: NOW }); assert.equal(ru.diagnostic, 'unknown-role'); assert.equal(ru.wrote.length, 2);
-  const missing = setup(); const rm = handleStop(payload(t, { agent_id: 'agent-9' }), { repo: missing, now: NOW }); assert.equal(rm.diagnostic, null); assert.equal(rm.wrote.length, 0); assert.ok(readdirSync(deliveryDir(missing)).some((f) => f.startsWith('dispatches-')));
+  const missing = setup(); const rm = handleStop(payload(t, { agent_id: 'agent-9' }), { repo: missing, now: NOW }); assert.equal(rm.diagnostic, null); assert.equal(rm.wrote.length, 0); assert.ok(readdirSync(deliveryDir(missing)).some((f) => f.startsWith('diagnostics-')));
+});
+
+test('SubagentStop with no child transcript writes a stop-without-transcript diagnostic and no gap record', () => {
+  const repo = setup(); const t = transcripts();
+  const r = handleStop(payload(t, { agent_id: 'agent-9' }), { repo, now: NOW });
+  assert.deepEqual(r, { wrote: [], diagnostic: null });
+  const lines = (pre) => readdirSync(deliveryDir(repo)).filter((f) => f.startsWith(pre)).flatMap((f) => readFileSync(join(deliveryDir(repo), f), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse));
+  assert.equal(lines('dispatches-').filter((x) => x.gap === true).length, 0);
+  const d = lines('diagnostics-'); assert.equal(d.length, 1); assert.equal(d[0].kind, 'stop-without-transcript'); assert.equal(d[0].agent_id, 'agent-9');
+  const c = readDiagnostics(repo); assert.equal(c['stop-without-transcript'], 1); assert.equal(c.malformed, 0);
 });
 
 test('invalid-roster: a tampered roster snapshot short-circuits before the transcript guard', () => {

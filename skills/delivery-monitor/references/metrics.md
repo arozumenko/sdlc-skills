@@ -173,10 +173,11 @@ dispatch's priced cost, and a task's cost is the sum of its share of every dispa
 estimate accuracy (above) and `delivery.mjs calibrate` (`references/plan-block.md` "Calibrated estimates"). Hosts without
 the hook record no cost. `active_min` is still not computed; `envelope.sources.tokenomics` always reads `"absent"`.
 
-Every cost and every spend total covers subagent dispatches only. The orchestrating session's own usage is not captured and
-not counted. The outputs say so where a total is shown: a `scope:` line in `spend` (`scope` in its JSON), the end of the
-`SPEND 7d` line in `status`, a `- scope:` line under `## Cost` in the Markdown report, a sentence in the HTML Cost panel, and
-`envelope.policy.labels.spend`.
+Spend totals cover sub-agent dispatches, the orchestrating session (`main.*` keys, recorded by the Stop hook) and imported
+Codex runs (`codex:*` keys). A plan or task cost covers sub-agent dispatches only. The outputs say so where a figure is shown:
+a `scope:` line in `spend` (`scope` in its JSON), the end of the `SPEND 7d` line in `status` and
+`envelope.policy.labels.spend` give the spend scope; a `- scope:` line under `## Cost` in the Markdown report and a sentence
+in the HTML Cost panel give the task cost scope.
 
 ## Outputs
 

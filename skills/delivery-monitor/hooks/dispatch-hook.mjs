@@ -1,22 +1,24 @@
 #!/usr/bin/env node
 // STDLIB ONLY. Claude SubagentStop → dispatched / dispatch_ended (+ rework_observed) observations (spec §6.6).
+// Claude Stop (--session-stop) → the main session's delta snapshot (main-session.mjs).
 // Never prints to stdout, always exits 0. Admission: open run, session→run association, role in the run's roster snapshot.
 import { realpathSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deliveryDir, nowIso, sha256, sessionPath, whoAmI, ownerRepo, resolveOwnerRepo, withLock } from '../scripts/lib/paths.mjs';
+import { deliveryDir, nowIso, retryBusy, sha256, whoAmI, ownerRepo, resolveOwnerRepo, withLock } from '../scripts/lib/paths.mjs';
 import { associate, wordHit } from '../scripts/lib/associate.mjs';
 import { writeBinding } from '../scripts/lib/history.mjs';
 import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
 import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
-import { listRuns, loadRun } from '../scripts/lib/plan.mjs';
+import { listRuns, sessionRun } from '../scripts/lib/plan.mjs';
 import { git } from '../scripts/lib/git.mjs';
 import { validRoster } from '../scripts/lib/roster.mjs';
-import { gap, ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
+import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
 import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
 import { usageRecord } from '../scripts/lib/transcript-usage.mjs';
+import { recordMainSession } from '../scripts/lib/main-session.mjs';
 
 export const SUPPORTED_SHAPES = ['claude-projects-subagents-v1'];
 const STAGE = [[/\b(fix round|address review)\b/i, 'fix'], [/\b(mini-gate|hardening gate|gate)\b/i, 'gate'], [/\bmerge\b/i, 'merge'], [/\breview\w*/i, 'review'], [/\b(implement\w*|build)\b/i, 'build']];
@@ -38,7 +40,7 @@ export function readStdinBounded(ms = 2000, max = 65536) {
 }
 
 export { ownerRepo } from '../scripts/lib/paths.mjs';
-export function sessionRun(repo, host, sessionId) { try { const s = JSON.parse(readFileSync(sessionPath(repo, host, sessionId), 'utf8')); const r = loadRun(repo, s.plan); return r && r.status === 'open' ? r : null; } catch { return null; } }
+export { sessionRun } from '../scripts/lib/plan.mjs';
 export const rosterOf = (run) => new Set(validRoster(run.roster) ? run.roster.agents : []);
 
 export function findChildTranscript(payload) {
@@ -196,7 +198,8 @@ export function crossedTasks(run, { followUps, role, attributed }) {
 export function appendOrRevise(repo, rec, opts) { let r = rec; for (let k = 0; k < 10; k++) { const res = appendObservation(repo, r, opts); if (res.result !== 'ID-CONFLICT') return res; r = { ...r, revision: r.revision + 1 }; } return { result: 'ID-CONFLICT', observation_id: rec.observation_id, revision: rec.revision }; }
 // F19: diagnostics lines are exactly {at, kind, session, agent_id, detail} with `kind` drawn from the
 // fixed vocabulary the report reader (Task 8) recognises — unbound-session | unknown-role |
-// no-transcript | incomplete-transcript | invalid-roster | task-crossing | budget-check-unavailable | stop-hook-failed. Any other
+// no-transcript | incomplete-transcript | invalid-roster | task-crossing | budget-check-unavailable | stop-hook-failed |
+// stop-without-transcript | main-session-capture-failed. Any other
 // shape/kind folds into that reader's `malformed` bucket, so this writer never emits one.
 const DIAG_TAIL = 1024 * 1024;
 /** Bounded read: only the last 1 MiB of the diagnostics file is scanned (files can reach MBs), so "once" holds per (session, kind)
@@ -213,11 +216,13 @@ function alreadyDiagnosed(file, kind, session, agentId) {
 // `task-crossing` describes one agent and is re-checked on every stop of a resumed agent — one line per (session, agent).
 const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-unavailable']);
 // `stop-hook-failed` is the stop handler's own failure for one agent: a resumed agent stops again and fails the same way.
-// For both kinds "once" means at most once within the recent diagnostics window: `alreadyDiagnosed` scans only the last 1 MiB
+// `main-session-capture-failed` has no agent id, so it is once per session: the session Stop fires every turn.
+// `stop-without-transcript`: the host fires SubagentStop again for the same agent id with no run behind it.
+// For these kinds "once" means at most once within the recent diagnostics window: `alreadyDiagnosed` scans only the last 1 MiB
 // of the file, so after more than that of other lines the same agent's line is written again. No marker is kept on disk for
 // this rare case; a repeated line only raises a count.
-const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed']);
-export function diagnose(repo, slug, kind, payload, detail, now) {
+const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed', 'main-session-capture-failed', 'stop-without-transcript']);
+export function diagnose(repo, slug, kind, payload, detail, now, { lockRetry } = {}) {
   try {
     const write = () => {
       mkdirSync(deliveryDir(repo), { recursive: true });
@@ -227,7 +232,7 @@ export function diagnose(repo, slug, kind, payload, detail, now) {
       appendFileSync(file, `${JSON.stringify({ at: nowIso(now), kind, session: payload.session_id ?? null, agent_id: payload.agent_id ?? null, detail })}\n`);
       return kind;
     };
-    return kind === 'budget-check-unavailable' ? withLock(repo, write) : write();
+    return kind === 'budget-check-unavailable' ? retryBusy(() => withLock(repo, write), lockRetry) : write();
   } catch { /* best effort */ }
   return kind;
 }
@@ -251,7 +256,7 @@ function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
   const none = { wrote: [], diagnostic: null };
   if (!payload?.session_id || !payload?.agent_id) return none;
   const child = findChildTranscript(payload);
-  if (!child) { try { gap(repo, `claude:${payload.session_id}:${payload.agent_id}`, { now }); } catch { /* best effort */ } return none; }
+  if (!child) { try { diagnose(repo, whoAmI(repo).slug, 'stop-without-transcript', payload, 'no child transcript for this agent id', now); } catch { /* best effort */ } return none; }
   let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')) ?? {}; } catch { /* optional metadata */ }
   const tr = parseTranscript(child.path);
   // Evidence is independent of attribution admission. A failed capture must not suppress legacy observations.
@@ -343,9 +348,26 @@ export function handleStop(payload, options = {}) {
   return result;
 }
 
+/** Claude Stop: the main session is a step. Records only; it never decides, prints nothing, and a failure leaves a diagnostic. */
+export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry } = {}) {
+  try {
+    if (!payload?.session_id) return null;
+    repo = resolveOwnerRepo(repo ?? ownerRepo(payload));
+    if (!payload.transcript_path) throw new Error('Stop payload has no transcript_path');
+    const result = recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
+    if (result.skipped > 0) diagnose(repo, whoAmI(repo).slug, 'incomplete-transcript', payload, `${result.skipped} main-session transcript line(s) could not be read`, now);
+    return result;
+  } catch (e) {
+    try { const r = resolveOwnerRepo(repo ?? ownerRepo(payload ?? {})); diagnose(r, whoAmI(r).slug, 'main-session-capture-failed', payload ?? {}, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }
+    return null;
+  }
+}
+
 async function main() {
   try {
     const raw = await readStdinBounded(); let payload = null; try { payload = JSON.parse(raw); } catch { return; }
+    // The session Stop runs every turn: no telemetry sync here, only the SubagentStop path syncs.
+    if (process.argv.includes('--session-stop')) { handleSessionStop(payload, { repo: ownerRepo(payload, process.env) }); return; }
     if (!process.argv.includes('--stop')) return;
     const repo = ownerRepo(payload, process.env); handleStop(payload, { repo });
     if (process.env.DELIVERY_NO_SYNC !== '1') { try { const { bestEffortSync } = await import('../scripts/lib/sync.mjs'); bestEffortSync(repo, { env: process.env }); } catch { /* best effort */ } }

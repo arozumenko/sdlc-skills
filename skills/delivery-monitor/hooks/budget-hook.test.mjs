@@ -1,17 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { handleStop } from './dispatch-hook.mjs';
+import { codexLaunch, launchCwd } from './budget-hook.mjs';
 import { saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { deliveryDir, sessionPath } from '../scripts/lib/paths.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
 import { assemble, renderStatus } from '../scripts/lib/report.mjs';
+import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
+import { collect } from '../scripts/lib/calibrate.mjs';
 const SCRIPT=fileURLToPath(new URL('./budget-hook.mjs',import.meta.url));
 const NOW=Date.parse('2026-11-20T12:00:00Z'), R='budget/r1';
 const est={unit:'usd',low:2,high:3,tier:'budgetary',proposed_by:'test',proposed_at:'2026-11-01T00:00:00Z'};
@@ -199,13 +202,13 @@ test('an uninteresting call does not load the engine; an interesting call does',
  mkdirSync(hooks);mkdirSync(lib,{recursive:true});copyFileSync(SCRIPT,join(hooks,'budget-hook.mjs'));
  const stub=name=>`import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(name+'\n')});\n`;
  writeFileSync(join(hooks,'dispatch-hook.mjs'),stub('dispatch-hook'));
- for(const name of ['budget','paths','task-costs','transcript-usage']) writeFileSync(join(lib,`${name}.mjs`),stub(name));
+ for(const name of ['budget','paths','task-costs','transcript-usage','codex-import']) writeFileSync(join(lib,`${name}.mjs`),stub(name));
  const run=payload=>{rmSync(marker,{force:true});const p=spawnSync(process.execPath,[join(hooks,'budget-hook.mjs')],{input:typeof payload==='string'?payload:JSON.stringify(payload),encoding:'utf8',cwd:dir,env:{...process.env,CLAUDE_PROJECT_DIR:dir}});
   assert.deepEqual([p.status,p.stdout,p.stderr],[0,'',''],JSON.stringify(payload));return existsSync(marker)?readFileSync(marker,'utf8').trim().split('\n'):[];};
- const quiet=[{tool_name:'Bash',session_id:'s'},{tool_name:'Read',session_id:'s',tool_input:{file_path:'x'}},{tool_name:'Agent',session_id:'s',host:'codex'},{tool_name:'Bash',agent_id:'a',session_id:'s',host:'codex'},{tool_name:'Agent'},{tool_name:'Bash',agent_id:'a'},'not json',''];
+ const quiet=[{tool_name:'Bash',session_id:'s'},{tool_name:'Read',session_id:'s',tool_input:{file_path:'x'}},{tool_name:'Agent',session_id:'s',host:'codex'},{tool_name:'Bash',agent_id:'a',session_id:'s',host:'codex'},{tool_name:'Agent'},{tool_name:'Bash',agent_id:'a'},{tool_name:'Bash',session_id:'s',tool_input:{command:"grep 'codex exec' f"}},{tool_name:'Bash',session_id:'s',tool_input:{command:'echo codex exec'}},{tool_name:'Bash',tool_input:{command:'codex exec x'}},{tool_name:'Bash',session_id:'s',host:'codex',tool_input:{command:'codex exec x'}},'not json',''];
  for(const payload of quiet) assert.deepEqual(run(payload),[],`engine loaded for ${JSON.stringify(payload)}`);
- for(const payload of [{tool_name:'Agent',session_id:'s'},{tool_name:'Task',session_id:'s'},{tool_name:'Bash',agent_id:'a',session_id:'s'},{tool_name:'Agent',session_id:'s',host:'claude'}])
-  assert.deepEqual(run(payload),['dispatch-hook','budget','paths','task-costs','transcript-usage'],`engine not loaded for ${JSON.stringify(payload)}`);
+ for(const payload of [{tool_name:'Agent',session_id:'s'},{tool_name:'Task',session_id:'s'},{tool_name:'Bash',agent_id:'a',session_id:'s'},{tool_name:'Agent',session_id:'s',host:'claude'},{tool_name:'Bash',session_id:'s',tool_input:{command:'codex exec -m gpt-6.1-sol "Build T"'}},{tool_name:'Bash',session_id:'s',tool_input:{command:'cd .worktrees/x && codex exec "Build T"'}},{tool_name:'Bash',session_id:'s',tool_input:{command:'cd /no/such/dir; codex exec -C sub "Build T"'}}])
+  assert.deepEqual(run(payload),['dispatch-hook','budget','paths','task-costs','transcript-usage','codex-import'],`engine not loaded for ${JSON.stringify(payload)}`);
  // With no engine beside it at all, an interesting call cannot load it: still no decision, exit 0.
  const alone=mkdtempSync(join(tmpdir(),'dm-budget-lone-')),lone=join(alone,'budget-hook.mjs');copyFileSync(SCRIPT,lone);
  const p=spawnSync(process.execPath,[lone],{input:JSON.stringify({tool_name:'Agent',session_id:'s'}),encoding:'utf8',cwd:alone,env:{...process.env,CLAUDE_PROJECT_DIR:alone}});
@@ -298,4 +301,167 @@ test('a bound session with a plan file or a ledger that cannot be read: a dispat
  assert.deepEqual(hook(f,pre()),{});assert.deepEqual(hook(f,pre()),{});assert.deepEqual(hook(f,{...pre(),tool_name:'Task'}),{});
  assert.equal(unavailable(f),1,'broken ledger');
  assert.equal(budgets(f).length,0);
+});
+// A Codex run that Claude starts through Bash: the launch is recorded before the run, so the importer can link the run to it.
+const launch=(f,command,id='toolu_1')=>({hook_event_name:'PreToolUse',tool_name:'Bash',tool_use_id:id,tool_input:{command},session_id:'s',cwd:f.repo});
+const launches=f=>resolveObservations(f.repo).active.filter(o=>String(o.source_record_id).startsWith('codex-launch:'));
+test('Bash "codex exec -m gpt-6.1-sol …" in a bound session records dispatched with a codex-launch id',()=>{
+ const f=fixture();
+ assert.deepEqual(hook(f,launch(f,'codex exec -m gpt-6.1-sol "Build T, then report"')),{});
+ const [o]=launches(f);assert.ok(o,'launch recorded');
+ assert.equal(o.event,'dispatched');assert.equal(o.host,'claude');assert.equal(o.source,'hook');assert.equal(o.source_record_id,'codex-launch:s:toolu_1');
+ assert.equal(o.item_id,`${R}/task-T`);assert.equal(o.level,'task');assert.equal(o.session,'s');
+ assert.equal(o.meta.launch.cwd,'','the repo root, stored relative to the repo');assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
+ assert.doesNotMatch(JSON.stringify(o),/report/,'the command text is not stored');
+ // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no task is
+ // recorded at plan level; a task in hours is still the launch's task.
+ assert.deepEqual(hook(f,launch(f,'cd x\nOPENAI_LOG=1 codex exec "tidy the docs"','toolu_2')),{});
+ assert.deepEqual(hook(f,launch(f,'codex exec "Build H"','toolu_3')),{});
+ const plan=launches(f).filter(o=>o.source_record_id!=='codex-launch:s:toolu_1');
+ assert.deepEqual(plan.map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_2',`${R}/campaign`,'campaign'],['codex-launch:s:toolu_3',`${R}/task-H`,'task']]);
+ assert.equal(budgets(f).length,0);
+});
+test('a codex launch for a task above the guard threshold is refused, with a pre-dispatch stop on record',()=>{
+ const f=fixture();stop(f,child(f,'a',9.01));
+ const r=hook(f,launch(f,'codex exec "Build T"','toolu_9'));
+ assert.equal(denied(r),true);assert.equal(r.hookSpecificOutput.permissionDecisionReason,'T: task cost USD 9.01 exceeds the budget guard threshold USD 9');
+ assert.equal(denied(hook(f,launch(f,'codex exec "Build U"','toolu_10'))),false,'another task is not refused');
+});
+test('a busy lock released within the retry window: the codex launch is recorded and no budget-check-unavailable is written',async()=>{
+ const {handleBudget}=await import('./budget-hook.mjs');
+ const f=fixture(),lock=join(f.d,'.lock');mkdirSync(lock);
+ let waits=0;
+ assert.deepEqual(handleBudget(launch(f,'codex exec "Build T"','toolu_l'),{repo:f.repo,now:NOW,lockRetry:{sleep:()=>{if(++waits===2)rmSync(lock,{recursive:true});}}}),{});
+ assert.equal(waits,2);assert.deepEqual(launches(f).map(o=>o.source_record_id),['codex-launch:s:toolu_l']);assert.equal(unavailable(f),0);
+ // Held through every retry: the launch is lost, on record (the diagnostic retries the lock too; released before its first retry).
+ mkdirSync(lock);waits=0;
+ assert.deepEqual(handleBudget(launch(f,'codex exec "Build U"','toolu_m'),{repo:f.repo,now:NOW,lockRetry:{sleep:()=>{if(++waits===6)rmSync(lock,{recursive:true});}}}),{});
+ assert.equal(waits,6);assert.equal(launches(f).length,1);assert.equal(unavailable(f),1);
+});
+test('Bash "grep \'codex exec\' f" and "echo codex exec" are not launches',()=>{
+ const f=fixture();
+ for(const command of ["grep 'codex exec' f",'echo codex exec','git log --grep="codex exec"','mycodex exec x','codex execute','# codex exec']) assert.deepEqual(hook(f,launch(f,command)),{},command);
+ assert.equal(launches(f).length,0);
+});
+// The launch pattern runs on every Bash call. A child process with a time limit keeps a catastrophic backtrack from hanging the run.
+test('a line of 30 "a=b=c=d" words without "codex exec" is classified at once and is not a launch',()=>{
+ const command=Array(30).fill('a=b=c=d').join(' ');
+ const code=`const {handleBudget}=await import(${JSON.stringify(SCRIPT)});const t=performance.now();const r=handleBudget({tool_name:'Bash',session_id:'s',tool_input:{command:${JSON.stringify(command)}}});process.stdout.write(JSON.stringify({r,ms:performance.now()-t}));`;
+ const p=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',timeout:10000});
+ assert.equal(p.status,0,`classification did not finish: ${p.signal??p.stderr}`);
+ const {r,ms}=JSON.parse(p.stdout);assert.deepEqual(r,{});
+ // Wall-clock limits are opt-in (BENCH=1); the 10 s child kill above is the always-on guard.
+ if(process.env.BENCH==='1') assert.ok(ms<100,`took ${ms} ms`);
+});
+test('a launch line may start with "cd <dir> &&" or "cd <dir>;", and "-C"/"--cd" name the folder: the launch folder is the effective one',()=>{
+ const f=fixture();mkdirSync(join(f.repo,'.worktrees','x'),{recursive:true});mkdirSync(join(f.repo,'sub','deep'),{recursive:true});
+ const cases=[['cd .worktrees/x && codex exec "Build T"','.worktrees/x'],['cd "sub"; codex exec "Build T"','sub'],['codex exec -C sub "Build T"','sub'],
+  ['codex exec --model m --cd sub/deep "Build T"','sub/deep'],['codex exec --cd=sub "Build T"','sub'],['cd sub && codex exec -C deep "Build T"','sub/deep'],
+  ['cd .worktrees/x && FOO=1 codex exec "Build T"','.worktrees/x'],['codex exec "compile with gcc -C sub" ','']];
+ cases.forEach(([command],i)=>assert.deepEqual(hook(f,launch(f,command,`toolu_c${i}`)),{},command));
+ const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
+ cases.forEach(([command,cwd],i)=>assert.equal(byId.get(`codex-launch:s:toolu_c${i}`),cwd,command));
+ // Still not launches: cd to a folder and then something else; a cd on its own line is not part of the launch line.
+ for(const command of ['cd sub && echo codex exec','cd sub && grep "codex exec" f']) assert.deepEqual(hook(f,launch(f,command,'toolu_no')),{},command);
+ assert.equal(byId.size,cases.length);assert.equal(launches(f).length,cases.length);
+});
+test('the launch record names no absolute path: a folder outside the repo is stored as a hash',()=>{
+ const f=fixture(),outside=mkdtempSync(join(tmpdir(),'dm-budget-outside-'));
+ assert.deepEqual(hook(f,launch(f,`cd ${outside} && codex exec "Build T"`,'toolu_o')),{});
+ assert.deepEqual(hook(f,launch(f,'codex exec "Build U"','toolu_r')),{});
+ const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
+ assert.match(byId.get('codex-launch:s:toolu_o'),/^sha256:[0-9a-f]{16}$/);assert.equal(byId.get('codex-launch:s:toolu_r'),'');
+ const text=readdirSync(f.d).filter(n=>n.startsWith('events-')).map(n=>readFileSync(join(f.d,n),'utf8')).join('');
+ for(const p of [f.repo,realpathSync(f.repo),outside,realpathSync(outside),homedir(),tmpdir()]) assert.equal(text.includes(p),false,`events file holds ${p}`);
+});
+test('unbound session: launch writes nothing',()=>{
+ const f=fixture();rmSync(sessionPath(f.repo,'claude','s'));
+ assert.deepEqual(hook(f,launch(f,'codex exec "Build T"')),{});
+ assert.equal(launches(f).length,0);assert.equal(readdirSync(f.d).some(n=>n.startsWith('events-')),false);
+ // A session bound to a closed plan is outside the factory as well.
+ const g=fixture();g.run.status='closed';g.run.updated_at='2026-11-19T00:00:00Z';saveRun(g.repo,g.run);
+ assert.deepEqual(hook(g,launch(g,'codex exec "Build T"')),{});assert.equal(launches(g).length,0);
+});
+test('a subagent\'s codex launch is recorded under its agent and its own in-run check still runs',()=>{
+ const f=fixture();stop(f,child(f,'a',2.5));const c=child(f,'b',7);
+ const r=hook(f,{...c.payload,tool_use_id:'toolu_s',tool_input:{command:'codex exec "Build U"'}});
+ const [o]=launches(f);assert.equal(o.source_record_id,'codex-launch:s:toolu_s');assert.equal(o.agentId,'b');assert.equal(o.item_id,`${R}/task-U`);
+ assert.equal(denied(r),true,'the subagent works on T, now above its guard threshold');
+});
+test('a launch naming a task with no USD range records dispatched on that task and denies nothing',()=>{
+ const f=fixture();delete f.run.items.find(i=>i.ref==='U').estimate;saveRun(f.repo,f.run);
+ // H (hours) and U (no estimate) each have a finished subagent dispatch and have landed, so both are calibration samples.
+ for(const [aid,ref] of [['a','H'],['b','U']]) stop(f,child(f,aid,100,ref));
+ for(const ref of ['H','U']) appendObservation(f.repo,makeObservation({host:'cli',plan:R,item_id:`${R}/task-${ref}`,ref,level:'task',event:'done',source:'cli',source_record_id:`done-${ref}`,transition_id:`${R}/task-${ref}/done`,at:'2026-11-20T11:30:00Z'},{now:NOW}),{now:NOW});
+ const view=()=>{const doc=assemble(f.repo,{now:NOW});return doc.plans[0].items.filter(i=>['H','U'].includes(i.ref)).map(i=>[i.ref,i.cost_usd,i.cost_gaps]).sort();};
+ const before=view(),samples=collect(f.repo,{now:NOW});
+ assert.deepEqual(before,[['H',100,[]],['U',100,[]]]);assert.deepEqual(samples.samples.map(s=>s.ref).sort(),['H','U']);
+ for(const [ref,id] of [['H','toolu_h'],['U','toolu_u']]) assert.deepEqual(hook(f,launch(f,`codex exec "Build ${ref}"`,id)),{},ref);
+ assert.deepEqual(launches(f).map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_h',`${R}/task-H`,'task'],['codex-launch:s:toolu_u',`${R}/task-U`,'task']]);
+ assert.equal(budgets(f).length,0,'no budget check, no crossing');
+ assert.deepEqual(view(),before,'no dispatch-not-ended gap, cost unchanged');
+ assert.deepEqual(collect(f.repo,{now:NOW}),samples,'calibration unchanged');
+});
+
+test('the launch detector: shapes it takes, with the folders after expansion, and lines that only mention codex exec',()=>{
+ const dirs=c=>codexLaunch(c)?.dirs,S='/tmp/x/scratchpad';
+ assert.deepEqual(dirs(`S=${S}; T=/p/.worktrees/t2; cd $T && (codex exec -m m -C $T --json -o $S/a.md "Follow $S/b.md" < /dev/null > $S/c.jsonl 2>&1; echo $? > $S/d.exit)`),['/p/.worktrees/t2','/p/.worktrees/t2']);
+ assert.deepEqual(dirs(`S=${S}; T=/p/.worktrees/t3; cd $T && git status --short; codex exec -m m -C $T --json "Follow $S/b.md" < /dev/null > $S/c.jsonl 2>&1`),['/p/.worktrees/t3','/p/.worktrees/t3']);
+ assert.deepEqual(dirs('cd /p/.worktrees/t3 && git branch --show-current && codex exec -m m "Build T"'),['/p/.worktrees/t3']);
+ assert.deepEqual(dirs('cd /p && X=1 && codex exec -m m "Build T"'),['/p']);
+ assert.deepEqual(dirs('codex exec -C $UNSET_VAR "Build T"'),[null]);
+ assert.deepEqual(dirs('T=/a; (codex exec -C $T)'),['/a']);
+ assert.deepEqual(dirs('T=/a; (cd /b; codex exec -C $T)'),['/b','/a']);
+ assert.equal(launchCwd({cwd:'/base',tool_input:{command:'codex exec -C $UNSET_VAR "Build T"'}}),null);
+ assert.equal(launchCwd({cwd:'/base',tool_input:{command:'T=/abs/wt; codex exec -C ${T} "Build T"'}}),'/abs/wt');
+ for(const c of ['echo codex exec',"grep 'codex exec' f",'echo "a; codex exec b"']) assert.equal(codexLaunch(c),null,c);
+});
+test('the launch folder: $PWD is the folder at that point of the command (the shape coach launches Codex with)',()=>{
+ const cwd=c=>launchCwd({cwd:'/base',tool_input:{command:c}});
+ assert.equal(cwd('cd /p/.worktrees/t12 && codex exec -m m -C "$PWD" --json "Follow b.md" < /dev/null'),'/p/.worktrees/t12');
+ assert.equal(cwd('codex exec -C ${PWD} "Build T"'),'/base');
+ assert.equal(cwd('cd /p && codex exec -C "$PWD/.worktrees/t3" "Build T"'),'/p/.worktrees/t3');
+ assert.equal(cwd('PWD=/abs/wt; codex exec -C $PWD "Build T"'),'/abs/wt');
+ assert.equal(launchCwd({tool_input:{command:'codex exec -C "$PWD" "Build T"'}}),null,'no session folder: still unknown');
+ assert.equal(cwd('codex exec -C "$PWD/$UNSET_VAR" "Build T"'),null,'another unknown variable keeps it unknown');
+});
+test('the launch detector follows shell structure: heredoc text, the next command\'s flags and a cd on an earlier line',()=>{
+ const cwd=c=>launchCwd({cwd:'/base',tool_input:{command:c}});
+ assert.equal(codexLaunch("cat > brief.md <<'EOF'\ncodex exec \"Build T\"\nEOF\necho done"),null,'heredoc text is not a launch');
+ assert.equal(codexLaunch('cat <<-EOF > b.md\n\tcodex exec x\n\tEOF'),null);
+ assert.deepEqual(codexLaunch("cat > b.md <<'EOF'\ncd /nowhere\nEOF\ncodex exec -C /p/wt x")?.dirs,['/p/wt'],'a launch after a heredoc still counts, without its text');
+ assert.equal(cwd('codex exec "Build T"; git -C /other status'),'/base','flags of the next command are not the launch\'s');
+ assert.equal(cwd('codex exec "Build T" | tee -C /other'),'/base');
+ assert.equal(cwd('cd /p/.worktrees/t4\ncodex exec "Build T"'),'/p/.worktrees/t4','a cd on an earlier line applies');
+ assert.equal(cwd('(cd /elsewhere; make)\ncodex exec "Build T"'),'/base','a cd inside a closed subshell does not');
+ assert.equal(cwd('cd /other | cat\ncodex exec "Build T"'),'/base','nor a cd in a pipeline');
+ assert.equal(cwd('echo x | cd /other; codex exec "Build T"'),'/base');
+ assert.equal(codexLaunch("cat <<'123'\ncodex exec x\n123"),null,'any word is a heredoc delimiter');
+ assert.equal(codexLaunch('cat <<END.md\ncodex exec x\nEND.md'),null);
+ assert.deepEqual(codexLaunch('cat <<E"OF"\nplain text\nEOF\ncodex exec -C /p/wt x')?.dirs,['/p/wt'],'quote removal applies to the delimiter');
+ assert.equal(cwd('echo x |\ncd /other; codex exec "Build T"'),'/base','a pipeline continues past a line break');
+});
+test('a launch from a folder inside the .agents/telemetry submodule records in the project ledger, and nothing under .git/modules',{skip:process.platform==='win32'},()=>{
+ const f=fixture(),env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@x',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@x'};
+ const git=(cwd,...a)=>execFileSync('git',['-C',cwd,...a],{env,stdio:['ignore','pipe','pipe']});
+ const sub=mkdtempSync(join(tmpdir(),'dm-budget-sub-'));git(sub,'init','-q','-b','main');mkdirSync(join(sub,'experiments','x'),{recursive:true});writeFileSync(join(sub,'experiments','x','f'),'1');git(sub,'add','.');git(sub,'commit','-q','-m','s');
+ git(f.repo,'init','-q','-b','main');writeFileSync(join(f.repo,'.gitignore'),'.agents/telemetry/delivery\n');git(f.repo,'add','.gitignore');git(f.repo,'commit','-q','-m','i');
+ rmSync(join(f.repo,'.agents','telemetry','experiments'),{recursive:true,force:true});
+ // The ledger lives in the submodule's folder: move it aside, add the submodule, and put it back.
+ const keep=mkdtempSync(join(tmpdir(),'dm-budget-keep-'));execFileSync('cp',['-R',join(f.repo,'.agents','telemetry','delivery'),join(keep,'delivery')]);rmSync(join(f.repo,'.agents','telemetry'),{recursive:true});
+ git(f.repo,'-c','protocol.file.allow=always','submodule','add','-q',sub,'.agents/telemetry');
+ execFileSync('cp',['-R',join(keep,'delivery'),join(f.repo,'.agents','telemetry','delivery')]);
+ const cwd=join(f.repo,'.agents','telemetry','experiments','x');
+ assert.deepEqual(hook(f,{...launch(f,'codex exec -m m "Build T"','toolu_sm'),cwd}),{});
+ assert.deepEqual(launches(f).map(o=>o.source_record_id),['codex-launch:s:toolu_sm']);
+ assert.equal(launches(f)[0].meta.launch.cwd,'.agents/telemetry/experiments/x');
+ assert.equal(existsSync(join(f.repo,'.git','modules','.agents','telemetry','.agents')),false,'no stray ledger under .git/modules');
+});
+test('T=/abs/wt; codex exec -C $T records the place of /abs/wt, not a $T path; an unknown $VAR folder records null',()=>{
+ const f=fixture(),wt=join(f.repo,'.worktrees','wt');mkdirSync(wt,{recursive:true});
+ assert.deepEqual(hook(f,launch(f,`T=${wt}; codex exec -C $T "Build T"`,'toolu_v1')),{});
+ assert.deepEqual(hook(f,launch(f,'codex exec -C $UNSET_VAR "Build U"','toolu_v2')),{});
+ assert.deepEqual(hook(f,launch(f,`T=${wt}; cd $T && (codex exec "Build U"; echo $?)`,'toolu_v3')),{});
+ const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
+ assert.equal(byId.get('codex-launch:s:toolu_v1'),'.worktrees/wt');assert.equal(byId.get('codex-launch:s:toolu_v2'),null);assert.equal(byId.get('codex-launch:s:toolu_v3'),'.worktrees/wt');
 });

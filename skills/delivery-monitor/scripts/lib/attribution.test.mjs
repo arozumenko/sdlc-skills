@@ -219,7 +219,7 @@ test('brief-only text is a heuristic unless the branch confirms it',t=>{
 
 test('B2 an unreadable plans directory makes attribution unavailable, never an empty catalogue',{skip:process.getuid?.()===0&&'root reads anything'},t=>{const r=repo(t);store(r,[snap()]);rmSync(plansDir(r),{recursive:true});const locked=join(r,'locked');mkdirSync(join(locked,'inner'),{recursive:true});symlinkSync(join(locked,'inner'),plansDir(r));chmodSync(locked,0o000);t.after(()=>{try{chmodSync(locked,0o755);}catch{}});assert.throws(()=>call('loadRunsChecked',r),/plans/);assert.match(enriched(r).attribution.unavailable,/plans/);chmodSync(locked,0o755);rmSync(plansDir(r));assert.deepEqual(call('loadRunsChecked',r).runs,[]);});
 // Frozen output of the base `spend` command before attribution existed (origin/main 415fbe1), for this fixture.
-// One line was added since: `scope:`, which says the total covers subagent dispatches only.
+// One line was added since: `scope:`; its later rewording is mapped back by legacyCommand.
 const PRE_CHANGE_SPEND=`SPEND spend of dispatches started in [since, until) (all starts, including unknown-start)
   total_usd=3.000000 exact_usd=3.000000 estimated_usd=0.000000
   scope: subagent dispatches only; the orchestrating session is not counted
@@ -231,4 +231,4 @@ const PRE_CHANGE_SPEND=`SPEND spend of dispatches started in [since, until) (all
   unattributed_share=1
 FLAG unattributed spend exceeds 10%
 `;
-test('stability: base spend lines equal the frozen pre-change output',async t=>{const r=repo(t);writeFileSync(join(deliveryDir(r),'prices.json'),JSON.stringify({models:{m:{input:3,output:0,cache_write:0,cache_read:0}}}));store(r,[snap()]);const d=await cli(r,['spend']);assert.equal(d.code,0);assert.equal(d.stderr,'');assert.equal(d.stdout.split('ATTRIBUTION')[0].replace(/^  input .*\n/gm,''),PRE_CHANGE_SPEND);});
+test('stability: base spend lines equal the frozen pre-change output',async t=>{const r=repo(t);writeFileSync(join(deliveryDir(r),'prices.json'),JSON.stringify({models:{m:{input:3,output:0,cache_write:0,cache_read:0}}}));store(r,[snap()]);const d=await cli(r,['spend']);assert.equal(d.code,0);assert.equal(d.stderr,'');assert.equal(legacyCommand({stdout:d.stdout.split('ATTRIBUTION')[0].replace(/^  input .*\n/gm,'')}).stdout,PRE_CHANGE_SPEND);});

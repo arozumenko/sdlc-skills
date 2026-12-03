@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeObservation, appendObservation } from './events.mjs';
 import { deliveryDir } from './paths.mjs';
-import { snapshotFromTranscript, ingestDispatch, tombstone } from './dispatches.mjs';
+import { snapshotFromTranscript, ingestDispatch, tombstone, isOrchestratorOrExternalKey } from './dispatches.mjs';
 const module = await import('./spend.mjs').catch(() => ({}));
 const report = (...args) => { assert.equal(typeof module.spendReport, 'function', 'spendReport implemented'); return module.spendReport(...args); };
 const T = '2026-11-01T00:00:00.000Z';
@@ -36,9 +36,29 @@ test('spend: legacy allocation without usage does not flag a dispatch the store 
   const s=repo();snapshot(s,3);const o=allocation(s);appendObservation(s,{...o,revision:1,meta:{agent:{usage:{...usage(2),missing:{input:100}}}}});assert.equal(report(s).unpriced,1);});
 
 test('spend: the report and its text say the total covers subagent dispatches only',()=>{const r=repo();snapshot(r,3);const d=report(r);
-  assert.equal(d.scope,'subagent dispatches only; the orchestrating session is not counted');
+  assert.equal(d.scope,'sub-agent dispatches, the orchestrating session and imported Codex runs; a task is charged for its sub-agents only');
   const lines=module.renderSpend(d).split('\n');assert.equal(lines[1],'  total_usd=3.000000 exact_usd=3.000000 estimated_usd=0.000000');
-  assert.equal(lines[2],'  scope: subagent dispatches only; the orchestrating session is not counted');
-  assert.match(module.statusSpend(r,{now:Date.parse('2026-11-02T00:00:00Z')}),/^SPEND 7d: total_usd=3\.000000 unattributed_share=1 unpriced=0 FLAG unattributed spend exceeds 10% \(subagent dispatches only; the orchestrating session is not counted\)\n$/);
+  assert.equal(lines[2],'  scope: sub-agent dispatches, the orchestrating session and imported Codex runs; a task is charged for its sub-agents only');
+  assert.match(module.statusSpend(r,{now:Date.parse('2026-11-02T00:00:00Z')}),/^SPEND 7d: total_usd=3\.000000 unattributed_share=1 unpriced=0 FLAG unattributed spend exceeds 10% \(sub-agent dispatches, the orchestrating session and imported Codex runs; a task is charged for its sub-agents only\)\n$/);
   // An archived spend document from before the field renders the same line.
   const old={...d};delete old.scope;assert.equal(module.renderSpend(old),module.renderSpend(d));});
+
+test('spend: main-session spend is in the total but not in the unattributed share or its flag',()=>{const r=repo();snapshot(r,2);allocation(r,{n:2});
+  const before=report(r);assert.equal(before.unattributed_share,0);assert.equal(before.flag,false);
+  ingestDispatch(r,snapshotFromTranscript({firstTs:T,lastRecordAt:T,records:2,complete:true,last_uuid:'u',messages:{big:{model:'m',...usage(50).m}},anon:{records:0,usage:{}}},{repo:r,session:'s',agent_id:'main.unbound',agent_type:'orchestrator'}));
+  const after=report(r);assert.equal(after.total_usd,52);assert.ok(after.keys.some(k=>k.dispatch_key==='claude:s:main.unbound'&&k.usd===50));
+  assert.equal(after.unattributed_share,before.unattributed_share);assert.equal(after.flag,false);
+  assert.doesNotMatch(module.statusSpend(r,{now:Date.parse('2026-11-02T00:00:00Z')}),/FLAG/);
+  // With an unattributed sub-agent as well, the share is the sub-agent-only value.
+  snapshot(r,2,'b');assert.equal(report(r).unattributed_share,0.5);
+  assert.ok(isOrchestratorOrExternalKey('claude:s:main.0a1b2c3d'));assert.ok(isOrchestratorOrExternalKey('codex:thread:none'));
+  assert.ok(!isOrchestratorOrExternalKey('claude:s:agent-main.x'));assert.ok(!isOrchestratorOrExternalKey('claude:s:a'));});
+test('spend: main-session spend stays out of every sub-agent attribution measure',async()=>{const {attributeSpend,renderAttribution}=await import('./attribution.mjs');const r=repo();snapshot(r,2);allocation(r,{n:2});snapshot(r,1,'b');
+  const before=attributeSpend(r,report(r),{byPlan:true}).attribution;
+  ingestDispatch(r,snapshotFromTranscript({firstTs:T,lastRecordAt:T,records:2,complete:true,last_uuid:'u',messages:{big:{model:'m',...usage(50).m}},anon:{records:0,usage:{}}},{repo:r,session:'s',agent_id:'main.unbound',agent_type:'orchestrator'}));
+  const doc=attributeSpend(r,report(r),{byPlan:true}),after=doc.attribution;
+  assert.equal(doc.total_usd,53,'the main key stays in the spend total');
+  for(const f of ['attributed_share','attributed_share_incl_heuristic','by_level','by_evidence','by_plan','project'])assert.deepEqual(after[f],before[f],f);
+  assert.deepEqual(after.excluded,{count:1,usd:50});assert.equal(before.excluded,undefined,'no new field when nothing is left out');
+  assert.equal(doc.keys.find(k=>k.dispatch_key==='claude:s:main.unbound').attribution.evidence,'orchestrator-or-external');
+  assert.match(renderAttribution(doc),/\(of not-in-ledger \$1\.000000; orchestrator and external \$50\.000000 left out\)/);});

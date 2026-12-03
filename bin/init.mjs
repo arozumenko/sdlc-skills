@@ -63,7 +63,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "fs";
-import { join, dirname, basename, resolve } from "path";
+import { join, dirname, basename, resolve, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import {
   resolveSelection as resolveDevRoleSelection,
@@ -80,7 +80,8 @@ import {
 import { buildItemIndex, resolveItem, catalogIds, itemKnown } from "./lib/item-resolver.mjs";
 import { extractSkillMdName } from "./lib/skill-md.mjs";
 import { CORE_HOOK_FILES, CORE_HOOK_EXE, expectedCoreHookSpec } from "./lib/core-hook-spec.mjs";
-import { execSync, execFileSync } from "child_process";
+import { LOCK_FILE, readLock, writeLock, mergeLock, packageInfo } from "./lib/lock.mjs";
+import { execSync, execFileSync, spawnSync } from "child_process";
 import { homedir, userInfo } from "os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -301,6 +302,9 @@ function parseSkillDescription(skillMdPath) {
 // agents declare. Returns { localAgents, extraSkillIds } and mutates
 // args.agents to include the factory's shared agents.
 async function applyFactory(factory, args, catalog) {
+  // --exclude (or the lock's remembered list): these ids get no agent, no
+  // overlay, no briefing, and the skills only they declare are not installed.
+  const excluded = new Set(args.excluded || []);
   // ----- Flat dev-role selection (feature-development-style factories) -----
   // When the manifest declares devRoles, the install roster is
   // coreAgents ∪ (picked dev roles). Selection is a flat, unrestricted
@@ -344,6 +348,8 @@ async function applyFactory(factory, args, catalog) {
       selected = sel.roles;
       if (sel.implicit) console.log(implicitSelectionWarning(factory, selected));
     }
+    // An excluded dev role's platform must not tune the core roles either.
+    selected = selected.filter((r) => !excluded.has(r));
     // Dev roles install ONLY as factory-local agents — clear them from the global
     // --agents path so they aren't also resolved against the global catalog. For
     // a devRoles factory factory.agents is [], so the legacy union below is a no-op.
@@ -367,6 +373,18 @@ async function applyFactory(factory, args, catalog) {
       `  Roster: ${factory.coreAgents.length} core + ${selected.length} dev role(s)` +
         (selected.length ? ` (${selected.join(", ")})` : " (none selected)")
     );
+  }
+
+  const excludedAgents = [...new Set([...factory.localAgents, ...factory.agents])].filter((a) => excluded.has(a));
+  if (excludedAgents.length) {
+    factory.localAgents = factory.localAgents.filter((a) => !excluded.has(a));
+    factory.agents = factory.agents.filter((a) => !excluded.has(a));
+    for (const role of excludedAgents) {
+      delete factory.skillOverlays[role];
+      delete factory.briefings[role];
+      if (factory._resolvedBriefings) delete factory._resolvedBriefings[role];
+    }
+    console.log(`  Roster: ${excludedAgents.join(", ")} excluded`);
   }
 
   const unknownShared = factory.agents.filter((a) => !catalog.agents.includes(a));
@@ -479,6 +497,14 @@ async function applyFactory(factory, args, catalog) {
   }
   // Skills that were declared somewhere but, after overlays, no agent needs.
   const droppable = new Set([...allDeclared].filter((s) => !neededByAny.has(s)));
+
+  // Skills an excluded agent declares that nothing else in this run needs: no
+  // remaining agent, not the factory's own skills list, not an explicit --skills.
+  // The factory's localSkills list names them too, so drop them from it here.
+  const keepAnyway = new Set([...neededByAny, ...factory.skills, ...(args.skills || [])]);
+  const excludedOnly = new Set();
+  for (const a of excludedAgents) for (const s of declaredOf(a)) if (!keepAnyway.has(s)) excludedOnly.add(s);
+  factory.localSkills = factory.localSkills.filter((s) => !excludedOnly.has(s) && !excluded.has(s));
 
   // Skills satisfied by localSkills install from the factory dir, not from the
   // global catalog — strip them before partitioning so they aren't flagged as
@@ -1429,6 +1455,82 @@ function installCoreHooks(targets) {
   }
 }
 
+// Delivery tracking: delivery-monitor's Claude hooks (SubagentStop, Stop,
+// PreToolUse), on by default. The installed copy of the skill wires them with
+// its own scripts/install-hooks.mjs, run as a child process, so the hook
+// layout has one owner. `off` (--no-delivery-tracking now, or "off" in the
+// previous lock) wires nothing and removes the hooks if they are present.
+// Returns the lock value: "on", "off", "n/a" (a Claude target without an
+// installed delivery-monitor), or null to keep the previous lock's value, "n/a"
+// when there is none (no Claude target in this run, or the hook installer
+// refused). A refusal only warns: the install goes on.
+const DELIVERY_NOTICE =
+  "delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; init --no-delivery-tracking to switch off)";
+
+function applyDeliveryTracking(targets, off, cwd = CWD) {
+  const claude = targets.find((t) => t.id === "claude");
+  if (!claude) return off ? "off" : null;
+  const rel = join(claude.dir, "skills", "delivery-monitor", "scripts", "install-hooks.mjs");
+  const script = join(cwd, rel);
+  // install-hooks maps a linked worktree to its main checkout, so from a linked
+  // worktree init would edit another checkout's settings. Run nothing there.
+  const main = linkedWorktreeMain(cwd);
+  if (main) {
+    if (off) console.log(`\n  delivery tracking: off, hooks in ${main} not changed from this linked worktree; to remove them there (from ${main}): node ${rel} --remove`);
+    else console.log(`\n  delivery tracking: on, not wired from this linked worktree (init never writes another checkout's settings); once this install reaches ${main}, wire it there (from ${main}): node ${rel} --no-submodule`);
+    return off ? "off" : "on";
+  }
+  const runHooks = (...flags) => {
+    const r = spawnSync(process.execPath, [script, ...flags, "--repo", cwd], { cwd, encoding: "utf8", timeout: 60000 });
+    if (r.status === 0) return null;
+    const msg = (r.stderr || "").trim().split("\n")[0].replace(/^[A-Z-]+\((.*)\)$/, "$1");
+    return msg || (r.error ? r.error.message : `exit ${r.status}`);
+  };
+  if (off) {
+    if (!deliveryHooksWired(join(cwd, claude.dir, "settings.json"))) return "off";
+    const failed = existsSync(script) ? runHooks("--remove") : `no ${rel} to remove them with`;
+    if (failed) console.log(`\n  ! delivery tracking: off, but its hooks are still in ${claude.dir}/settings.json (${failed}); delete the entries marked _delivery`);
+    else console.log(`\n  delivery tracking: off (hooks removed from ${claude.dir}/settings.json)`);
+    return "off";
+  }
+  if (!existsSync(script)) return "n/a";
+  const failed = runHooks("--no-submodule");
+  if (failed) {
+    console.log(`\n  ! delivery tracking: not wired (${failed}); the install continues; to wire it by hand: node ${rel} --no-submodule`);
+    return null;
+  }
+  console.log(`\n  ${DELIVERY_NOTICE}`);
+  return "on";
+}
+
+// The main checkout's path when `cwd` is a linked git worktree, else null (a
+// plain repo, not a repo, or git missing).
+function linkedWorktreeMain(cwd) {
+  const r = spawnSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
+  return r.status === 0 ? parseLinkedWorktreeMain(r.stdout) : null;
+}
+
+// The main checkout for the two lines `git rev-parse --git-dir --git-common-dir`
+// prints, or null. Git older than 2.31 echoes --path-format=absolute as text, and a
+// bare main repo or custom GIT_DIR has a common dir that is not <checkout>/.git.
+export function parseLinkedWorktreeMain(stdout) {
+  const [gitDir, common] = (stdout || "").trim().split("\n");
+  if (!gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return null;
+  if (gitDir === common || basename(common) !== ".git") return null;
+  return dirname(common);
+}
+
+// Whether a Claude settings file holds a delivery-monitor hook entry (the
+// `_delivery` marker its install-hooks.mjs writes).
+function deliveryHooksWired(settingsPath) {
+  try {
+    const hooks = JSON.parse(readFileSync(settingsPath, "utf8")).hooks || {};
+    return Object.values(hooks).some((list) => Array.isArray(list) && list.some((e) => e && e._delivery));
+  } catch {
+    return false;
+  }
+}
+
 // Ensure .agents/memory/<role>/MEMORY.md carries an index line pointing at
 // project_briefing.md. Creates the index if absent; never duplicates.
 function ensureMemoryIndexLine(destDir, role, description) {
@@ -1693,6 +1795,9 @@ export function parseArgs(argv) {
     symlink: false, // external skills: copy by default, symlink from cache if true
     interactive: false, // --interactive: pick quality-architect specialists/connectors/MCPs via a menu
     mcp: null, // --mcp <ids>: write these MCP servers non-interactively, in each target's native form
+    exclude: null, // --exclude <ids>: agent/skill ids to skip; null = keep the lock's list, [] = clear it
+    noDeliveryTracking: false, // --no-delivery-tracking: wire no delivery-monitor hooks (remove them); "off" in the lock
+    usageErrors: [], // a flag used wrongly (e.g. --exclude with no value) — main() exits 1 before writing anything
     unknown: [], // unrecognized tokens — guarded in main() so a typo/quoting slip doesn't silently install the full catalog
   };
   for (let i = 0; i < argv.length; i++) {
@@ -1710,6 +1815,16 @@ export function parseArgs(argv) {
     else if (a === "--skills") out.skills = splitList(argv[++i]);
     else if (a === "--target") out.targets = splitList(argv[++i]);
     else if (a === "--mcp") out.mcp = splitList(argv[++i]);
+    // --exclude rewrites the list the lock remembers, so a missing value is an
+    // error, not a clear: a trailing --exclude, or one followed by a flag
+    // (`--exclude --update` would save "--update" and drop the update).
+    // `--exclude ""` clears on purpose.
+    else if (a === "--exclude") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--")) out.usageErrors.push(`--exclude needs a value: --exclude <a,b,c>, or --exclude "" to clear the remembered list`);
+      else out.exclude = splitList(argv[++i]);
+    }
+    else if (a === "--no-delivery-tracking") out.noDeliveryTracking = true;
     else if (a === "--help" || a === "-h") {
       printHelp();
       process.exit(0);
@@ -1753,6 +1868,14 @@ function printHelp() {
     --agents <a,b,c|all>       Install only these agents (or all)
     --skills  <a,b,c|all>      Install only these skills (or all)
     --target <claude,cursor,…> Limit IDE targets (default: all detected; unattended runs warn without it, a future version will require it)
+    --exclude <a,b,c>          Skip these agents (and the skills only they need)
+                               or skills. Remembered in .agents/sdlc-skills.lock.json,
+                               so later runs skip them too; --exclude "" clears
+                               the list. Never deletes what is already installed.
+    --no-delivery-tracking     Do not wire delivery-monitor's hooks (on by default
+                               for Claude), and remove them if present. Remembered
+                               in the lock file; set its delivery_tracking to "on"
+                               and run --update to switch tracking back on.
     --update                   Overwrite existing installs
     --force                    With --update: also replace items that have local changes
     --interactive, -i          Menu to pick optional MCP servers (and, for
@@ -1796,7 +1919,9 @@ function printHelp() {
 // Two cases are never local changes: a destination this same run wrote, and
 // content identical to a copy this package ships (the installer's own output
 // from an earlier run, e.g. two factories updated back to back before a
-// commit). `--force` replaces without any check or backup.
+// commit). For an agent, that includes the copy as this run renders it for the
+// target: the skills list off Claude and the factory's skill overlay.
+// `--force` replaces without any check or backup.
 const BACKUP_DIR = ".sdlc-skills-backup"; // top-level and dot-free below: no AI host scans it for skills or agents
 let forceReplace = false; // --force
 const writtenThisRun = new Set(); // destinations this process created or replaced
@@ -1898,6 +2023,40 @@ function isShippedCopy(kind, name, dest) {
   return roots.some((root) => sameTree(join(root, kind, name), dest));
 }
 
+// The skill overlay this run applies to each installed agent, by agent name
+// (the factory's per-role overlays, as applied after the copy). Set before the
+// install loop, so an update can tell this run's own rendering of an agent
+// from a local edit.
+const agentOverlaysThisRun = new Map();
+
+// The AGENT.md text this run writes for `agentText` on `target`: the copy, the
+// skills list off Claude, then the factory's skill overlay and, off Claude, the
+// list again for the overlaid skills. Mirrors copyItem + applySkillOverlay.
+function renderedAgentMd(agentText, name, target, registry) {
+  const inject = (t) => (registry && target.id !== "claude" ? injectSkillsSection(t, name, registry) : t);
+  let text = inject(agentText);
+  const overlay = agentOverlaysThisRun.get(name);
+  const overlaid = overlay ? applySkillOverlayToText(text, overlay) : null;
+  if (overlaid !== null) text = inject(overlaid);
+  return text;
+}
+
+// True when the agent folder at `dest` is what this run would write from
+// `src`: every file a copy, and AGENT.md as rendered for the target. An
+// unmodified install that the installer tuned after the copy is its own output,
+// not a local change.
+function isRenderedAgent(src, dest, name, target, registry) {
+  const names = readdirSync(src).sort();
+  const other = readdirSync(dest).sort();
+  if (names.length !== other.length || names.some((n, i) => n !== other[i])) return false;
+  return names.every((n) =>
+    n === "AGENT.md"
+      ? statSync(join(dest, n)).isFile() &&
+        readFileSync(join(dest, n), "utf8") === renderedAgentMd(readFileSync(join(src, n), "utf8"), name, target, registry)
+      : sameTree(join(src, n), join(dest, n))
+  );
+}
+
 // This run's own backup folder: `<BACKUP_DIR>/<UTC date-time>`, with a counter
 // added when that name is taken, so a second update in the same second never
 // writes into the first one's backup. mkdir without `recursive` fails on an
@@ -1990,7 +2149,9 @@ function copyItem(kind, name, target, update, registry, srcRoot = PKG_ROOT) {
 
   const dest = join(CWD, target.dir, kind, name);
   if (entryAt(dest) && !update) return { status: "exists", dest };
-  if (update && !mayReplaceOnUpdate(dest, `${kind.slice(0, -1)}  ${name}`, () => isShippedCopy(kind, name, dest)))
+  const isInstallerOutput = () =>
+    isShippedCopy(kind, name, dest) || (kind === "agents" && isRenderedAgent(src, dest, name, target, registry));
+  if (update && !mayReplaceOnUpdate(dest, `${kind.slice(0, -1)}  ${name}`, isInstallerOutput))
     return { status: "exists", dest };
   mkdirSync(dirname(dest), { recursive: true });
   if (update && entryAt(dest)) rmSync(dest, { recursive: true, force: true });
@@ -2410,7 +2571,15 @@ function flattenAgentForCopilot(src, name, targetDir, update, registry) {
     { soulMode: "memory", normalizeModel: true, registry },
   );
 
-  if (update && !mayReplaceOnUpdate(dest, `agent  ${name}`, () => readFileSync(dest, "utf8") === agent))
+  // This run's output is the flat file, then the factory's skill overlay on it
+  // (applySkillOverlay); either form is the installer's own.
+  const overlay = agentOverlaysThisRun.get(name);
+  const overlaid = overlay ? applySkillOverlayToText(agent, overlay) : null;
+  const isInstallerOutput = () => {
+    const text = readFileSync(dest, "utf8");
+    return text === agent || text === overlaid;
+  };
+  if (update && !mayReplaceOnUpdate(dest, `agent  ${name}`, isInstallerOutput))
     return { status: "exists", dest };
   mkdirSync(dirname(dest), { recursive: true });
   writeInstalledFile(dest, agent);
@@ -2539,7 +2708,15 @@ function writeCodexAgent(src, name, targetDir, update) {
   const agentText = readFileSync(agentFile, "utf8");
   const soulText = existsSync(soulFile) ? readFileSync(soulFile, "utf8") : null;
   const toml = transformAgentForCodex(agentText, soulText, name, canEnable);
-  if (update && !mayReplaceOnUpdate(dest, `agent  ${name}`, () => readFileSync(dest, "utf8") === toml))
+  // finalizeCodexAgents rebuilds the .toml from the overlaid AGENT.md text;
+  // that form is the installer's own too.
+  const overlay = agentOverlaysThisRun.get(name);
+  const overlaidText = overlay ? applySkillOverlayToText(agentText, overlay) : null;
+  const isInstallerOutput = () => {
+    const text = readFileSync(dest, "utf8");
+    return text === toml || (overlaidText !== null && text === transformAgentForCodex(overlaidText, soulText, name, canEnable));
+  };
+  if (update && !mayReplaceOnUpdate(dest, `agent  ${name}`, isInstallerOutput))
     return { status: "exists", dest };
   mkdirSync(dirname(dest), { recursive: true });
   writeInstalledFile(dest, toml);
@@ -2645,6 +2822,10 @@ async function interactivePick(catalog, args) {
     }
     agentsSelection = args.agents;
   }
+  // Excluded agents leave the list before their skills are inferred from it.
+  const excludedIds = new Set(args.excluded || []);
+  const notExcluded = (id) => !excludedIds.has(id.slice(id.indexOf("/") + 1));
+  if (agentsSelection && excludedIds.size) agentsSelection = agentsSelection.filter(notExcluded);
 
   // Resolve skills with awareness of externals from skills.json. An
   // explicit --skills list may contain both monorepo ids (installed by
@@ -2681,7 +2862,7 @@ async function interactivePick(catalog, args) {
   }
 
   if (args.all) {
-    if (agentsSelection === null) agentsSelection = catalog.agents;
+    if (agentsSelection === null) agentsSelection = catalog.agents.filter(notExcluded);
     if (skillsSelection === null) skillsSelection = catalog.skills;
   } else if (agentsSelection === null && skillsSelection === null) {
     if (args.mcp && args.mcp.length) {
@@ -2694,7 +2875,7 @@ async function interactivePick(catalog, args) {
       console.log(
         "\n  No --agents / --skills specified. Installing full catalog.\n  (Use --agents or --skills to narrow.)"
       );
-      agentsSelection = catalog.agents;
+      agentsSelection = catalog.agents.filter(notExcluded);
       skillsSelection = catalog.skills;
     }
   } else {
@@ -3286,9 +3467,14 @@ async function main() {
   // Guard: don't silently fall back to a full-catalog install when arguments
   // were passed but couldn't be parsed (a typo'd flag, or a flag+value smashed
   // into one shell token). A loud error beats the wrong install.
+  if (args.usageErrors.length) {
+    for (const e of args.usageErrors) console.error(`\n  ! ${e}`);
+    console.error("");
+    process.exit(1);
+  }
   if (args.unknown.length) {
     console.error(`\n  ! Unrecognized argument(s): ${args.unknown.map((t) => `"${t}"`).join(", ")}`);
-    console.error(`    Known flags: --agents <list> | --skills <list> | --factory <id> | --target <list> | --all | --update | --symlink | --yes`);
+    console.error(`    Known flags: --agents <list> | --skills <list> | --factory <id> | --target <list> | --exclude <list> | --all | --update | --symlink | --yes`);
     console.error(`    Pass each flag and its value as SEPARATE tokens (e.g. \`--factory feature-development\`, not \`"--factory feature-development"\`).`);
     console.error(`    To install the entire catalog on purpose, use --all.\n`);
     process.exit(1);
@@ -3304,9 +3490,26 @@ async function main() {
     process.exit(1);
   }
 
+  // The previous install record. Its exclusions apply unless --exclude is given.
+  // A lock that exists but cannot be read holds choices this run cannot see: its exclusions are not applied, the delivery
+  // hooks are left exactly as they are (unless --no-delivery-tracking asks), and the file is not overwritten.
+  const prevLock = readLock(CWD);
+  const lockUnreadable = !prevLock && existsSync(join(CWD, LOCK_FILE));
+  if (lockUnreadable) {
+    console.error(`  ! ${LOCK_FILE} cannot be read (not JSON, or not a v1 lock): its remembered exclusions and delivery-tracking choice were not applied,`);
+    console.error(`    the delivery hooks were left as they are, and the file was not rewritten. To fix: repair or delete it, then run init again.`);
+  }
+  args.excluded = args.exclude ?? (prevLock && Array.isArray(prevLock.excluded) ? prevLock.excluded : []);
+
   const catalog = loadCatalog();
 
   console.log("\n  sdlc-skills — SDLC agents and skills for AI coding assistants\n");
+  if (args.excluded.length) {
+    const from = args.exclude ? "--exclude" : `${LOCK_FILE}; --exclude "" clears it`;
+    console.log(`  Excluded: ${args.excluded.join(", ")} (from ${from})`);
+    const unknown = args.excluded.filter((id) => !itemKnown(catalog.index, "agents", id) && !itemKnown(catalog.index, "skills", id) && !registryEntry(catalog.registry, id));
+    if (unknown.length) console.error(`  ! --exclude names no known agent or skill: ${unknown.join(", ")}`);
+  }
   console.log(
     `  Catalog: ${catalog.agents.length} agent(s), ${catalog.skills.length} skill(s)`
   );
@@ -3356,6 +3559,14 @@ async function main() {
     for (let i = externalSkills.length - 1; i >= 0; i--)
       if (factoryPlan.droppable.has(externalSkills[i].id)) externalSkills.splice(i, 1);
   }
+  // Skill ids named in --exclude (or the lock) are skipped wherever they came from.
+  if (args.excluded.length) {
+    const ex = new Set(args.excluded);
+    for (let i = skillsSelection.length - 1; i >= 0; i--)
+      if (ex.has(skillsSelection[i].slice(skillsSelection[i].indexOf("/") + 1))) skillsSelection.splice(i, 1);
+    for (let i = externalSkills.length - 1; i >= 0; i--)
+      if (ex.has(externalSkills[i].id)) externalSkills.splice(i, 1);
+  }
   if (factoryPlan && factoryPlan.pendingAdds && factoryPlan.pendingAdds.length) {
     console.log(
       `\n  ! Skill overlay adds not yet in the catalog (pending content — author + register to enable):\n    ${factoryPlan.pendingAdds.join(", ")}`
@@ -3401,6 +3612,18 @@ async function main() {
   // Several factories may own one id, and every copy installs to one folder.
   const existsNote = (kind, name) =>
     (catalog.index[kind][name] || []).filter((o) => o.factory).length > 1 ? "exists, maybe another factory's copy; use --update to replace it" : "exists; use --update";
+
+  // The overlay each factory role gets once its agent is copied. Adds are
+  // limited to the ones that resolved into the effective set at plan time
+  // (pending adds — skills that don't exist yet — never reach the file). Known
+  // before the copy, so an update recognizes this run's own rendering.
+  if (factoryPlan && factoryPlan.overlays) {
+    for (const role of Object.keys(factoryPlan.overlays)) {
+      const planOv = factoryPlan.overlays[role] || {};
+      const eff = new Set(factoryPlan.effectiveByAgent[role] || []);
+      agentOverlaysThisRun.set(role, { remove: planOv.remove || [], add: (planOv.add || []).filter((s) => eff.has(s)) });
+    }
+  }
 
   for (const t of targets) {
     console.log(`  → ${t.label} (${t.dir}/)`);
@@ -3452,23 +3675,13 @@ async function main() {
       }
     }
     // Apply per-role skill overlays to the installed agents (capability tuning).
-    // Adds are limited to the ones that resolved into the effective set at plan
-    // time (pending adds — skills that don't exist yet — never reach the file).
-    if (factoryPlan && factoryPlan.overlays) {
-      for (const role of Object.keys(factoryPlan.overlays)) {
-        const planOv = factoryPlan.overlays[role] || {};
-        const eff = new Set(factoryPlan.effectiveByAgent[role] || []);
-        const overlay = {
-          remove: planOv.remove || [],
-          add: (planOv.add || []).filter((s) => eff.has(s)),
-        };
-        if (applySkillOverlay(t, role, overlay, catalog.registry)) {
-          const ov = factoryPlan.overlays[role];
-          const bits = [];
-          if (ov.add && ov.add.length) bits.push(`+${ov.add.join(",")}`);
-          if (ov.remove && ov.remove.length) bits.push(`-${ov.remove.join(",")}`);
-          console.log(`      ↻ skills  ${role} (${bits.join(" ")})`);
-        }
+    for (const [role, overlay] of agentOverlaysThisRun) {
+      if (applySkillOverlay(t, role, overlay, catalog.registry)) {
+        const ov = factoryPlan.overlays[role];
+        const bits = [];
+        if (ov.add && ov.add.length) bits.push(`+${ov.add.join(",")}`);
+        if (ov.remove && ov.remove.length) bits.push(`-${ov.remove.join(",")}`);
+        console.log(`      ↻ skills  ${role} (${bits.join(" ")})`);
       }
     }
     for (const name of skillsSelection) {
@@ -3576,6 +3789,24 @@ async function main() {
     console.log(`\n  → hooks (settings.json)`);
     installHooks(factory, targets);
   }
+
+  // Delivery tracking, after every other settings.json writer of this run.
+  const deliveryTracking = mcpOnly || (lockUnreadable && !args.noDeliveryTracking)
+    ? null
+    : applyDeliveryTracking(targets, args.noDeliveryTracking || (prevLock && prevLock.delivery_tracking === "off"));
+
+  // The install record, written last: only a run that got this far is recorded.
+  if (!lockUnreadable) writeLock(
+    CWD,
+    mergeLock(prevLock, {
+      package: packageInfo(PKG_ROOT),
+      installed_at: new Date().toISOString(),
+      targets: targets.map((t) => t.id),
+      factories: factory ? [factory.id] : [],
+      excluded: args.exclude,
+      delivery_tracking: deliveryTracking,
+    })
+  );
 
   const launchNames = targets.map((t) => t.label).join(", ");
   console.log(

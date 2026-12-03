@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// STDLIB ONLY. Opt-in Claude SubagentStop capture + shared telemetry submodule (spec §6.1, §6.6, D15). Installing the skill never wires this.
+// STDLIB ONLY. Claude SubagentStop/Stop capture and PreToolUse budget hooks + shared telemetry submodule (spec §6.1, §6.6, D15).
+// bin/init.mjs runs this by default with --no-submodule (and --remove under init --no-delivery-tracking).
 import { realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -48,8 +49,10 @@ export function hookRel(target, root = skillRootOf()) {
  * inside a repository would otherwise resolve to that repository, and the install would write a project nobody named. */
 function explicitRepoProblem(dir) {
   if (!existsSync(dir)) return `--repo ${dir} does not exist`;
-  const top = gitTop(dir);
-  return top && top !== realpathSync(dir) ? `--repo ${dir} is inside the repository ${top}, not its root; pass the root` : null;
+  const top = gitTop(dir), real = realpathSync(dir);
+  if (top && top !== real) return `--repo ${dir} is inside the repository ${top}, not its root; pass the root`;
+  const owner = resolveOwnerRepo(dir);
+  return realpathSync(owner) !== real ? `--repo ${dir} belongs to ${owner} (a linked worktree or a submodule); run it there` : null;
 }
 
 const writeJson = (p, o) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify(o, null, 2)}\n`); };
@@ -59,7 +62,7 @@ export function installClaude(repo, rel, { local = false, remove = false } = {})
   const problem = settingsProblem(file); if (problem) throw new Error(`${file} ${problem}`);
   const existed = existsSync(file);
   const settings = readJson(file, {}); settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
-  for (const [event, script, flag] of [['SubagentStop', 'dispatch-hook.mjs', ' --stop'], ['PreToolUse', 'budget-hook.mjs', '']]) {
+  for (const [event, script, flag] of [['SubagentStop', 'dispatch-hook.mjs', ' --stop'], ['Stop', 'dispatch-hook.mjs', ' --session-stop'], ['PreToolUse', 'budget-hook.mjs', '']]) {
     const kept = (Array.isArray(settings.hooks[event]) ? settings.hooks[event] : []).filter(e => !e || !e[MARKER]);
     if (!remove) kept.push({ matcher: '*', hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/${posix(join(rel, 'hooks', script))}"${flag}`, timeout: 30 }], [MARKER]: true });
     if (kept.length) settings.hooks[event] = kept; else delete settings.hooks[event];
@@ -222,9 +225,12 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   if (stops.some(h => h.async !== true)) add('ok', `hook: wired (Claude SubagentStop, marker ${MARKER})`);
   else if (stops.length) add('info', 'hook: wired (async) - re-run install-hooks.mjs --no-submodule to make it synchronous', fix);
   else add('warning', `hook: not wired (Claude SubagentStop, marker ${MARKER})`, fix);
+  // The session Stop hook records the main session's own steps.
+  if (entries('Stop', 'dispatch-hook.mjs', ' --session-stop').length) add('ok', 'session hook: wired (Claude Stop, main-session steps)');
+  else add('warning', `session hook: not wired (Claude Stop, marker ${MARKER}) - the main session's own steps are not recorded`, fix);
   // The budget hook must be synchronous to deny, so an async entry does not count.
   const budget = entries('PreToolUse', 'budget-hook.mjs').some(h => h.async !== true);
-  add(budget ? 'ok' : 'warning', `budget hook: ${budget ? 'wired' : 'MISSING'} (Claude PreToolUse, synchronous Agent|Task + subagent calls)`, budget ? null : fix);
+  add(budget ? 'ok' : 'warning', `budget hook: ${budget ? 'wired' : 'MISSING'} (Claude PreToolUse, synchronous Agent|Task + subagent calls + Codex launches)`, budget ? null : fix);
   // Wired is not the same as working: the hook allows what it cannot evaluate, and says so only in the diagnostics file.
   const check = budgetCheckState(repo, { now });
   add(check.off || check.unreadable ? 'warning' : 'ok', `budget check: ${budgetCheckText(check)}`);
@@ -298,7 +304,7 @@ export function doctorReport(repo, rel, opts = {}) {
 const SWITCHES = ['--doctor', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host'];
 const USAGE_TEXT = `Usage: node install-hooks.mjs [--repo <dir>] [--local] [--no-submodule] [--remove] [--doctor]
 
-With no flag: wires the SubagentStop capture hook and the PreToolUse budget hook into .claude/settings.json of the
+With no flag: wires the SubagentStop and Stop capture hooks and the PreToolUse budget hook into .claude/settings.json of the
 project, adds the managed .gitignore blocks, and sets up the shared telemetry submodule.
 
   --repo <dir>     the project to write to (default: CLAUDE_PROJECT_DIR, else the working directory)

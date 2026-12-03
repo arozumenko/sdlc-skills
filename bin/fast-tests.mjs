@@ -43,6 +43,7 @@ export const SLOW = [
   "bin/lib/shared-sections.test.mjs", // 177 s — factory installs that fetch external skills over the network
   "evals/lib/graders.test.mjs", // 181 s — builds every eval fixture and runs its grader
   "skills/delivery-monitor/scripts/lib/attribution.test.mjs", // 118 s
+  "skills/delivery-monitor/hooks/budget-hook.test.mjs", // 47 s — spawns the hook per case
   "skills/delivery-monitor/scripts/delivery.test.mjs", // 45 s
   "skills/delivery-monitor/scripts/lib/calibrate.test.mjs", // 45 s
   "skills/delivery-monitor/scripts/golden.test.mjs", // 26 s — golden replay
@@ -53,17 +54,19 @@ export const SLOW = [
   "skills/delivery-monitor/scripts/lib/task-costs.test.mjs", // 17 s
   "hooks/agent-brief.test.mjs", // 15 s
   "skills/delivery-monitor/scripts/install-hooks.test.mjs", // 13 s
+  "bin/safe-update.test.mjs", // 153 s — whole installs per case; runs in the installer-integration group
   "bundles/security-testing/skills/secure-code-review/scripts/verify.test.mjs", // 13 s
 ];
 
 /**
  * Directories whose whole test set runs on a pull request that changes a file
  * under them. This is how a SLOW file gets pull-request coverage: every SLOW
- * entry must sit under one of these, or be in MAIN_ONLY. The workflow reads
+ * entry must sit under one of these, be named by a group in PR_GROUPS, or be
+ * in MAIN_ONLY. The workflow reads
  * this list through `--changed-areas`, so this is the only place to edit.
  */
 export const PR_AREAS = [
-  "skills/delivery-monitor", // 9 SLOW files
+  "skills/delivery-monitor", // 10 SLOW files
   "hooks", // agent-brief
   "bundles/security-testing/skills/secure-code-review", // cite, verify
   "evals", // graders
@@ -73,13 +76,15 @@ export const PR_AREAS = [
  * Named groups of test files that guard code in another directory. A pull
  * request that changes a file under one of `when` runs exactly `files`, as one
  * extra entry with the group's name. The entry is left out when the areas
- * already in the list cover every file (a delivery-monitor change runs the
- * whole delivery-monitor area, which includes both files below).
+ * already in the list cover every file.
  *
- * installer-integration: both files are offline. installed.test.mjs drives
- * bin/init.mjs for two factories and three hosts against local git mirrors,
- * with its own cache and git config. install-hooks.test.mjs runs the skill's
- * own hook installer in temp repositories.
+ * installer-integration: all three files are offline. installed.test.mjs
+ * drives bin/init.mjs for two factories and three hosts against local git
+ * mirrors, with its own cache and git config. install-hooks.test.mjs runs the
+ * skill's own hook installer in temp repositories. safe-update.test.mjs runs
+ * whole installs and updates with a no-network git config. `bin` is not an
+ * area on purpose: that would also run bin/lib/shared-sections.test.mjs, which
+ * uses the network and is main-only.
  */
 export const PR_GROUPS = {
   "installer-integration": {
@@ -87,6 +92,7 @@ export const PR_GROUPS = {
     files: [
       "skills/delivery-monitor/scripts/installed.test.mjs",
       "skills/delivery-monitor/scripts/install-hooks.test.mjs",
+      "bin/safe-update.test.mjs",
     ],
   },
 };
@@ -173,10 +179,11 @@ export function changedAreas(changedFiles, areas = PR_AREAS, groups = PR_GROUPS)
   return [...hit, ...extra];
 }
 
-/** The slow files no pull request would run: under no area, and not on the
- *  main-only list with a reason. */
-export function slowWithoutPullRequestRun(slow, areas, mainOnly) {
-  return slow.filter((f) => !areas.some((area) => under(f, area)) && !mainOnly[f]);
+/** The slow files no pull request would run: under no area, named by no
+ *  group, and not on the main-only list with a reason. */
+export function slowWithoutPullRequestRun(slow, areas, mainOnly, groups = {}) {
+  const grouped = new Set(Object.values(groups).flatMap((g) => g.files));
+  return slow.filter((f) => !areas.some((area) => under(f, area)) && !grouped.has(f) && !mainOnly[f]);
 }
 
 function runTests(args, files) {

@@ -254,3 +254,42 @@ test('optional malformed evidence is dropped field by field without losing valid
  assert.equal(s.branch,null); assert.equal(s.last_uuid,null); assert.equal(s.agent_type,null);
  assert.deepEqual(s.follow_ups,[{at:null,refs:['T2']},{at,refs:['T3']}].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
 });
+test('a codex key is admitted only as a codex import, and a claude key never as one', (t) => {
+  const dir = repo(t), s = snapshotFromTranscript(parsed({ firstUserText: '' }), { session: 'thread-a', agent_id: 'toolu_1', agent_type: 'codex', capture: 'codex-import', host: 'codex', now: Date.parse(at) });
+  assert.equal(s.dispatch_key, 'codex:thread-a:toolu_1'); assert.equal(s.writer.kind, 'cli');
+  assert.equal(ingestDispatch(dir, s).result, 'ingested'); assert.ok(reduce(readDispatches(dir)).has('codex:thread-a:toolu_1'));
+  for (const bad of [{ ...s, capture: 'hook' }, { ...s, dispatch_key: 'claude:thread-a:toolu_1', capture: 'codex-import' }, { ...s, dispatch_key: 'codex:thread-b:toolu_1' }, { ...s, dispatch_key: 'other:thread-a:toolu_1' }, { ...s, human: [] }])
+    assert.throws(() => ingestDispatch(dir, bad), /SCHEMA-INVALID/, JSON.stringify(bad.dispatch_key));
+});
+const keyed = (key, overrides = {}) => { const [, session, agent_id] = key.split(':'); return snap({ dispatch_key: key, session, agent_id, ...overrides }); };
+test('a main-session message or interval counts once per session: a replay under a later plan key keeps it on the first key', () => {
+  const later = '2026-11-18T12:30:00.000Z', iv = [later, '2026-11-18T12:31:00.000Z'];
+  const first = keyed('claude:s:main.aaaa1111', { messages: { x: message(10) }, human: [[at, at]], agent: [] });
+  const replay = keyed('claude:s:main.bbbb2222', { captured_at: '2026-11-18T13:00:00.000Z', messages: { x: message(10), y: message(5) }, human: [[at, at], iv], agent: [] });
+  const other = keyed('claude:t:main.bbbb2222', { messages: { x: message(10) }, human: [[at, at]], agent: [] });
+  const r = reduce([replay, other, first]);
+  assert.equal(r.get(first.dispatch_key).usage.model.input, 10);
+  assert.deepEqual(Object.keys(r.get(replay.dispatch_key).messages), ['y']);
+  assert.equal(r.get(replay.dispatch_key).usage.model.input, 5);
+  assert.deepEqual(r.get(replay.dispatch_key).human, [iv]);
+  assert.equal(r.get(other.dispatch_key).usage.model.input, 10, 'another session is not affected');
+});
+test('a replay after a lost cursor: agent time already recorded is subtracted, a human event counts by its time, a grown message keeps its maximum', () => {
+  const t = (m) => `2026-11-18T12:${String(m).padStart(2, '0')}:00.000Z`;
+  const first = keyed('claude:s:main.aaaa1111', { messages: { x: message(10) }, human: [[t(0), t(1)]], agent: [[t(0), t(1)]] });
+  const replay = keyed('claude:s:main.bbbb2222', { captured_at: t(30), messages: { x: message(20) }, human: [[t(1), t(1)], [t(1), t(5)]], agent: [[t(0), t(2)]] });
+  const r = reduce([replay, first]);
+  assert.equal(r.get(first.dispatch_key).usage.model.input, 20);
+  assert.equal(r.get(replay.dispatch_key).usage.model?.input ?? 0, 0);
+  assert.deepEqual(r.get(replay.dispatch_key).agent, [[t(1), t(2)]]);
+  assert.deepEqual(r.get(replay.dispatch_key).human, [[t(1), t(5)]]);
+});
+test('a main-session line written twice keeps its intervals whatever the input order', () => {
+  const iv = [at, '2026-11-18T12:01:00.000Z'], a = keyed('claude:s:main.aaaa1111', { human: [iv], agent: [iv] }), b = { ...a, captured_at: '2026-11-18T13:00:00.000Z' };
+  for (const input of [[a, b], [b, a]]) { const r = reduce(input).get(a.dispatch_key); assert.deepEqual([r.human, r.agent], [[iv], [iv]]); }
+});
+test('a Codex run counts once: a :none key still live beside the same thread\'s linked key is dropped', () => {
+  const codex = (key) => keyed(key, { capture: 'codex-import', writer: { kind: 'cli', pid: 1 }, messages: { r: message(10) } });
+  assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:t:toolu_1')]).keys()], ['codex:t:toolu_1']);
+  assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:u:toolu_1')]).keys()].sort(), ['codex:t:none', 'codex:u:toolu_1']);
+});

@@ -6,12 +6,14 @@ name: tests-areas
 # the full run on main (tests-full.yml).
 #
 # A change under bin/ or hooks/ also runs the two offline install tests that
-# live under skills/delivery-monitor, as the entry "installer-integration"
-# (left out when the delivery-monitor area runs anyway).
+# live under skills/delivery-monitor and bin/safe-update.test.mjs, as the entry
+# "installer-integration" (left out when the areas that run already cover all
+# three files).
 #
 # Neither list is in this file. They are PR_AREAS and PR_GROUPS in
 # bin/fast-tests.mjs, next to the SLOW list; bin/fast-tests.test.mjs fails when
-# a SLOW file is in no area and not on that script's MAIN_ONLY list.
+# a SLOW file is in no area, in no group and not on that script's MAIN_ONLY
+# list.
 on:
   pull_request:
 

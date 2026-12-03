@@ -16,7 +16,15 @@ const nullableDate = (v) => v === null || date(v);
 const nullableString = (v) => v === null || typeof v === 'string';
 const validRef = (v) => typeof v === 'string' && v.length >= 2 && v.length <= 24 && IDENTIFIER.test(v);
 const validRefs = (v) => Array.isArray(v) && v.length <= 32 && v.every(validRef);
-const validKey = (v) => typeof v === 'string' && /^claude:[^\s:/\\]+:[^\s:/\\]+$/.test(v);
+/** `claude:<session>:<agent>` for Claude's sub-agents and main session; `codex:<codex session>:<launch tool_use_id | none>` for a
+ * Codex run that `codex-import.mjs` read from Codex's own rollout files. */
+const validKey = (v) => typeof v === 'string' && /^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(v);
+const hostOf = (key) => key.slice(0, key.indexOf(':'));
+/** The orchestrating session's keys (`main-session.mjs`): a step, never a task's dispatch. */
+export const isMainKey = (key) => /^claude:[^\s:/\\]+:main\./.test(key);
+/** Steps outside the sub-agent dispatch set: the orchestrating session (`main.*`) and Codex runs (`codex:*`). */
+export const isOrchestratorOrExternalKey = (key) => isMainKey(key) || String(key).startsWith('codex:');
+const validIntervals = (v) => Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2 && date(p[0]) && date(p[1]) && Date.parse(p[0]) <= Date.parse(p[1]));
 const onlyKeys = (v, keys) => object(v) && Object.keys(v).every((k) => keys.includes(k));
 const zero = () => Object.fromEntries(COUNTERS.map((k) => [k, 0]));
 const copyUsage = (u) => Object.fromEntries(COUNTERS.map((k) => [k, u?.[k] ?? 0]));
@@ -64,7 +72,7 @@ function stageOf(text) {
 function policy(repo) { try { return repo ? JSON.parse(readFileSync(profilePath(repo), 'utf8')) ?? {} : {}; } catch { return {}; } }
 
 /** Shared hook/backfill adapter. Transcripts supply identities and token counters; today's checkout supplies no evidence. */
-export function snapshotFromTranscript(parsed, { session, agent_id, agent_type = null, description = '', capture = 'hook', repo, now = Date.now() } = {}) {
+export function snapshotFromTranscript(parsed, { session, agent_id, agent_type = null, description = '', capture = 'hook', host = 'claude', repo, now = Date.now() } = {}) {
   const p = policy(repo), enabled = p.captureRefs !== false;
   const desc = enabled ? captureRefs(description) : { refs: [], truncated: false };
   const msg = enabled ? captureRefs(parsed.firstUserText) : { refs: [], truncated: false };
@@ -76,7 +84,7 @@ export function snapshotFromTranscript(parsed, { session, agent_id, agent_type =
   const follow = capped(followUps.map((f) => JSON.stringify(canonical(f))));
   const descriptionStage = stageOf(description);
   const out = {
-    v: VERSION, dispatch_key: `claude:${session}:${agent_id}`, session, agent_id, agent_type: nullableString(agent_type) ? agent_type : null,
+    v: VERSION, dispatch_key: `${host}:${session}:${agent_id}`, session, agent_id, agent_type: nullableString(agent_type) ? agent_type : null,
     started_at: date(parsed.firstTs) ? parsed.firstTs : null, last_at: date(parsed.lastRecordAt ?? parsed.lastTs) ? (parsed.lastRecordAt ?? parsed.lastTs) : null,
     complete: parsed.complete === true, torn: parsed.torn === true, last_uuid: nullableString(parsed.last_uuid) ? parsed.last_uuid : null,
     stage: descriptionStage === 'other' ? stageOf(parsed.firstUserText || '') : descriptionStage, branch: p.captureBranch === false ? null : typeof parsed.branch === 'string' ? parsed.branch : null,
@@ -101,12 +109,14 @@ function problem(r) {
   if (!object(r) || ![VERSION,'dispatch.v2'].includes(r.v) || !validKey(r.dispatch_key)) return 'invalid dispatch version or key';
   if (r.retracted === true) return onlyKeys(r, ['v', 'dispatch_key', 'retracted', 'reason', 'at']) && typeof r.reason === 'string' && r.reason.trim() && date(r.at) ? null : 'invalid dispatch tombstone';
   if (r.gap === true) return onlyKeys(r, ['v', 'dispatch_key', 'gap', 'at']) && date(r.at) ? null : 'invalid dispatch gap';
-  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'capture', 'captured_at', 'writer', 'prompts'])) return 'undeclared dispatch field';
-  if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `claude:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
+  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent'])) return 'undeclared dispatch field';
+  if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `${hostOf(r.dispatch_key)}:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
+  // Human and agent time: [start, end] intervals on the main session's keys only, never a person's name or account.
+  for (const f of ['human', 'agent']) if (f in r && !(isMainKey(r.dispatch_key) && validIntervals(r[f]))) return `invalid dispatch ${f} intervals`;
   if (![r.agent_type, r.branch, r.stage, r.last_uuid].every(nullableString)) return 'invalid dispatch evidence scalar';
   if (!nullableDate(r.started_at) || !nullableDate(r.last_at) || !date(r.captured_at)) return 'invalid dispatch timestamp';
   if (!integer(r.records) || typeof r.complete !== 'boolean' || typeof r.torn !== 'boolean') return 'invalid dispatch completion evidence';
-  if (!['hook', 'transcript-backfill'].includes(r.capture) || !onlyKeys(r.writer, ['kind', 'pid']) || !['hook', 'cli'].includes(r.writer.kind) || !integer(r.writer.pid)) return 'invalid dispatch writer';
+  if (!['hook', 'transcript-backfill', 'codex-import'].includes(r.capture) || (hostOf(r.dispatch_key) === 'codex') !== (r.capture === 'codex-import') || !onlyKeys(r.writer, ['kind', 'pid']) || !['hook', 'cli'].includes(r.writer.kind) || !integer(r.writer.pid)) return 'invalid dispatch writer';
   if (!onlyKeys(r.refs, ['desc', 'msg', 'truncated']) || !validRefs(r.refs.desc) || !validRefs(r.refs.msg) || typeof r.refs.truncated !== 'boolean') return 'invalid dispatch refs';
   if (!Array.isArray(r.follow_ups) || r.follow_ups.length > 32 || !r.follow_ups.every((f) => onlyKeys(f, ['at', 'refs']) && nullableDate(f.at) && validRefs(f.refs))) return 'invalid dispatch follow-ups';
   if (!object(r.messages) || !Object.entries(r.messages).every(([id, m]) => id.length > 0 && object(m) && typeof m.model === 'string' && m.model.length > 0 && validUsage(m, true))) return 'invalid dispatch message usage';
@@ -153,9 +163,9 @@ export function readDispatches(repo) {
   return result;
 }
 
-function append(repo, record) {
+function append(repo, record, slug = whoAmI(repo).slug) {
   mkdirSync(deliveryDir(repo), { recursive: true });
-  const path = join(deliveryDir(repo), `dispatches-${whoAmI(repo).slug}.jsonl`);
+  const path = join(deliveryDir(repo), `dispatches-${slug}.jsonl`);
   // Preserve a prior torn final line as its own malformed line instead of joining the next valid snapshot onto it.
   let separator = '';
   if (existsSync(path)) {
@@ -173,8 +183,8 @@ export function ingestDispatch(repo, snapshot, { index = null, dryRun = false } 
   if (index?.tombstones.has(snapshot.dispatch_key)) return { result:'tombstoned' };
   const known = index?.keys.get(snapshot.dispatch_key);
   if (known?.has(digest)) return { result:'unchanged' };
-  const write = () => { if (!dryRun) append(repo, compact(snapshot)); };
-  if (dryRun) write(); else withLock(repo, write);
+  // Who the user is costs two git processes: resolved before the lock, so the lock is held only for the append.
+  if (!dryRun) { const slug = whoAmI(repo).slug; withLock(repo, () => append(repo, compact(snapshot), slug)); }
   if (index) { if (!known) index.keys.set(snapshot.dispatch_key,new Set()); index.keys.get(snapshot.dispatch_key).add(digest); }
   return {result:'ingested'};
 }
@@ -191,11 +201,13 @@ export function dispatchIndex(store) {
 
 export function tombstone(repo, key, reason, { now = Date.now() } = {}) {
   const record = { v: 'dispatch.v2', dispatch_key: key, retracted: true, reason, at: nowIso(now) }; check(record);
-  return withLock(repo, () => { if (readDispatches(repo).tombstones.has(key)) return { result: 'unchanged' }; append(repo, record); return { result: 'tombstoned' }; });
+  const slug = whoAmI(repo).slug;
+  return withLock(repo, () => { if (readDispatches(repo).tombstones.has(key)) return { result: 'unchanged' }; append(repo, record, slug); return { result: 'tombstoned' }; });
 }
 export function gap(repo, key, { now = Date.now() } = {}) {
   const record = { v: 'dispatch.v2', dispatch_key: key, gap: true, at: nowIso(now) }; check(record);
-  return withLock(repo, () => { append(repo, record); return { result: 'ingested' }; });
+  const slug = whoAmI(repo).slug;
+  return withLock(repo, () => { append(repo, record, slug); return { result: 'ingested' }; });
 }
 
 function add(acc, model, usage) {
@@ -206,6 +218,50 @@ function add(acc, model, usage) {
 function max(a, b) { return Object.fromEntries(COUNTERS.map((k) => [k, Math.max(a?.[k] ?? 0, b?.[k] ?? 0)])); }
 const hash = (s) => lineHashes.get(s) ?? snapshotDigest(s);
 const ranked = (a, b) => b.records - a.records || (hash(a) < hash(b) ? -1 : hash(a) > hash(b) ? 1 : 0);
+
+/** A run counts once across keys. A Codex thread's `none` key gives way to its linked key. Within a main session, the key that
+ * first recorded a message owns it, with the session's highest counters; a human event counts once by its time; agent time
+ * already recorded under an earlier key is subtracted from a later one. */
+function oneCount(groups) {
+  const linked = new Set([...groups.keys()].filter((k) => k.startsWith('codex:') && !k.endsWith(':none')).map((k) => k.split(':')[1]));
+  for (const key of [...groups.keys()]) if (key.startsWith('codex:') && key.endsWith(':none') && linked.has(key.split(':')[1])) groups.delete(key);
+  const main = [...groups.values()].flat().filter((s) => isMainKey(s.dispatch_key))
+    .sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at) || (a.dispatch_key < b.dispatch_key ? -1 : 1));
+  const owner = new Map(), variants = new Map(), humanSeen = new Set(), agentCovered = new Map(), kept = new Map();
+  for (const s of main) {
+    if (kept.has(hash(s))) continue;
+    for (const [id, m] of Object.entries(s.messages)) {
+      const k = `${s.session}\0${id}`;
+      if (!owner.has(k)) owner.set(k, s.dispatch_key);
+      (variants.get(k) ?? variants.set(k, []).get(k)).push(m);
+    }
+    const human = (s.human ?? []).filter(([, t]) => !humanSeen.has(`${s.session}\0${t}`));
+    for (const [, t] of human) humanSeen.add(`${s.session}\0${t}`);
+    const covered = agentCovered.get(s.session) ?? [], agent = (s.agent ?? []).flatMap((iv) => subtract(iv, covered));
+    agentCovered.set(s.session, mergeSpans([...covered, ...agent.map(span)]));
+    kept.set(hash(s), { human, agent });
+  }
+  return {
+    variants: (key, session, id) => (isMainKey(key) ? (owner.get(`${session}\0${id}`) === key ? variants.get(`${session}\0${id}`) : []) : null),
+    intervals: (s, field) => kept.get(hash(s))?.[field] ?? s[field],
+  };
+}
+const span = ([a, b]) => [Date.parse(a), Date.parse(b)];
+function mergeSpans(list) {
+  const out = [];
+  for (const [a, b] of [...list].sort((p, q) => p[0] - q[0])) { const last = out.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+  return out;
+}
+/** The parts of an [iso, iso] interval not inside the merged millisecond spans; untouched intervals are returned as given. */
+function subtract(iv, covered) {
+  const [a, b] = span(iv);
+  if (a === b) return covered.some(([x, y]) => x <= a && a <= y) ? [] : [iv];
+  const parts = []; let from = a;
+  for (const [x, y] of covered) { if (y <= from || x >= b) continue; if (x > from) parts.push([from, x]); from = y; }
+  if (from < b) parts.push([from, b]);
+  if (parts.length === 1 && parts[0][0] === a && parts[0][1] === b) return [iv];
+  return parts.map(([x, y]) => [new Date(x).toISOString(), new Date(y).toISOString()]);
+}
 
 /** Union stable identities and maximize anonymous counters. No later partial capture can erase earlier spend or evidence. */
 export function reduce(input) {
@@ -220,7 +276,7 @@ export function reduce(input) {
     if (!groups.has(s.dispatch_key)) groups.set(s.dispatch_key, []);
     groups.get(s.dispatch_key).push(s);
   }
-  const out = new Map();
+  const one = oneCount(groups), out = new Map();
   for (const key of [...groups.keys()].sort()) {
     const all = groups.get(key).sort(ranked), best = all[0];
     const evidence_conflicts = [], scalars = {};
@@ -228,10 +284,11 @@ export function reduce(input) {
       scalars[field] = all.find((s) => s[field] != null)?.[field] ?? null;
       if (new Set(all.map((s) => s[field]).filter((v) => v != null)).size > 1) evidence_conflicts.push(field);
     }
-    const ids = sortedUnique(all.flatMap((s) => Object.keys(s.messages))), messages = {}, exact_usage = {}, anonUsage = {};
+    const variantsOf = (id) => one.variants(key, best.session, id) ?? all.filter((s) => Object.hasOwn(s.messages, id)).map((s) => s.messages[id]);
+    const ids = sortedUnique(all.flatMap((s) => Object.keys(s.messages))).filter((id) => variantsOf(id).length), messages = {}, exact_usage = {}, anonUsage = {};
     let model_conflict = false;
     for (const id of ids) {
-      const variants = all.filter((s) => Object.hasOwn(s.messages, id)).map((s) => s.messages[id]);
+      const variants = variantsOf(id);
       if (new Set(variants.map((m) => m.model)).size > 1) model_conflict = true;
       const u = variants.reduce((acc, m) => max(acc, m), zero());
       Object.defineProperty(messages, id, { value: { model: variants[0].model, ...u }, enumerable: true, configurable: true, writable: true });
@@ -249,6 +306,9 @@ export function reduce(input) {
     const evidence_conflict = evidence_conflicts.length > 0;
     const timestamps = (field) => all.map((s) => s[field]).filter((v) => v !== null).sort((a, b) => Date.parse(a) - Date.parse(b) || a.localeCompare(b));
     const starts = timestamps('started_at'), ends = timestamps('last_at');
+    // A main key's deltas each carry their own intervals: joined, one copy per distinct snapshot (a line written twice counts once).
+    // Appended one by one: a spread of a very long interval list overflows the call stack.
+    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of one.intervals(s, field)) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
       dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars,
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,
@@ -258,6 +318,7 @@ export function reduce(input) {
       follow_ups: follow.values.map((f) => JSON.parse(f)), messages, exact_usage, anon, usage,
       identity_uncertain, model_conflict, evidence_conflict, evidence_conflicts,
       flags: [identity_uncertain && 'identity-uncertain', model_conflict && 'model-conflict', evidence_conflict && 'evidence-conflict'].filter(Boolean).sort(),
+      ...(isMainKey(key) ? { human: joined('human'), agent: joined('agent') } : {}),
     });
   }
   return out;

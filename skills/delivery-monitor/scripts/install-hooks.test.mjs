@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installClaude, installIgnoreBlocks, doctorReport, doctorFindings, bootstrapTelemetry, MARKER } from './install-hooks.mjs';
 import { UNCONDITIONAL_CAVEATS } from './lib/report.mjs';
@@ -114,6 +114,18 @@ test('doctorFindings: structured, severity per finding, unwired hook is a warnin
   const hook = f.find((x) => /^hook:/.test(x.line));
   assert.equal(hook.severity, 'warning'); assert.match(hook.fix, /install-hooks\.mjs/);
   assert.deepEqual(doctorReport(repo, REL).lines.slice(0, f.length), f.map((x) => x.line));
+});
+
+test('doctorFindings: an unwired session Stop hook is a warning with the install command; the budget label names Codex launches', () => {
+  const repo = tmp(); mkdirSync(join(repo, '.claude'), { recursive: true });
+  installClaude(repo, REL, {});
+  const wired = doctorFindings(repo, REL);
+  assert.equal(wired.find((x) => /^session hook:/.test(x.line)).severity, 'ok');
+  assert.match(wired.find((x) => /^budget hook:/.test(x.line)).line, /Codex launches/);
+  const file = join(repo, '.claude', 'settings.json'), s = JSON.parse(readFileSync(file, 'utf8'));
+  delete s.hooks.Stop; writeFileSync(file, JSON.stringify(s));
+  const stop = doctorFindings(repo, REL).find((x) => /^session hook:/.test(x.line));
+  assert.equal(stop.severity, 'warning'); assert.match(stop.line, /not wired \(Claude Stop/); assert.match(stop.fix, /install-hooks\.mjs --no-submodule/);
 });
 
 test('staging check uses ls-files: untracked and tracked transients both detected, nothing staged', () => {
@@ -333,13 +345,27 @@ test('an explicit --repo that is a folder inside another repository is refused; 
   for (const f of ['.claude/settings.json', '.gitignore', 'fixture/.claude', 'fixture/.gitignore']) assert.ok(!existsSync(join(outer, f)), `${f} written`);
 });
 
+test('an explicit --repo whose ledger belongs to another checkout (a linked worktree of any git layout, a submodule) is refused; nothing is written', () => {
+  const main = join(mkdtempSync(join(tmpdir(), 'dm-sep-')), 'main');
+  g(tmpdir(), 'init', '-q', '-b', 'main', '--separate-git-dir', join(dirname(main), 'git'), main); stubHooks(main);
+  g(main, 'add', '-A'); g(main, 'commit', '-q', '-m', 'skill');
+  const wt = join(dirname(main), 'wt'); g(main, 'worktree', 'add', '-q', '-b', 'wt', wt);
+  const sub = tmp(); stubHooks(sub); g(sub, 'add', '-A'); g(sub, 'commit', '-q', '-m', 'skill');
+  g(main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendored');
+  for (const target of [wt, join(main, 'vendored')]) {
+    const r = runScript(['--no-submodule', '--repo', target], { cwd: target, env: { ...process.env, CLAUDE_PROJECT_DIR: target } });
+    assert.equal(r.code, 2, r.out); assert.match(r.err, /USAGE\(.*belongs to/);
+    for (const f of [join(main, '.claude/settings.json'), join(target, '.claude/settings.json')]) assert.ok(!existsSync(f), `${f} written`);
+  }
+});
+
 test('run from a linked worktree, the hook command points at the main checkout\'s own copy, never into the worktree', () => {
   const repo = stubHooks(tmp()); g(repo, 'add', '-A'); g(repo, 'commit', '-q', '-m', 'skill');
   const wt = join(mkdtempSync(join(tmpdir(), 'dm-linked-')), 'linked'); g(repo, 'worktree', 'add', '-q', '-b', 'linked', wt);
   // The worktree's own installed copy of the real skill runs the install, as an agent in that worktree would.
   execFileSync('cp', ['-R', `${fileURLToPath(new URL('..', import.meta.url))}/.`, join(wt, REL)]);
   execFileSync('node', [join(wt, REL, 'scripts', 'install-hooks.mjs'), '--no-submodule'], { cwd: wt, env: { ...process.env, CLAUDE_PROJECT_DIR: wt } });
-  const cmds = hookCommands(repo); assert.equal(cmds.length, 2);
+  const cmds = hookCommands(repo); assert.equal(cmds.length, 3);
   for (const c of cmds) { assert.ok(c.includes(`\${CLAUDE_PROJECT_DIR}/${REL}/hooks/`), c); assert.ok(!c.includes('..'), c); }
 });
 
@@ -403,7 +429,7 @@ test('a settings file whose top level is not an object is refused; a missing or 
   for (const body of [null, '', ' \n']) {
     const repo = stubHooks(tmp()); mkdirSync(join(repo, '.claude'), { recursive: true }); if (body != null) writeFileSync(join(repo, '.claude', 'settings.json'), body);
     const r = runScript(['--no-submodule', '--repo', repo], { cwd: repo, env: isolated(repo) });
-    assert.equal(r.code, 0, r.err); assert.equal(hookCommands(repo).length, 2);
+    assert.equal(r.code, 0, r.err); assert.equal(hookCommands(repo).length, 3);
   }
 });
 

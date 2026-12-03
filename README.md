@@ -192,6 +192,12 @@ replace the item anyway. In a project without git, the installer first copies
 the old item to `.sdlc-skills-backup/<date-time>/`. Files a factory seeded
 (`docs/discovery/`, `.agents/<factory>/knowledge/`) and role briefings are
 never overwritten. See [`MAINTENANCE.md`](MAINTENANCE.md) for the full rules.
+`--exclude <ids>` skips agents or skills on this and later runs (it never
+deletes them). With `delivery-monitor` and a Claude target, `init` and `--update`
+wire its tracking hooks by default; `--no-delivery-tracking` removes them. Both
+choices are kept in `.agents/sdlc-skills.lock.json`, the install record. If it
+cannot be read, `init` warns, leaves the hooks as they are and does not rewrite it.
+In a linked git worktree `init` wires nothing and prints the command to run in the main checkout.
 
 **Team factories.** A factory is a named team preset that installs a curated
 set of agents (with their skills), seeds per-role stack briefings into
@@ -280,7 +286,7 @@ target:
   nothing known; a context budget above Claude Code's 10,000-character limit is a risk;
 - **payload**: an estimate of each role's memory and docs against that budget;
 - **drift**: copied skills that differ from this package;
-- **delivery-monitor**: its opt-in hook and telemetry state, when installed.
+- **delivery-monitor**: its hooks (on by default) and telemetry state, when installed.
 
 The delivery-monitor telemetry reads are not yet symlink-hardened the way the
 other checks' file reads are (planned for a later iteration).

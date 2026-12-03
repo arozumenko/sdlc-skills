@@ -31,7 +31,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs event TASK-023 defect_
 node .claude/skills/delivery-monitor/scripts/delivery.mjs event TASK-023 defect_fixed --defect BUG-7 [--sha <fix merge sha>]
 # 3. Fill in history that predates the ledger
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan sec/run-1 --head <sha>
-# 4. Optional: automatic dispatch start/end on Claude Code (+ shared telemetry submodule)
+# 4. Claude Code hooks (init wires them; run by hand for the telemetry submodule)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status
@@ -106,12 +106,12 @@ the report/status output where it applies, never silently dropped.
   reuse task throughput and cycle time — a merge to the integration branch, not
   a production deploy.
 - No spending limit. The task budget is a best-effort budget guard, not a
-  ceiling. It fails open when it cannot read its evidence. It counts subagent
-  dispatches only, not the orchestrating session. Two subagents working on the
+  ceiling. It fails open when it cannot read its evidence. It charges a task
+  for its subagent dispatches only, never the orchestrating session. Two subagents working on the
   same task at the same time do not see each other's live spend. A refused tool
   call is not verified on a real host to end all spending.
-- No cost of the orchestrating session. Spend totals and task costs cover
-  subagent dispatches only. Flow
+- No task cost for the orchestrating session or a Codex run. Both are in spend
+  totals (`main.*`, `codex:*` keys); task costs cover subagent dispatches only. Flow
   efficiency (agent time ÷ cycle time) is a lower bound; time blocked counts
   only recorded blocks.
 - Out of scope entirely: benefit ROI,

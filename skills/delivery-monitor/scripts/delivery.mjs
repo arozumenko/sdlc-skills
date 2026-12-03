@@ -22,6 +22,7 @@ import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
+import { defaultCodexDir, importCodex } from './lib/codex-import.mjs';
 
 export const SKILL_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI_EVENTS = ['dispatched', 'done', 'cancelled', 'blocked', 'unblocked', 'reopened', 'review_requested', 'review_returned', 'review_approved', 'first_commit', 'defect_found', 'defect_fixed'];
@@ -493,7 +494,7 @@ function validateProfile(obj, tpl) {
     if (!(k in tpl)) { errs.push(`profile.${k} is not a known key`); continue; }
     const v = obj[k];
     if (['capturePrompts', 'captureRefs', 'captureBranch'].includes(k)) { if (typeof v !== 'boolean') errs.push(`profile.${k} must be boolean`); }
-    else if (['budgetSoftMultiplier', 'budgetHardMultiplier'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
+    else if (['budgetSoftMultiplier', 'budgetHardMultiplier', 'budgetDefaultUsd', 'budgetSessionUsd'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
     else if (k === 'tokenomics') { if (typeof v !== 'string' || !v) errs.push('profile.tokenomics must be a non-empty string'); }
@@ -600,6 +601,17 @@ function cmdSpend(repo, p, io) {
  * cliError → exit 2. */
 function cmdBackfill(repo, p, io, now) {
   const f = p.flags;
+  if (f.codex) {
+    if (f.transcripts || f.git || f.pr) throw cliError('USAGE', '--codex, --transcripts, --git and --pr are exclusive');
+    // The import has no dry run and no window: a flag it would ignore is refused rather than run without it.
+    for (const flag of ['dry-run', 'since']) if (f[flag] != null) throw cliError('USAGE', `backfill --codex does not take --${flag}`);
+    const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
+    // The default folder missing means Codex never ran here: zero. A folder the owner named that is missing is a mistake.
+    if (f['codex-dir'] != null && !existsSync(codexDir)) throw cliError('USAGE', `--codex-dir ${f['codex-dir']} does not exist`);
+    const result = importCodex(repo, { codexDir, now });
+    out(io, `BACKFILL codex imported=${result.imported} skipped=${result.skipped}${['relinked', 'unreadable', 'unsupported'].map((k) => (result[k] ? ` ${k}=${result[k]}` : '')).join('')}`);
+    return 0;
+  }
   if (f.transcripts) {
     if (f.git || f.pr) throw cliError('USAGE', '--transcripts, --git and --pr are exclusive');
     const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
@@ -609,7 +621,7 @@ function cmdBackfill(repo, p, io, now) {
     return 0;
   }
   if (f.git && f.pr) throw cliError('USAGE', '--git and --pr are exclusive');
-  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run]');
+  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run] | backfill --codex [--codex-dir <dir>]');
   const planFlag = f.plan != null ? requireValue(f, 'plan') : null;
   const run = resolveRun(repo, planFlag);
   const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
@@ -705,7 +717,7 @@ function cmdRetract(repo, p, io, now) {
     const key = requireValue(f, 'dispatch'), reason = requireValue(f, 'reason');
     if (agent || oid) throw cliError('USAGE', '--dispatch, --agent and --observation are exclusive');
     if (!reason || !String(reason).trim()) throw cliError('USAGE', 'retract --dispatch <key> requires --reason <reason>');
-    if (!/^claude:[^\s:/\\]+:[^\s:/\\]+$/.test(key)) throw cliError('USAGE', 'invalid dispatch key');
+    if (!/^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(key)) throw cliError('USAGE', 'invalid dispatch key');
     if (f['dry-run']) out(io, `WOULD-RETRACT ${key}`);
     else { const result = tombstone(repo, key, reason, { now }); out(io, `${result.result === 'unchanged' ? 'SKIP' : 'RETRACT'} ${key}`); }
     return 0;

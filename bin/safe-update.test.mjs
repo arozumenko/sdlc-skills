@@ -1063,3 +1063,45 @@ test("--symlink external skill replaced by a link to the cache root itself, no g
   assert.match(r.out, LINK_KEPT(EXTERNAL));
   assert.equal(realpathSync(m.link), realpathSync(m.cache), "still the user's link to the cache root");
 });
+
+// ── An unmodified install, overlaid or rendered per host, is the installer's ─
+
+// A factory install tunes some agents after the copy (skill overlays) and, off
+// Claude, writes a skills list into each agent. A plain --update before the
+// install is committed (or outside git) meets that output: it is the
+// installer's own, not a local change, so it is replaced without a "kept:"
+// line or a backup. A real edit to the same agent is still kept.
+// --agents python-dev: the Python platform overlays tech-lead, qa-engineer and
+// python-dev; externals are excluded so nothing is fetched.
+const EXTERNALS = JSON.parse(shipped("skills.json")).skills.filter((e) => e.repo).map((e) => e.id).join(",");
+for (const [target, file, git] of [
+  ["claude", ".claude/agents/tech-lead/AGENT.md", true],
+  ["cursor", ".cursor/agents/tech-lead/AGENT.md", false],
+  ["copilot", ".github/agents/tech-lead.agent.md", true],
+  ["codex", ".codex/agents/tech-lead.toml", true],
+]) {
+  const args = ["--factory", "feature-development", "--agents", "python-dev", "--target", target];
+  test(`${target}: an uncommitted factory install updates without a kept line; an edit to an overlaid agent is still kept`, () => {
+    const s = sandbox({ git });
+    const first = s.init(...args, "--exclude", EXTERNALS);
+    assert.equal(first.status, 0, first.out);
+    assert.match(first.out, /↻ skills\s+tech-lead/, "fixture: tech-lead is overlaid");
+
+    const r = s.init(...args, "--update"); // the lock carries the exclusions
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /kept:|NOT updated|previous copy saved/);
+    assert.ok(!existsSync(s.p(BACKUP_ROOT)), "no backup of the installer's own output");
+
+    const edited = `${readFileSync(s.p(file), "utf8")}\n# a local note\n`;
+    writeFileSync(s.p(file), edited);
+    const again = s.init(...args, "--update");
+    assert.equal(again.status, 0, again.out);
+    if (git) {
+      assert.match(again.out, KEPT("agent", "tech-lead"));
+      assert.equal(readFileSync(s.p(file), "utf8"), edited, "the edit is kept");
+    } else {
+      assert.match(again.out, /agent\s+tech-lead: previous copy saved to /, "outside git the edit is backed up");
+    }
+    assert.doesNotMatch(again.out, /agent\s+(qa-engineer|python-dev) kept:/);
+  });
+}

@@ -16,12 +16,20 @@ export function resolveOwnerRepo(repo, run = null) {
   const candidate = resolve(repo);
   const key = `${candidate}|${run ? 'h' : 'd'}`;
   if (ownerCache.has(key)) return ownerCache.get(key);
-  const g = run ? (...args) => run(candidate, args) : (...args) => { try { return execFileSync('git', ['-C', candidate, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
-  const top = g('rev-parse', '--show-toplevel')?.trim();
-  let owner = candidate;
+  const g = (dir, ...args) => run ? run(dir, args) : (() => { try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } })();
+  // A folder inside a submodule (`.agents/telemetry` is one) belongs to the project that contains it: worktree list from there
+  // names the submodule's own git dir. Climb out first; the bound stops a cycle a broken repo could make.
+  let at = candidate;
+  for (let i = 0; i < 16; i++) {
+    const up = g(at, 'rev-parse', '--show-superproject-working-tree')?.trim();
+    if (!up || !isAbsolute(up)) break;
+    at = resolve(up);
+  }
+  const top = g(at, 'rev-parse', '--show-toplevel')?.trim();
+  let owner = at;
   if (top) {
-    // Git lists the main checkout first, even with --separate-git-dir; never guess from path spelling.
-    const listing = g('worktree', 'list', '--porcelain', '-z');
+    // Git lists the main checkout first; never guess from path spelling. (With --separate-git-dir it lists the git dir instead.)
+    const listing = g(at, 'worktree', 'list', '--porcelain', '-z');
     const first = listing?.split('\0').find((v) => v.startsWith('worktree '))?.slice(9);
     if (!first || !isAbsolute(first)) throw cliError('USAGE', 'cannot resolve telemetry owner from git worktree list');
     owner = resolve(first);
@@ -86,4 +94,18 @@ export function withLock(repo, fn, { staleMs = 60000, now = Date.now() } = {}) {
     rmSync(dir, { recursive: true, force: true }); mkdirSync(dir);
   }
   try { return fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+const WAIT = new Int32Array(new SharedArrayBuffer(4));
+/** A synchronous wait that does not spin: the thread sleeps on a value nobody changes. */
+export const sleepMs = (ms) => { Atomics.wait(WAIT, 0, 0, ms); };
+/** Runs `fn`, retrying it while the lock is busy: up to `tries` retries, `waitMs` apart. For hook paths that write once per event
+ * (the main-session Stop, a Codex launch), where a write lost to a parallel hook is never written again. Any other error, and
+ * LOCK-BUSY after the last retry, is thrown to the caller, which writes its diagnostic then. `fn` must write nothing before it
+ * takes the lock, so a retry never writes twice. */
+export function retryBusy(fn, { tries = 5, waitMs = 40, sleep = sleepMs } = {}) {
+  for (let left = tries; ; left--) {
+    try { return fn(); } catch (e) { if (e?.code !== 'LOCK-BUSY' || left <= 0) throw e; }
+    sleep(waitMs);
+  }
 }

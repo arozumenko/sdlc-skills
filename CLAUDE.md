@@ -51,10 +51,10 @@ and nightly. A new test file is in the fast set by default; add it to `SLOW` in
 `bin/fast-tests.mjs` only if it alone takes more than about 10 seconds.
 A pull request that changes a directory listed in `PR_AREAS` in that script
 also runs every test under it, slow files included
-(`.github/workflows/tests-areas.yml`); a `SLOW` file in no area must be in
-`MAIN_ONLY` with a reason. A change under `bin/` or `hooks/` also runs the two
-offline delivery-monitor install tests (`PR_GROUPS`, entry
-`installer-integration`).
+(`.github/workflows/tests-areas.yml`); a `SLOW` file in no area and no
+`PR_GROUPS` group must be in `MAIN_ONLY` with a reason. A change under `bin/`
+or `hooks/` also runs the two offline delivery-monitor install tests and
+`bin/safe-update.test.mjs` (`PR_GROUPS`, entry `installer-integration`).
 Wall-clock limits in tests are opt-in: the delivery-monitor scale test asserts
 its elapsed time only under `BENCH=1 node --test <file>`.
 
