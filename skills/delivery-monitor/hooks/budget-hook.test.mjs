@@ -425,6 +425,16 @@ test('the launch folder: $PWD is the folder at that point of the command (the sh
  assert.equal(launchCwd({tool_input:{command:'codex exec -C "$PWD" "Build T"'}}),null,'no session folder: still unknown');
  assert.equal(cwd('codex exec -C "$PWD/$UNSET_VAR" "Build T"'),null,'another unknown variable keeps it unknown');
 });
+test('the launch detector follows shell structure: heredoc text, the next command\'s flags and a cd on an earlier line',()=>{
+ const cwd=c=>launchCwd({cwd:'/base',tool_input:{command:c}});
+ assert.equal(codexLaunch("cat > brief.md <<'EOF'\ncodex exec \"Build T\"\nEOF\necho done"),null,'heredoc text is not a launch');
+ assert.equal(codexLaunch('cat <<-EOF > b.md\n\tcodex exec x\n\tEOF'),null);
+ assert.deepEqual(codexLaunch("cat > b.md <<'EOF'\ncd /nowhere\nEOF\ncodex exec -C /p/wt x")?.dirs,['/p/wt'],'a launch after a heredoc still counts, without its text');
+ assert.equal(cwd('codex exec "Build T"; git -C /other status'),'/base','flags of the next command are not the launch\'s');
+ assert.equal(cwd('codex exec "Build T" | tee -C /other'),'/base');
+ assert.equal(cwd('cd /p/.worktrees/t4\ncodex exec "Build T"'),'/p/.worktrees/t4','a cd on an earlier line applies');
+ assert.equal(cwd('(cd /elsewhere; make)\ncodex exec "Build T"'),'/base','a cd inside a closed subshell does not');
+});
 test('a launch from a folder inside the .agents/telemetry submodule records in the project ledger, and nothing under .git/modules',{skip:process.platform==='win32'},()=>{
  const f=fixture(),env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@x',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@x'};
  const git=(cwd,...a)=>execFileSync('git',['-C',cwd,...a],{env,stdio:['ignore','pipe','pipe']});
