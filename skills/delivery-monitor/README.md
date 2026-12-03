@@ -37,6 +37,9 @@ node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --re
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --html --out delivery.html
+# EPAM Level 4 evidence (R1–R10, A1–A7) in Markdown, period at most one month; R4–R6, A1, A3–A7 come from --declared;
+# imports Codex runs first
+node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
 ```
 
 Contracts: `references/event-model.md`, `references/plan-block.md`, `references/metrics.md`, `references/spike-1.md`.

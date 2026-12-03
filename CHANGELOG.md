@@ -20,6 +20,14 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
   delivery tracking choice.
 - `--exclude <ids>` skips agents or skills on this and later runs. It never deletes what is already installed.
 
+### Added
+
+- `delivery-monitor report --assess --since <iso> --until <iso>`: a Markdown evidence report for EPAM Level 4 and Advanced over
+  a period of at most one month. It imports Codex runs first.
+- `delivery-monitor report --assess` leaves merged PRs out of R1 and R9 when their title starts with `board`, `chore`,
+  `ledgers`, `tokenomics`, `docs` or `ci` (then `:` or `(`) and no done event names them, and lists them. A mission
+  counts as done only when it has its own done event or all its non-cancelled tasks are done.
+
 ### Fixes
 
 - `delivery-monitor`: a folder inside a git submodule (such as `.agents/telemetry`) now counts as the project that

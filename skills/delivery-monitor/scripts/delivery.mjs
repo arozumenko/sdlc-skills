@@ -13,10 +13,12 @@ import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
 import { bestEffortSync } from './lib/sync.mjs';
 import { makeRoster, unmappedFactories } from './lib/roster.mjs';
-import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
+import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA, assessPeriod, parseDeclared, readDiagnosticRecords, renderAssessMarkdown } from './lib/report.mjs';
+import { assess } from './lib/assess.mjs';
+import { effortRollup } from './lib/effort.mjs';
 import { doctorReport, hookRel, skillRootOf } from './install-hooks.mjs';
 import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibration } from './lib/calibrate.mjs';
-import { loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
+import { BUILTIN_PRICES, builtinPricesAsOf, loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
 import { renderSpend, spendReport, statusSpend } from './lib/spend.mjs';
 import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
@@ -532,6 +534,7 @@ function cmdProfile(repo, p, io) {
  * writeFileSync(true, ...) TypeError; `--out` resolves against `repo` like `--from` does elsewhere. */
 function cmdReport(repo, p, io, now) {
   const f = p.flags;
+  if (f.assess) return cmdReportAssess(repo, f, io, now);
   if (f.calibrate) throw cliError('USAGE', '--calibrate is not in M1');
   if (f.json && f.html) throw cliError('USAGE', '--json and --html are exclusive');
   const outFlag = f.out != null ? requireValue(f, 'out') : null;
@@ -550,6 +553,28 @@ function cmdReport(repo, p, io, now) {
   const planFlag = f.plan != null ? requireValue(f, 'plan') : null;
   const doc = assemble(repo, { plans: planFlag ? String(planFlag).split(',') : null, since: f.since ?? null, until: f.until ?? null, cutoff: f.cutoff ?? null, now, estimateBase: f['latest-estimate'] ? 'latest' : 'original', filters: { level: f.level ?? null, class: f.class ?? null } });
   write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : (f.html ? renderHtml(doc) : renderMarkdown(doc)));
+  return 0;
+}
+/** `report --assess --since <iso> --until <iso> [--declared <file>] [--prs-json <file>] [--default-branch <b>] [--codex-dir <dir>]`:
+ * the Markdown evidence on stdout for EPAM Level 4 (R1–R10) and Advanced (A1–A7) over a period of at most one month.
+ * Imports Codex runs first (only rollout files written since the period start); an import failure is a note in the report, not
+ * an error. A bad profile limit, unreadable prices or attribution are cliErrors (exit 2), never INTERNAL. */
+function cmdReportAssess(repo, f, io, now) {
+  for (const k of ['json', 'html', 'from-json', 'out', 'plan', 'cutoff', 'level', 'class', 'latest-estimate', 'calibrate']) if (f[k] != null) throw cliError('USAGE', `--assess prints Markdown only; --${k} does not apply`);
+  const { since, until } = assessPeriod(f.since != null ? requireValue(f, 'since') : null, f.until != null ? requireValue(f, 'until') : null);
+  let declared = {}, declaredSource = null;
+  if (f.declared != null) {
+    declaredSource = requireValue(f, 'declared'); const file = resolve(repo, declaredSource); requireFile(file);
+    declared = parseDeclared(readFileSync(file, 'utf8'), declaredSource);
+  }
+  const prsJson = f['prs-json'] != null ? requireValue(f, 'prs-json') : null, branch = f['default-branch'] != null ? requireValue(f, 'default-branch') : null;
+  const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
+  let codexImport;
+  try { codexImport = importCodex(repo, { codexDir, now, since }); } catch (e) { codexImport = { error: String(e.message).split('\n')[0] }; }
+  const assessed = assess(repo, { since, until, prsJson, defaultBranch: branch, env: io.env, ...(io.gh ? { exec: io.gh } : {}) });
+  const text = renderAssessMarkdown({ generated_at: nowIso(now), assessed, effort: effortRollup(repo, { since, until }), declared, declaredSource, diagnostics: readDiagnosticRecords(repo), codexImport,
+    paths: { roots: [...new Set([resolve(repo), resolveOwnerRepo(repo)])], builtinPrices: BUILTIN_PRICES, builtinAsOf: builtinPricesAsOf() } });
+  io.stdout.write(text);
   return 0;
 }
 function cmdStatus(repo, p, io, now) {

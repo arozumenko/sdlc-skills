@@ -52,6 +52,14 @@ test('readMergedPrs: no --base filter, requests baseRefName, parses JSON; failur
   assert.throws(() => readMergedPrs('/r', { exec: () => 'not json' }), (e) => e.code === 'USAGE');
 });
 
+test('readMergedPrs: an optional search narrows the gh query; without it the arguments are unchanged', () => {
+  let seen; const exec = (cmd, args) => { seen = args; return '[]'; };
+  readMergedPrs('/r', { exec, search: 'merged:>=2026-11-10' });
+  assert.deepEqual(seen.slice(-2), ['--search', 'merged:>=2026-11-10']);
+  readMergedPrs('/r', { exec });
+  assert.ok(!seen.includes('--search'), 'backfill --pr calls it without a search and keeps its query');
+});
+
 // D2: stacked missions — M3 merges to main; M4 -> M3 branch, M5 -> M4 branch, M6 -> M5 branch (real replay-a shape).
 const RA = 'ra/run-1', rid = (l, r) => `${RA}/${l}-${r}`;
 const sit = (ref, level, parent) => ({ item_id: rid(level, ref), ref, level, parent_item_id: parent });

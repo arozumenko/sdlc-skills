@@ -6,8 +6,8 @@
 // reads every `plans/*.json` file exactly once, as a Buffer, and both parses and hashes that same
 // buffer. `plan.mjs`'s own `saveRun`/`loadRun` shape (plain `JSON.parse(readFileSync(...))`) is
 // preserved exactly, so this is behaviourally identical to `loadRun`, just read once.
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEVELS, resolveObservations } from './events.mjs';
 import { git } from './git.mjs';
@@ -18,6 +18,7 @@ import { costView, taskCosts } from './task-costs.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './budget.mjs';
 import { SPEND_SCOPE, TASK_COST_SCOPE } from './spend.mjs';
 import { buildTimelines, carriesCrossing, markCostGap, selectOccurrences } from './timeline.mjs';
+import { BUDGET_METHOD } from './assess.mjs';
 
 export const SCHEMA = { report: 1, ledger: 2, adapters: { git: 1, hook: 1 } };
 // F19: two more honesty labels the round-3 review asked for, alongside the eight from Global
@@ -774,5 +775,224 @@ export function renderStatus(doc) {
   // conflicts, unattributed dispatches, …) after the unconditional ones, instead of silently
   // dropping them from `status` the way printing only the constant did.
   for (const c of e.caveats) L.push(`  caveat: ${c}`);
+  return `${L.join('\n')}\n`;
+}
+
+// ---------- report --assess: the evidence for EPAM's Level 4 rows R1–R10 and Advanced labels A1–A7 ----------
+// A view over what assess (R1, R2, R7, R8, R9, A2 steps), effortRollup (R3) and the team's declared file (R4, R5, R6, A1, A3–A7)
+// give. It prints figures, statements and "no data"; it never prints a verdict.
+/** EPAM's wording, word for word: the Level 4 row for R1–R10, the label alone for A1–A7. */
+export const ASSESS_ROWS = [
+  { id: 'R1', dimension: 'AI Capabilities', wording: '≥ 50% of deliverables through factories' },
+  { id: 'R2', dimension: 'AI Capabilities', wording: '≥ 80% of SDLC steps through factories' },
+  { id: 'R3', dimension: 'AI Capabilities', wording: 'human involvement under 30% of effort' },
+  { id: 'R4', dimension: 'Reusability', wording: 'Structured input and output per factory' },
+  { id: 'R5', dimension: 'Reusability', wording: 'one shared environment' },
+  { id: 'R6', dimension: 'Reusability', wording: 'a named owner' },
+  { id: 'R7', dimension: 'Performance Tracking', wording: 'Every agent step traced with its cost' },
+  { id: 'R8', dimension: 'Performance Tracking', wording: 'token budget per step' },
+  { id: 'R9', dimension: 'Performance Tracking', wording: 'every deliverable attributed' },
+  { id: 'R10', dimension: 'Validation', wording: 'Required (no Level 4 process published)' },
+  { id: 'A1', dimension: 'Level 4 Advanced', wording: 'Eval-graded' },
+  { id: 'A2', dimension: 'Level 4 Advanced', wording: 'Advanced observability' },
+  { id: 'A3', dimension: 'Level 4 Advanced', wording: 'AI impact measurement' },
+  { id: 'A4', dimension: 'Level 4 Advanced', wording: 'Feedback with self-improvement' },
+  { id: 'A5', dimension: 'Level 4 Advanced', wording: 'Release discipline' },
+  { id: 'A6', dimension: 'Level 4 Advanced', wording: 'Pluggable' },
+  { id: 'A7', dimension: 'Level 4 Advanced', wording: 'Portable' },
+];
+export const DECLARABLE = ['R4', 'R5', 'R6', 'A1', 'A3', 'A4', 'A5', 'A6', 'A7'];
+export const ASSESS_MAX_DAYS = 31;
+const R10_TEXT = 'Required; no Level 4 validation process published';
+const DECLARED_METHOD = 'declared by the team (statement, links, date); this tool does not measure it';
+const LIST_MAX = 10;
+
+/** [since, until) for `report --assess`: both given, in order, at most 31 days (EPAM: measured data states its period, at most a month). */
+export function assessPeriod(since, until) {
+  if (!since || !until) throw cliError('USAGE', 'report --assess needs --since <iso> --until <iso> (at most one month)');
+  for (const [flag, v] of [['--since', since], ['--until', until]]) if (!Number.isFinite(Date.parse(v))) throw cliError('USAGE', `invalid ${flag} ${v}`);
+  const a = Date.parse(since), b = Date.parse(until);
+  if (a >= b) throw cliError('USAGE', 'since must precede until');
+  if (b - a > ASSESS_MAX_DAYS * 86_400_000) throw cliError('USAGE', 'EPAM: the period must not exceed one month');
+  return { since: new Date(a).toISOString(), until: new Date(b).toISOString() };
+}
+
+/** The `--declared` file: `{ "<row>": { "statement": "…", "links": ["…"], "date": "<iso>" } }` for R4, R5, R6, A1, A3–A7 only. */
+export function parseDeclared(text, source) {
+  const bad = (problem) => cliError('USAGE', `--declared ${source}: ${problem}`);
+  let obj; try { obj = JSON.parse(text); } catch (e) { throw bad(`invalid JSON (${String(e.message).split('\n')[0]})`); }
+  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) throw bad('must be a JSON object keyed by row id');
+  const out = {};
+  for (const [id, entry] of Object.entries(obj)) {
+    if (!DECLARABLE.includes(id)) throw bad(`${id} cannot be declared; declarable rows are ${DECLARABLE.join(', ')}`);
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) throw bad(`${id} must be an object with statement, links and date`);
+    const extra = Object.keys(entry).filter((k) => !['statement', 'links', 'date'].includes(k));
+    if (extra.length) throw bad(`${id}.${extra[0]} is not a field; expected statement, links, date`);
+    if (typeof entry.statement !== 'string' || !entry.statement.trim()) throw bad(`${id}.statement must be a non-empty string`);
+    if (!Array.isArray(entry.links) || !entry.links.every((l) => typeof l === 'string' && l.trim())) throw bad(`${id}.links must be an array of non-empty strings`);
+    if (typeof entry.date !== 'string' || !Number.isFinite(Date.parse(entry.date))) throw bad(`${id}.date must be an ISO date`);
+    out[id] = { statement: entry.statement.trim(), links: entry.links, date: entry.date };
+  }
+  return out;
+}
+
+/** The hook diagnostics as records (`{at, kind, session, agent_id, detail}`), known kinds only; for A2's per-step view. */
+export function readDiagnosticRecords(repo) {
+  const dir = deliveryDir(repo), out = [];
+  if (!existsSync(dir)) return out;
+  for (const f of readdirSync(dir).filter((n) => /^diagnostics-.*\.jsonl$/.test(n)).sort()) {
+    for (const line of readFileSync(join(dir, f), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      let rec; try { rec = JSON.parse(line); } catch { continue; }
+      if (rec && typeof rec === 'object' && DIAG_KINDS.includes(rec.kind) && rec.kind !== 'malformed') out.push(rec);
+    }
+  }
+  return out;
+}
+
+const ratio = (v) => `${(v * 100).toFixed(1)}%`;
+const count = (n) => Number(n).toLocaleString('en-US');
+const cell = (s) => String(s ?? '—').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
+const fraction = (row) => (row.value === 'no data' ? 'no data' : `${ratio(row.value)} (${row.numerator} of ${row.denominator})`);
+const listed = (label, xs, fmt) => (xs?.length ? [`${label}: ${xs.length}`, ...xs.slice(0, LIST_MAX).map((x) => `  - ${fmt(x)}`), ...(xs.length > LIST_MAX ? [`  - and ${xs.length - LIST_MAX} more`] : [])] : [`${label}: 0`]);
+const missText = (m) => (m.pr != null ? `PR #${m.pr}${m.ref ? ` ${m.ref}` : ''}${m.title ? ` "${m.title}"` : ''}: ${m.reason}` : `${m.key}${m.role ? ` (${m.role})` : ''}: ${m.reason}`);
+const limitText = (s) => (s.limit.kind === 'plan-range' ? s.limit.items.map((i) => `$${i.high_usd} plan range (${i.ref ?? i.item_id})`).join('; ')
+  : s.limit.kind === 'default-session' ? `$${s.limit.usd} default per segment` : `$${s.limit.usd} default per run`);
+/** Per-person ledger files (`events-<user slug>.jsonl` and the like) as their pattern, so the handout names no person. */
+const LEDGER_FILE = /\b(events|dispatches|diagnostics|history)-(?!\*)[^\s,/'"()|]+\.jsonl\b/g;
+const ledgerPattern = (s) => String(s).replace(LEDGER_FILE, '$1-*.jsonl');
+const keyParts = (key) => { const [host, session, agent] = key.split(':'); return { host, session, agent }; };
+
+function measuredRow(id, a, effort, declared, declaredSource, clean, diagnostics = []) {
+  const rows = a.rows, ledger = rows.R2.sources;
+  const reason = (r) => (r.value === 'no data' && r.reason ? [`reason: ${clean(r.reason)}`] : []);
+  switch (id) {
+    case 'R1': return { value: fraction(rows.R1), method: rows.R1.method, sources: rows.R1.sources, lines: [...reason(rows.R1), ...(rows.R1.housekeeping?.length ? [`Left out as housekeeping: ${rows.R1.housekeeping.length} PRs (${rows.R1.housekeeping.map((h) => `#${h.pr}`).join(', ')})`] : []), ...listed('misses', rows.R1.misses, missText)] };
+    case 'R2': {
+      const k = rows.R2.by_kind;
+      return { value: fraction(rows.R2), method: rows.R2.method, sources: rows.R2.sources, lines: [...reason(rows.R2), `by kind: ${Object.entries(k).map(([n, c]) => `${n} ${c.factory} of ${c.all}`).join(', ')}`, ...listed('outside factories', rows.R2.misses, missText)] };
+    }
+    case 'R3': {
+      const s = effort.shares, v = s[300] === 'no data' ? 'no data' : `${ratio(s[300])} human (cap 300 s)`;
+      const others = [120, 900].map((c) => `cap ${c} s ${s[c] === 'no data' ? 'no data' : ratio(s[c])}`).join(', ');
+      return { value: v, method: effort.method, sources: ledger, lines: [...(v === 'no data' && effort.share_reason ? [`reason: ${effort.share_reason}`] : []),
+        `human ${fmtDur(effort.human_s)} (cap 300 s, ${effort.human_events} human event${effort.human_events === 1 ? '' : 's'}), agent clock ${fmtDur(effort.agent_clock_s)}, agent hours ${fmtDur(effort.agent_hours_s)}`, `other caps: ${others}`,
+        ...(effort.steps_without_span ? [`steps without a start or end, left out: ${effort.steps_without_span}`] : [])] };
+    }
+    case 'R7': {
+      const r = rows.R7;
+      return { value: fraction(r), method: r.method, sources: r.sources, lines: [...reason(r), `missing from the store (all time): ${r.missing_from_store ?? `unknown${r.missing_from_store_problem ? ` (${clean(r.missing_from_store_problem)})` : ''}`}`, ...listed('not traced', r.misses, missText)] };
+    }
+    case 'R8': {
+      const r = rows.R8, l = r.limits, { since, until } = a.period;
+      // The guard fails open: each time it could not read its evidence is a budget-check-unavailable diagnostic, shown beside its share.
+      const off = diagnostics.filter((d) => d.kind === 'budget-check-unavailable' && Date.parse(d.at) >= Date.parse(since) && Date.parse(d.at) < Date.parse(until)).length;
+      const v = r.value === 'no data' ? 'no data' : `under a plan task range ${ratio(r.value.plan_range)} (${r.numerator.plan_range} of ${r.denominator}; budget check unavailable ${off} time${off === 1 ? '' : 's'} in the period); under a default limit ${ratio(r.value.default)} (${r.numerator.default} of ${r.denominator})`;
+      const bucket = (label, b) => `${label}: ${b.steps} step${b.steps === 1 ? '' : 's'}, ${count(b.tokens)} tokens, ${usd(b.cost_usd)}; ${b.enforced}`;
+      return { value: v, method: r.method, sources: r.sources, lines: [...reason(r), bucket('plan task ranges', l.plan_range), bucket(`default per sub-agent or Codex run $${l.default_dispatch.usd}`, l.default_dispatch), bucket(`default per main segment $${l.default_session.usd}`, l.default_session),
+        ...listed('crossings', r.crossings, (c) => `${c.key} (${c.kind}): ${usd(c.cost_usd)}, ${count(c.tokens)} tokens, over ${c.limit_usd != null ? `$${c.limit_usd} ${c.limit}` : c.items.map((i) => `$${i.high_usd} (${i.ref ?? i.item_id})`).join('; ')}`)] };
+    }
+    case 'R9': {
+      const r = rows.R9;
+      return { value: fraction(r), method: r.method, sources: r.sources, lines: [...reason(r), ...listed('misses', r.misses, missText), ...listed('outside (merged, not linked to a done plan item)', r.outside, missText)] };
+    }
+    case 'R10': return { value: R10_TEXT, method: 'static text; nothing is measured', sources: ['—'], lines: [] };
+    default: {
+      const d = declared[id];
+      if (d) return { value: 'declared', method: DECLARED_METHOD, sources: [`--declared ${declaredSource}`], lines: [`statement: ${d.statement}`, `links: ${d.links.length ? d.links.join(', ') : 'none'}`, `date: ${d.date}`] };
+      const hint = id === 'R6' ? ', for example the project owner with a link to the factory\'s FACTORY.md owner and authors' : '';
+      return { value: 'no data', method: DECLARED_METHOD, sources: ['—'], lines: [`reason: no declared entry (pass --declared <file> with an entry for ${id}${hint})`] };
+    }
+  }
+}
+
+/** A2: per plan, the period's steps in time order with role, models, tokens, cost, limit, crossing and diagnostics, and the
+ * plan's human and agent time. Session-level diagnostics (no agent id) go to that session's main segments. */
+function a2Row(a, effort, diagnostics, clean) {
+  const { since, until } = a.period, steps = a.steps;
+  const inPeriod = diagnostics.filter((d) => { const t = Date.parse(d.at); return t >= Date.parse(since) && t < Date.parse(until); });
+  const used = new Set();
+  const diagOf = (s) => {
+    const k = keyParts(s.key); if (k.host !== 'claude') return [];
+    const hits = inPeriod.filter((d) => d.session === k.session && (d.agent_id == null ? s.kind === 'main' : d.agent_id === k.agent));
+    for (const d of hits) used.add(d);
+    return hits;
+  };
+  const kinds = (ds) => { const c = {}; for (const d of ds) c[d.kind] = (c[d.kind] ?? 0) + 1; return Object.entries(c).map(([k, n]) => `${k}=${n}`).join(' ') || '—'; };
+  const groups = new Map();
+  for (const s of steps) { const p = s.plan ?? null; if (!groups.has(p)) groups.set(p, []); groups.get(p).push({ s, d: diagOf(s) }); }
+  const order = [...groups.keys()].filter((p) => p != null).sort().concat(groups.has(null) ? [null] : []);
+  const timeLine = (t) => `time: human ${fmtDur(t.human_s)} (cap 300 s), agent clock ${fmtDur(t.agent_clock_s)}, agent hours ${fmtDur(t.agent_hours_s)}${t.share != null ? `, human share ${t.share === 'no data' ? `no data${t.share_reason ? ` (${t.share_reason})` : ''}` : ratio(t.share)}` : ''}`;
+  const blocks = [];
+  for (const p of order) {
+    const xs = groups.get(p), L = ['', p ? `#### Plan ${p}` : '#### Outside any plan', ''];
+    const t = p ? effort.by_plan?.[p] : effort.outside_plans;
+    if (!effort.by_plan) L.push(`- time per plan unavailable: ${clean(effort.by_plan_unavailable ?? 'unknown')}`);
+    else L.push(`- ${t ? timeLine(t) : 'time: none recorded in the period'}`);
+    if (p && t?.items?.length) L.push(`- items, agent clock / agent hours (a sub-agent shared by several tasks counts its span on each task's clock, so item clocks can add up to more than the plan's): ${t.items.map((i) => `${i.ref ?? i.item_id} ${fmtDur(i.agent_clock_s)} / ${fmtDur(i.agent_hours_s)}`).join(', ')}`);
+    L.push(`- steps: ${xs.length}, cost ${usd(xs.reduce((n, x) => n + x.s.cost_usd, 0))}, budget crossings ${xs.filter((x) => x.s.crossed).length}, diagnostics ${kinds(xs.flatMap((x) => x.d))}`, '');
+    L.push('| Started (UTC) | Kind | Role | Models | Tokens | Cost | Limit | Budget | Item | Diagnostics |', '|---|---|---|---|---|---|---|---|---|---|');
+    for (const { s, d } of xs) {
+      const item = s.item ?? (s.items?.length ? s.items.map((i) => i.ref ?? i.item_id).join(', ') : '—');
+      const cost = `${usd(s.cost_usd)}${s.unpriced_models?.length ? ` (unpriced: ${s.unpriced_models.join(', ')})` : ''}`;
+      L.push(`| ${[s.started_at ?? '—', s.kind, s.role ?? '—', s.models.join(', ') || '—', count(s.tokens), cost, limitText(s), s.crossed ? 'crossed' : '—', item, kinds(d)].map(cell).join(' | ')} |`);
+    }
+    blocks.push(...L);
+  }
+  // A SubagentStop with no agent run behind it (the host fires it again for a finished agent) names no step: it is not loose.
+  const loose = inPeriod.filter((d) => !used.has(d) && d.kind !== 'stop-without-transcript');
+  const plans = order.filter((p) => p != null).length;
+  return {
+    value: steps.length ? `${steps.length} step${steps.length === 1 ? '' : 's'} in ${plans} plan${plans === 1 ? '' : 's'}${groups.has(null) ? ' and outside any plan' : ''}, per plan below` : 'no data',
+    method: `per plan, every step started in the period in time order (sub-agents, main-session segments, Codex runs) with role, models, tokens, cost, its USD limit and whether it crossed it, the hook diagnostics of its session and agent, and the plan's human and agent time (R3 method); ${BUDGET_METHOD}`,
+    sources: [...a.rows.R2.sources, '.agents/telemetry/delivery/diagnostics-*.jsonl'],
+    lines: [...(steps.length ? [] : ['reason: no step started in the period']), ...(loose.length ? [`diagnostics in the period not tied to a listed step: ${kinds(loose)}`] : [])],
+    blocks,
+  };
+}
+
+/** The assessment report is a handout for an outside validator, so the paths the tool itself prints (sources, the declared
+ * file's name, the Codex failure note, reasons from gh or the file system) carry no local path and no person's name. On one such
+ * string: the built-in price table becomes its name and date; each spelling of a root (as given and as the file system resolves
+ * it) is cut to a repo-relative path; a per-person ledger file becomes its pattern; any other absolute path (`/…` after a space,
+ * quote, bracket or `=`, never the `//` of a URL) becomes its basename. Never applied to user content: declared statements and
+ * links and PR titles pass through as written. */
+export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf = null } = {}) {
+  const spellings = (p) => { const out = [p]; try { out.push(realpathSync(p)); } catch { /* as given */ } return [...new Set(out)]; };
+  let t = String(text);
+  if (builtinPrices) for (const p of spellings(builtinPrices)) t = t.split(p).join(`delivery-monitor built-in prices (as of ${builtinAsOf ?? 'unknown'})`);
+  for (const r of roots.flatMap(spellings).sort((a, b) => b.length - a.length)) t = t.split(r + sep).join('');
+  return ledgerPattern(t).replace(/(^|[\s'"(\[=,])(\/(?!\/)[^\s'"(),;\]|]+)/gm, (_, lead, p) => { const slash = p.endsWith('/') && p.length > 1, b = basename(slash ? p.slice(0, -1) : p); return `${lead}${b}${slash ? '/' : ''}`; });
+}
+
+/** `doc`: `{ generated_at, assessed (assess()), effort (effortRollup()), declared (parseDeclared() or {}), declaredSource, diagnostics
+ * (readDiagnosticRecords()), codexImport ({ imported, skipped, unreadable?, unsupported?, before_since? } or { error }), paths ({ roots, builtinPrices,
+ * builtinAsOf } for `scrubPaths`) }`. */
+export function renderAssessMarkdown(doc) {
+  const a = doc.assessed, { since, until } = a.period, declared = doc.declared ?? {};
+  const clean = (x) => scrubPaths(x, doc.paths), sourceList = (xs) => [...new Set(xs.map(clean))].join(', ');
+  const declaredName = doc.declaredSource ? clean(doc.declaredSource) : null;
+  const rows = ASSESS_ROWS.map((r) => ({ ...r, ...(r.id === 'A2' ? a2Row(a, doc.effort, doc.diagnostics ?? [], clean) : measuredRow(r.id, a, doc.effort, declared, declaredName, clean, doc.diagnostics ?? [])) }));
+  const days = Math.round(((Date.parse(until) - Date.parse(since)) / 86_400_000) * 10) / 10;
+  const ci = doc.codexImport ?? {};
+  const codexLine = ci.error ? `Codex import failed (${clean(ci.error)}); this report uses the runs already in the store`
+    : `Codex import: imported=${ci.imported ?? 0} skipped=${ci.skipped ?? 0}${['unreadable', 'unsupported'].map((k) => (ci[k] ? ` ${k}=${ci[k]}` : '')).join('')}${ci.before_since != null ? `; ${ci.before_since} rollout file(s) last written before the period start not read` : ''}`;
+  const L = ['# Level 4 evidence', '',
+    `- period: ${since} to ${until} (end excluded; ${days} days; EPAM: the period must not exceed one month)`,
+    `- generated: ${doc.generated_at}`,
+    '- Figures are measured from the delivery ledger and the sources listed per row; R4, R5, R6, A1 and A3–A7 are statements the team declared. This report gives no verdict.', '',
+    '| Row | EPAM wording | Value |', '|---|---|---|',
+    ...rows.map((r) => `| ${r.id} | ${cell(r.wording)} | ${cell(r.value)} |`), '',
+    '## Sources and method', '',
+    `- ledger: ${sourceList(a.rows.R2.sources)}`,
+    `- ${codexLine}`,
+    `- ${BUDGET_METHOD}`,
+    `- declared: ${declaredName ? `${declaredName} (${Object.keys(declared).join(', ') || 'no entries'})` : `none; ${DECLARABLE.join(', ')} print "no data" without it`}`, ''];
+  for (const r of rows) {
+    if (r.id === 'R1') L.push('## Level 4', '');
+    if (r.id === 'A1') L.push('## Level 4 Advanced', '');
+    L.push(`### ${r.id} ${r.wording}`, '', `- dimension: ${r.dimension}`, `- value: ${r.value}`, `- period: ${since} to ${until}`, ...r.lines.map((x) => (x.startsWith('  ') ? x : `- ${x}`)),
+      `- method: ${r.method}`, `- sources: ${sourceList(r.sources)}`, ...(r.blocks ?? []), '');
+  }
   return `${L.join('\n')}\n`;
 }

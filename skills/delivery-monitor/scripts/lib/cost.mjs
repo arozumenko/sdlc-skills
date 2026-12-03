@@ -6,6 +6,9 @@ import { deliveryDir } from './paths.mjs';
 
 const BUILTIN = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'references', 'prices.json');
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+/** The skill's own price table and its `as_of` date (null when unreadable). */
+export const BUILTIN_PRICES = BUILTIN;
+export const builtinPricesAsOf = () => readJson(BUILTIN)?.as_of ?? null;
 
 const isPriceTable = (j) => j != null && typeof j === 'object' && j.models != null && typeof j.models === 'object' && !Array.isArray(j.models);
 const rate = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;

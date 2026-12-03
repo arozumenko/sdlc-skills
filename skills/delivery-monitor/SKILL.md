@@ -54,8 +54,9 @@ node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --re
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status
 node .claude/skills/delivery-monitor/scripts/delivery.mjs spend [--since <iso>] [--until <iso>] [--by plan] [--json]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs doctor
-node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
-node .claude/skills/delivery-monitor/scripts/delivery.mjs report --html --out delivery.html
+node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--out <f>] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
+#    EPAM Level 4 evidence (R1–R10, A1–A7), period ≤ one month; imports Codex runs first
+node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
 # 6. Optional: manually rebuild or inspect calibration (plan register rebuilds it automatically)
 node .claude/skills/delivery-monitor/scripts/delivery.mjs calibrate [--dry-run] [--json] [--half-life 42]
 # 7. Optional, once after upgrading: log the session and run files as they are now (not idempotent; --dry-run lists them)
@@ -105,10 +106,10 @@ The base spend report still succeeds. Recovered spend is shown in `spend`, and `
 
 The spend window selects **dispatches started in `[since, until)`** and includes their lifetime usage. Start time is the
 earliest resolved legacy `dispatched` time, else the store's start. `unknown-start` keys are included only without a window.
-`status` adds the same calculation for dispatches started in the last seven days, even when it reports `NO-PLAN` or `NO-EVENTS`.
+`status` adds the same for dispatches started in the last seven days, even on `NO-PLAN` or `NO-EVENTS`.
 
 `backfill --transcripts` scans the main checkout's Claude project transcripts (`$CLAUDE_CONFIG_DIR/projects`, else
-`~/.claude/projects`), children first, then parents for enrichment and coverage. Each child failure is isolated, reported on stderr, and counted as `failed=N`. It captures orphan children when their identity is corroborated by parent results, metadata, or their own records. Uncorroborated files count as unidentified. `--since`
+`~/.claude/projects`), children first, then parents for enrichment and coverage. A failed child is isolated and counted as `failed=N`. It captures orphan children when their identity is corroborated by parent results, metadata, or their own records. Uncorroborated files count as unidentified. `--since`
 selects children whose last record is at or after that time; `--dry-run` counts without writing. Repeating it is safe.
 `doctor` reads coverage without writing: identifiable dispatches, in/missing from store, resolved/unresolved capture gaps (recorded by older versions),
 interrupted calls, unreadable children, oldest transcript date. Missing transcripts remain unresolved gaps until captured.
@@ -117,7 +118,7 @@ To exclude a dispatch from all spend totals permanently, run
 `delivery.mjs retract --dispatch claude|codex:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
 captures of the key are ignored. Use the existing `--agent` or `--observation` mode to withdraw task allocations instead.
 Profile `captureRefs: false` disables identifier refs and follow-up refs; `captureBranch: false` disables branch evidence.
-Both default to true. Refs use a capped identifier grammar, which can still capture sensitive identifiers.
+Both default to true. The capped identifier grammar can still capture sensitive identifiers.
 Description text is stored only with the existing `capturePrompts: true` switch (default false).
 
 **Task USD budget guard (Claude Code, best effort).** The budget is a best-effort guard, not a ceiling and not a spending
@@ -130,7 +131,7 @@ limit. It refuses tool calls when it can show that a task's recorded cost is ove
   usage to the task cost recorded at its first tool call.
 - A refused tool call is not verified on a real host to end all spending. The refused subagent still writes a final message,
   and the orchestrator continues.
-- It judges the task's sub-agent cost. A `codex:` key (a Codex run, imported by `backfill --codex [--codex-dir <dir>]`)
+- It judges the task's sub-agent cost. A `codex:` key (a Codex run imported by `backfill --codex [--codex-dir <dir>]` or `report --assess`)
   counts toward no task's cost. A `codex exec` launch that names a budgeted task is checked before it starts.
 - It is not a security control. A subagent's transcript is the evidence for its own live usage, so a subagent that writes
   usage lines into its transcript raises its own task's cost. That can only refuse later work on that task, and a
@@ -167,11 +168,11 @@ not on repair.
 
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
 lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
-`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile settings for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
-`budgetSessionUsd` (250) per main-session segment. Never enforced at runtime: the guard refuses only on a plan task range. The project total includes ownerless
+`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile limits for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
+`budgetSessionUsd` (250) per main-session segment. `report --assess` checks them; nothing at runtime does (the guard refuses only on a plan task range). The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
-Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced by a rename, never
-rewritten in place; one that does not parse is treated as absent and the dispatch is evaluated again.
+Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced
+only by a rename; one that does not parse is treated as absent and the dispatch is evaluated again.
 
 **Effort calibration (estimate → actual → calibrate).** On Claude Code the dispatch hook prices every finished subagent's tokens
 per model (`references/prices.json`; a project `.agents/telemetry/delivery/prices.json` overrides it) and records the dollar cost
@@ -192,7 +193,7 @@ the rebuild and new fills (a re-cut keeps earlier ones). Identical retries and `
 With no samples, registration prints `CALIBRATION none:` and keeps any existing table.
 `plan register` stops with `CALIBRATION-INVALID` (exit 2) if rebuilding cannot replace a broken existing table.
 A table is broken if it cannot be read or parsed, has a malformed cell, or has a wrong `v`, `unit` or `min_n`.
-`calibrate` stops with `PRICES-INVALID` (exit 2) when the built-in price table or the project override cannot be read or has
+`calibrate` stops with `PRICES-INVALID` (exit 2) when a price table cannot be read or has
 an invalid model entry. `plan register` warns with `WARN PRICES-INVALID` and uses the existing table if available.
 While prices are broken, the hook marks each dispatch unpriced (`<prices-unreadable>`), and `report` falls back to the
 hook-time task costs (see "Task cost in the report"). An override entry replaces a
@@ -211,8 +212,8 @@ each dispatch once, at current prices. A dispatch shared by several tasks is spl
 as above, applied to all of a task's dispatches. Two reasons are new: `text-incomplete` and `attribution-unstable` (the
 description or brief names a cancelled task or mission, or a campaign prefix that is not a qualifier). `calibrate` stops with
 `ATTRIBUTION-UNAVAILABLE` (exit 2) when attribution cannot be computed; `plan register` then warns and keeps the saved table.
-`calibration.json` gains `samples_by_source` (`ledger`, `recovered`, `both`). Because of this, these numbers can change: sample
-costs and models, sample counts, and the cells and classes built from them.
+`calibration.json` gains `samples_by_source` (`ledger`, `recovered`, `both`). So sample
+costs, models and counts, and the cells and classes built from them, can change.
 
 **Task cost in the report.** `report` uses the same task cost: every dispatch attributed to the task, counted once, at
 current prices. It counts a dispatch only when its start is known and before the report's effective end
