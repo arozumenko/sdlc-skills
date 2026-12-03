@@ -23,16 +23,18 @@ async function loadEngine() {
 /** A Codex launch: `codex exec` (after any `NAME=value` words) at the start of a line or right after `;`, `&&`, `||` or `(`, so also
  * in a subshell or after other commands. Quoted strings are blanked first, so a command that only mentions it (`grep 'codex exec' f`,
  * `echo "a; codex exec b"`) is not one. Read from the command text alone: the folders it names (each `cd` earlier on its line, then
- * `-C`/`--cd`), `$NAME` expanded from the `NAME=value` words of the command; a folder that still holds `$` is null (unknown). */
+ * `-C`/`--cd`), `$NAME` expanded from the `NAME=value` words of the command. A folder that starts with `$PWD` stays as written, for
+ * `launchCwd` to read as the folder at that point; any other folder that still holds `$` is null (unknown). */
 const WORD = `"[^"]*"|'[^']*'|[^\\s;&|)]+`;
 const LAUNCH = /(?:^|[;(]|&&|\|\|)\s*(?:[A-Za-z_]\w*=\S*\s+)*codex\s+exec\b/;
 const CD = new RegExp(`(?:^|[;&|(])\\s*cd\\s+(${WORD})`, 'g'), ASSIGN = new RegExp(`(?:^|[\\s;&|(])([A-Za-z_]\\w*)=(${WORD})`, 'g');
+const PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/;
 const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
 function codexLaunch(command) {
   for (const line of command.split('\n')) {
     const m = LAUNCH.exec(line.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length))); if (!m) continue;
     const vars = {}; for (const [, k, v] of command.matchAll(ASSIGN)) vars[k] = unquote(v);
-    const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.includes('$') ? null : d; };
+    const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.replace(PWD, '').includes('$') ? null : d; };
     const dirs = [...line.slice(0, m.index).matchAll(CD)].map((c) => fold(c[1])), words = line.slice(m.index + m[0].length).match(/"[^"]*"|'[^']*'|[^\s;)]+/g) ?? [];
     for (let i = 0; i < words.length; i++) {
       if ((words[i] === '-C' || words[i] === '--cd') && words[i + 1]) dirs.push(fold(words[++i]));
@@ -43,10 +45,14 @@ function codexLaunch(command) {
   return null;
 }
 const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' && codexLaunch(payload.tool_input.command) !== null;
-/** The folder a launch runs in: Claude's cwd, then each folder the command names, in order; null where one is unknown. */
+/** The folder a launch runs in: Claude's cwd, then each folder the command names, in order (`$PWD` is the folder reached so far);
+ * null where one is unknown. */
 function launchCwd(payload) {
   let at = typeof payload.cwd === 'string' ? payload.cwd : null;
-  for (const d of codexLaunch(payload.tool_input.command).dirs) at = d === null ? null : isAbsolute(d) ? d : at == null ? null : resolve(at, d);
+  for (let d of codexLaunch(payload.tool_input.command).dirs) {
+    if (d !== null && PWD.test(d)) d = `.${d.replace(PWD, '')}`;
+    at = d === null ? null : isAbsolute(d) ? d : at == null ? null : resolve(at, d);
+  }
   return at;
 }
 export { codexLaunch, launchCwd };

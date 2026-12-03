@@ -416,6 +416,15 @@ test('the launch detector: shapes it takes, with the folders after expansion, an
  assert.equal(launchCwd({cwd:'/base',tool_input:{command:'T=/abs/wt; codex exec -C ${T} "Build T"'}}),'/abs/wt');
  for(const c of ['echo codex exec',"grep 'codex exec' f",'echo "a; codex exec b"']) assert.equal(codexLaunch(c),null,c);
 });
+test('the launch folder: $PWD is the folder at that point of the command (the shape coach launches Codex with)',()=>{
+ const cwd=c=>launchCwd({cwd:'/base',tool_input:{command:c}});
+ assert.equal(cwd('cd /p/.worktrees/t12 && codex exec -m m -C "$PWD" --json "Follow b.md" < /dev/null'),'/p/.worktrees/t12');
+ assert.equal(cwd('codex exec -C ${PWD} "Build T"'),'/base');
+ assert.equal(cwd('cd /p && codex exec -C "$PWD/.worktrees/t3" "Build T"'),'/p/.worktrees/t3');
+ assert.equal(cwd('PWD=/abs/wt; codex exec -C $PWD "Build T"'),'/abs/wt');
+ assert.equal(launchCwd({tool_input:{command:'codex exec -C "$PWD" "Build T"'}}),null,'no session folder: still unknown');
+ assert.equal(cwd('codex exec -C "$PWD/$UNSET_VAR" "Build T"'),null,'another unknown variable keeps it unknown');
+});
 test('a launch from a folder inside the .agents/telemetry submodule records in the project ledger, and nothing under .git/modules',{skip:process.platform==='win32'},()=>{
  const f=fixture(),env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@x',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@x'};
  const git=(cwd,...a)=>execFileSync('git',['-C',cwd,...a],{env,stdio:['ignore','pipe','pipe']});
