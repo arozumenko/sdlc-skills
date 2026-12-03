@@ -60,9 +60,8 @@ const specs = readdirSync(specDir).filter(f => f.endsWith('.screens.json'))
   .sort()
   .map(f => ({ file: f, data: JSON.parse(readFileSync(join(specDir, f), 'utf8')) }));
 // Story layout writes per-flow pages into screens/ so they can sit next to
-// build-flowmaps.mjs's flows/ output (and the future design-story hub's
-// index.html) without a filename collision. Flat (default) writes straight
-// to --out, exactly as before.
+// build-flowmaps.mjs's flows/ and build-story.mjs's index.html without a
+// filename collision. Flat (default) writes straight to --out.
 const screensDir = layout === 'story' ? join(outDir, 'screens') : outDir;
 if (!existsSync(screensDir)) mkdirSync(screensDir, { recursive: true });
 

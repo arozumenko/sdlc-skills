@@ -8,8 +8,7 @@
  * Reads BOTH a flow spec (build-flowmaps.mjs's input) and screen spec(s)
  * (build-screens.mjs's input) and writes two pages into <out>/, the same
  * site both `--layout story` builds write `flows/<slug>.html` and
- * `screens/<slug>.html` into (see docs/superpowers/specs/2026-08-17-design-
- * story-presentation-uplift.md, section "design-story site layout"):
+ * `screens/<slug>.html` into:
  *
  *   <out>/index.html      — Problem -> Journey -> Screens -> Coverage
  *   <out>/coverage.html   — every AC id x which node(s)/screen(s)/state(s)
