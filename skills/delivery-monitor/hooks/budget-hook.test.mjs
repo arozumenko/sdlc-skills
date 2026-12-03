@@ -438,6 +438,8 @@ test('the launch detector follows shell structure: heredoc text, the next comman
  assert.equal(cwd('echo x | cd /other; codex exec "Build T"'),'/base');
  assert.equal(codexLaunch("cat <<'123'\ncodex exec x\n123"),null,'any word is a heredoc delimiter');
  assert.equal(codexLaunch('cat <<END.md\ncodex exec x\nEND.md'),null);
+ assert.deepEqual(codexLaunch('cat <<E"OF"\nplain text\nEOF\ncodex exec -C /p/wt x')?.dirs,['/p/wt'],'quote removal applies to the delimiter');
+ assert.equal(cwd('echo x |\ncd /other; codex exec "Build T"'),'/base','a pipeline continues past a line break');
 });
 test('a launch from a folder inside the .agents/telemetry submodule records in the project ledger, and nothing under .git/modules',{skip:process.platform==='win32'},()=>{
  const f=fixture(),env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@x',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@x'};

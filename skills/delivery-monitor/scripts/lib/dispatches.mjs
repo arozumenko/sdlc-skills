@@ -229,6 +229,7 @@ function oneCount(groups) {
     .sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at) || (a.dispatch_key < b.dispatch_key ? -1 : 1));
   const owner = new Map(), variants = new Map(), humanSeen = new Set(), agentCovered = new Map(), kept = new Map();
   for (const s of main) {
+    if (kept.has(hash(s))) continue;
     for (const [id, m] of Object.entries(s.messages)) {
       const k = `${s.session}\0${id}`;
       if (!owner.has(k)) owner.set(k, s.dispatch_key);
@@ -238,11 +239,11 @@ function oneCount(groups) {
     for (const [, t] of human) humanSeen.add(`${s.session}\0${t}`);
     const covered = agentCovered.get(s.session) ?? [], agent = (s.agent ?? []).flatMap((iv) => subtract(iv, covered));
     agentCovered.set(s.session, mergeSpans([...covered, ...agent.map(span)]));
-    kept.set(s, { human, agent });
+    kept.set(hash(s), { human, agent });
   }
   return {
     variants: (key, session, id) => (isMainKey(key) ? (owner.get(`${session}\0${id}`) === key ? variants.get(`${session}\0${id}`) : []) : null),
-    intervals: (s, field) => kept.get(s)?.[field] ?? s[field],
+    intervals: (s, field) => kept.get(hash(s))?.[field] ?? s[field],
   };
 }
 const span = ([a, b]) => [Date.parse(a), Date.parse(b)];

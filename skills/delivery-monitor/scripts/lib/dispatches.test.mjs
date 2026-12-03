@@ -284,6 +284,10 @@ test('a replay after a lost cursor: agent time already recorded is subtracted, a
   assert.deepEqual(r.get(replay.dispatch_key).agent, [[t(1), t(2)]]);
   assert.deepEqual(r.get(replay.dispatch_key).human, [[t(1), t(5)]]);
 });
+test('a main-session line written twice keeps its intervals whatever the input order', () => {
+  const iv = [at, '2026-11-18T12:01:00.000Z'], a = keyed('claude:s:main.aaaa1111', { human: [iv], agent: [iv] }), b = { ...a, captured_at: '2026-11-18T13:00:00.000Z' };
+  for (const input of [[a, b], [b, a]]) { const r = reduce(input).get(a.dispatch_key); assert.deepEqual([r.human, r.agent], [[iv], [iv]]); }
+});
 test('a Codex run counts once: a :none key still live beside the same thread\'s linked key is dropped', () => {
   const codex = (key) => keyed(key, { capture: 'codex-import', writer: { kind: 'cli', pid: 1 }, messages: { r: message(10) } });
   assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:t:toolu_1')]).keys()], ['codex:t:toolu_1']);
