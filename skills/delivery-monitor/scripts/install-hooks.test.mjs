@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installClaude, installIgnoreBlocks, doctorReport, doctorFindings, bootstrapTelemetry, MARKER } from './install-hooks.mjs';
 import { UNCONDITIONAL_CAVEATS } from './lib/report.mjs';
@@ -343,6 +343,20 @@ test('an explicit --repo that is a folder inside another repository is refused; 
   const r = runScript(['--no-submodule', '--repo', inner], { cwd: outer, env: { ...process.env, CLAUDE_PROJECT_DIR: outer } });
   assert.equal(r.code, 2, r.out); assert.match(r.err, /USAGE/);
   for (const f of ['.claude/settings.json', '.gitignore', 'fixture/.claude', 'fixture/.gitignore']) assert.ok(!existsSync(join(outer, f)), `${f} written`);
+});
+
+test('an explicit --repo whose ledger belongs to another checkout (a linked worktree of any git layout, a submodule) is refused; nothing is written', () => {
+  const main = join(mkdtempSync(join(tmpdir(), 'dm-sep-')), 'main');
+  g(tmpdir(), 'init', '-q', '-b', 'main', '--separate-git-dir', join(dirname(main), 'git'), main); stubHooks(main);
+  g(main, 'add', '-A'); g(main, 'commit', '-q', '-m', 'skill');
+  const wt = join(dirname(main), 'wt'); g(main, 'worktree', 'add', '-q', '-b', 'wt', wt);
+  const sub = tmp(); stubHooks(sub); g(sub, 'add', '-A'); g(sub, 'commit', '-q', '-m', 'skill');
+  g(main, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendored');
+  for (const target of [wt, join(main, 'vendored')]) {
+    const r = runScript(['--no-submodule', '--repo', target], { cwd: target, env: { ...process.env, CLAUDE_PROJECT_DIR: target } });
+    assert.equal(r.code, 2, r.out); assert.match(r.err, /USAGE\(.*belongs to/);
+    for (const f of [join(main, '.claude/settings.json'), join(target, '.claude/settings.json')]) assert.ok(!existsSync(f), `${f} written`);
+  }
 });
 
 test('run from a linked worktree, the hook command points at the main checkout\'s own copy, never into the worktree', () => {
