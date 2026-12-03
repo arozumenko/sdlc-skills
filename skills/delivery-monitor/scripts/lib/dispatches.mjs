@@ -219,19 +219,47 @@ function max(a, b) { return Object.fromEntries(COUNTERS.map((k) => [k, Math.max(
 const hash = (s) => lineHashes.get(s) ?? snapshotDigest(s);
 const ranked = (a, b) => b.records - a.records || (hash(a) < hash(b) ? -1 : hash(a) > hash(b) ? 1 : 0);
 
-/** A run counts once across keys: a Codex thread's `none` key gives way to its linked key, and a main-session message or
- * interval belongs to the session's key that recorded it first (a replay under a later plan key adds nothing). */
+/** A run counts once across keys. A Codex thread's `none` key gives way to its linked key. Within a main session, the key that
+ * first recorded a message owns it, with the session's highest counters; a human event counts once by its time; agent time
+ * already recorded under an earlier key is subtracted from a later one. */
 function oneCount(groups) {
   const linked = new Set([...groups.keys()].filter((k) => k.startsWith('codex:') && !k.endsWith(':none')).map((k) => k.split(':')[1]));
   for (const key of [...groups.keys()]) if (key.startsWith('codex:') && key.endsWith(':none') && linked.has(key.split(':')[1])) groups.delete(key);
-  const owner = new Map(), id = (s, kind, x) => `${s.session}\0${kind}\0${x}`;
   const main = [...groups.values()].flat().filter((s) => isMainKey(s.dispatch_key))
     .sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at) || (a.dispatch_key < b.dispatch_key ? -1 : 1));
+  const owner = new Map(), variants = new Map(), humanSeen = new Set(), agentCovered = new Map(), kept = new Map();
   for (const s of main) {
-    for (const m of Object.keys(s.messages)) if (!owner.has(id(s, 'm', m))) owner.set(id(s, 'm', m), s.dispatch_key);
-    for (const f of ['human', 'agent']) for (const iv of s[f] ?? []) if (!owner.has(id(s, f, iv))) owner.set(id(s, f, iv), s.dispatch_key);
+    for (const [id, m] of Object.entries(s.messages)) {
+      const k = `${s.session}\0${id}`;
+      if (!owner.has(k)) owner.set(k, s.dispatch_key);
+      (variants.get(k) ?? variants.set(k, []).get(k)).push(m);
+    }
+    const human = (s.human ?? []).filter(([, t]) => !humanSeen.has(`${s.session}\0${t}`));
+    for (const [, t] of human) humanSeen.add(`${s.session}\0${t}`);
+    const covered = agentCovered.get(s.session) ?? [], agent = (s.agent ?? []).flatMap((iv) => subtract(iv, covered));
+    agentCovered.set(s.session, mergeSpans([...covered, ...agent.map(span)]));
+    kept.set(s, { human, agent });
   }
-  return (s, kind, x) => !isMainKey(s.dispatch_key) || owner.get(id(s, kind, x)) === s.dispatch_key;
+  return {
+    variants: (key, session, id) => (isMainKey(key) ? (owner.get(`${session}\0${id}`) === key ? variants.get(`${session}\0${id}`) : []) : null),
+    intervals: (s, field) => kept.get(s)?.[field] ?? s[field],
+  };
+}
+const span = ([a, b]) => [Date.parse(a), Date.parse(b)];
+function mergeSpans(list) {
+  const out = [];
+  for (const [a, b] of [...list].sort((p, q) => p[0] - q[0])) { const last = out.at(-1); if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+  return out;
+}
+/** The parts of an [iso, iso] interval not inside the merged millisecond spans; untouched intervals are returned as given. */
+function subtract(iv, covered) {
+  const [a, b] = span(iv);
+  if (a === b) return covered.some(([x, y]) => x <= a && a <= y) ? [] : [iv];
+  const parts = []; let from = a;
+  for (const [x, y] of covered) { if (y <= from || x >= b) continue; if (x > from) parts.push([from, x]); from = y; }
+  if (from < b) parts.push([from, b]);
+  if (parts.length === 1 && parts[0][0] === a && parts[0][1] === b) return [iv];
+  return parts.map(([x, y]) => [new Date(x).toISOString(), new Date(y).toISOString()]);
 }
 
 /** Union stable identities and maximize anonymous counters. No later partial capture can erase earlier spend or evidence. */
@@ -247,7 +275,7 @@ export function reduce(input) {
     if (!groups.has(s.dispatch_key)) groups.set(s.dispatch_key, []);
     groups.get(s.dispatch_key).push(s);
   }
-  const owns = oneCount(groups), out = new Map();
+  const one = oneCount(groups), out = new Map();
   for (const key of [...groups.keys()].sort()) {
     const all = groups.get(key).sort(ranked), best = all[0];
     const evidence_conflicts = [], scalars = {};
@@ -255,10 +283,11 @@ export function reduce(input) {
       scalars[field] = all.find((s) => s[field] != null)?.[field] ?? null;
       if (new Set(all.map((s) => s[field]).filter((v) => v != null)).size > 1) evidence_conflicts.push(field);
     }
-    const ids = sortedUnique(all.flatMap((s) => Object.keys(s.messages))).filter((m) => owns(best, 'm', m)), messages = {}, exact_usage = {}, anonUsage = {};
+    const variantsOf = (id) => one.variants(key, best.session, id) ?? all.filter((s) => Object.hasOwn(s.messages, id)).map((s) => s.messages[id]);
+    const ids = sortedUnique(all.flatMap((s) => Object.keys(s.messages))).filter((id) => variantsOf(id).length), messages = {}, exact_usage = {}, anonUsage = {};
     let model_conflict = false;
     for (const id of ids) {
-      const variants = all.filter((s) => Object.hasOwn(s.messages, id)).map((s) => s.messages[id]);
+      const variants = variantsOf(id);
       if (new Set(variants.map((m) => m.model)).size > 1) model_conflict = true;
       const u = variants.reduce((acc, m) => max(acc, m), zero());
       Object.defineProperty(messages, id, { value: { model: variants[0].model, ...u }, enumerable: true, configurable: true, writable: true });
@@ -278,7 +307,7 @@ export function reduce(input) {
     const starts = timestamps('started_at'), ends = timestamps('last_at');
     // A main key's deltas each carry their own intervals: joined, one copy per distinct snapshot (a line written twice counts once).
     // Appended one by one: a spread of a very long interval list overflows the call stack.
-    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of s[field]) if (owns(s, field, iv)) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
+    const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of one.intervals(s, field)) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
       dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars,
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,

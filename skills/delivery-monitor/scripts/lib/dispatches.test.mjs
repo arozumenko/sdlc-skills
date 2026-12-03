@@ -274,6 +274,16 @@ test('a main-session message or interval counts once per session: a replay under
   assert.deepEqual(r.get(replay.dispatch_key).human, [iv]);
   assert.equal(r.get(other.dispatch_key).usage.model.input, 10, 'another session is not affected');
 });
+test('a replay after a lost cursor: agent time already recorded is subtracted, a human event counts by its time, a grown message keeps its maximum', () => {
+  const t = (m) => `2026-11-18T12:${String(m).padStart(2, '0')}:00.000Z`;
+  const first = keyed('claude:s:main.aaaa1111', { messages: { x: message(10) }, human: [[t(0), t(1)]], agent: [[t(0), t(1)]] });
+  const replay = keyed('claude:s:main.bbbb2222', { captured_at: t(30), messages: { x: message(20) }, human: [[t(1), t(1)], [t(1), t(5)]], agent: [[t(0), t(2)]] });
+  const r = reduce([replay, first]);
+  assert.equal(r.get(first.dispatch_key).usage.model.input, 20);
+  assert.equal(r.get(replay.dispatch_key).usage.model?.input ?? 0, 0);
+  assert.deepEqual(r.get(replay.dispatch_key).agent, [[t(1), t(2)]]);
+  assert.deepEqual(r.get(replay.dispatch_key).human, [[t(1), t(5)]]);
+});
 test('a Codex run counts once: a :none key still live beside the same thread\'s linked key is dropped', () => {
   const codex = (key) => keyed(key, { capture: 'codex-import', writer: { kind: 'cli', pid: 1 }, messages: { r: message(10) } });
   assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:t:toolu_1')]).keys()], ['codex:t:toolu_1']);
