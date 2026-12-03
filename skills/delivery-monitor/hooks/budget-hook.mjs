@@ -32,8 +32,8 @@ function withoutHeredocs(command) {
   for (const line of command.split('\n')) {
     if (end) { if (line.replace(/^\t+/, '') === end) end = null; continue; }
     kept.push(line);
-    const at = blank(line).indexOf('<<'), m = at < 0 ? null : /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(line.slice(at));
-    if (m) end = m[1] ?? m[2] ?? m[3];
+    const at = blank(line).indexOf('<<'), m = at < 0 ? null : /^<<-?\s*((?:[^\s;&|<>()'"]|'[^']*'|"[^"]*")+)/.exec(line.slice(at));
+    if (m) end = m[1].replace(/['"]/g, '');
   }
   return kept.join('\n');
 }
@@ -57,7 +57,7 @@ function codexLaunch(command) {
     }
     if (!sep) return null;
     if (sep[0] === '(') scopes.push([]); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
-    from = sep.index + sep[0].length; prev = sep[0];
+    from = sep.index + sep[0].length; if (words.length || sep[0] !== '\n') prev = sep[0];
   }
 }
 const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' && codexLaunch(payload.tool_input.command) !== null;
