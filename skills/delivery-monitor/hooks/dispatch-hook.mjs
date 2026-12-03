@@ -203,7 +203,8 @@ export function appendOrRevise(repo, rec, opts) { let r = rec; for (let k = 0; k
 // shape/kind folds into that reader's `malformed` bucket, so this writer never emits one.
 const DIAG_TAIL = 1024 * 1024;
 /** Bounded read: only the last 1 MiB of the diagnostics file is scanned (files can reach MBs), so "once" holds per (session, kind)
- * within that window — an entry older than the tail may be written again, never unboundedly. */
+ * within that window — an entry older than the tail may be written again, never unboundedly. `budget-check-unavailable` scans the
+ * whole file, so it is written at most once per session. */
 function alreadyDiagnosed(file, kind, session, agentId) {
   let fd; try { fd = openSync(file, 'r'); } catch { return false; }
   try {

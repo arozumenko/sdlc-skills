@@ -20,7 +20,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const LIB = readFileSync(join(__dirname, 'flowmap.js'), 'utf8');
 // flowmap.js is a CJS UMD; scripts/package.json pins { "type": "commonjs" } next
-// to it (as screen-specs/scripts and manual-qa/xlsx-reader/scripts do) so
+// to it (as screen-specs/scripts does) so
 // require() loads it correctly despite the repo root's { "type": "module" }.
 // LIB (the same source) is inlined into each generated page's <script>, so the
 // Node side and the browser side render off one file.
@@ -51,8 +51,8 @@ const spec = JSON.parse(readFileSync(specPath, 'utf8'));
 const setTitle = argv.includes('--title') ? argv[argv.indexOf('--title') + 1]
   : (spec.title || 'Flow maps');
 // Story layout writes into a flows/ subdir so it can sit next to build-screens.mjs's
-// screens/ output (and the future design-story hub's index.html) without a filename
-// collision. Flat (default) keeps writing straight to --out, unchanged.
+// screens/ and build-story.mjs's index.html without a filename collision. Flat
+// (default) writes straight to --out.
 const flowsDir = layout === 'story' ? join(outDir, 'flows') : outDir;
 if (!existsSync(flowsDir)) mkdirSync(flowsDir, { recursive: true });
 
