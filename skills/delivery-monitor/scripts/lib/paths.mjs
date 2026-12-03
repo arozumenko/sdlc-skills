@@ -28,7 +28,7 @@ export function resolveOwnerRepo(repo, run = null) {
   const top = g(at, 'rev-parse', '--show-toplevel')?.trim();
   let owner = at;
   if (top) {
-    // Git lists the main checkout first, even with --separate-git-dir; never guess from path spelling.
+    // Git lists the main checkout first; never guess from path spelling. (With --separate-git-dir it lists the git dir instead.)
     const listing = g(at, 'worktree', 'list', '--porcelain', '-z');
     const first = listing?.split('\0').find((v) => v.startsWith('worktree '))?.slice(9);
     if (!first || !isAbsolute(first)) throw cliError('USAGE', 'cannot resolve telemetry owner from git worktree list');

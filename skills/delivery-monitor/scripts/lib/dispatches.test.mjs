@@ -261,3 +261,21 @@ test('a codex key is admitted only as a codex import, and a claude key never as 
   for (const bad of [{ ...s, capture: 'hook' }, { ...s, dispatch_key: 'claude:thread-a:toolu_1', capture: 'codex-import' }, { ...s, dispatch_key: 'codex:thread-b:toolu_1' }, { ...s, dispatch_key: 'other:thread-a:toolu_1' }, { ...s, human: [] }])
     assert.throws(() => ingestDispatch(dir, bad), /SCHEMA-INVALID/, JSON.stringify(bad.dispatch_key));
 });
+const keyed = (key, overrides = {}) => { const [, session, agent_id] = key.split(':'); return snap({ dispatch_key: key, session, agent_id, ...overrides }); };
+test('a main-session message or interval counts once per session: a replay under a later plan key keeps it on the first key', () => {
+  const later = '2026-11-18T12:30:00.000Z', iv = [later, '2026-11-18T12:31:00.000Z'];
+  const first = keyed('claude:s:main.aaaa1111', { messages: { x: message(10) }, human: [[at, at]], agent: [] });
+  const replay = keyed('claude:s:main.bbbb2222', { captured_at: '2026-11-18T13:00:00.000Z', messages: { x: message(10), y: message(5) }, human: [[at, at], iv], agent: [] });
+  const other = keyed('claude:t:main.bbbb2222', { messages: { x: message(10) }, human: [[at, at]], agent: [] });
+  const r = reduce([replay, other, first]);
+  assert.equal(r.get(first.dispatch_key).usage.model.input, 10);
+  assert.deepEqual(Object.keys(r.get(replay.dispatch_key).messages), ['y']);
+  assert.equal(r.get(replay.dispatch_key).usage.model.input, 5);
+  assert.deepEqual(r.get(replay.dispatch_key).human, [iv]);
+  assert.equal(r.get(other.dispatch_key).usage.model.input, 10, 'another session is not affected');
+});
+test('a Codex run counts once: a :none key still live beside the same thread\'s linked key is dropped', () => {
+  const codex = (key) => keyed(key, { capture: 'codex-import', writer: { kind: 'cli', pid: 1 }, messages: { r: message(10) } });
+  assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:t:toolu_1')]).keys()], ['codex:t:toolu_1']);
+  assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:u:toolu_1')]).keys()].sort(), ['codex:t:none', 'codex:u:toolu_1']);
+});

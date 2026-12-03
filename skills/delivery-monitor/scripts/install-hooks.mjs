@@ -49,8 +49,10 @@ export function hookRel(target, root = skillRootOf()) {
  * inside a repository would otherwise resolve to that repository, and the install would write a project nobody named. */
 function explicitRepoProblem(dir) {
   if (!existsSync(dir)) return `--repo ${dir} does not exist`;
-  const top = gitTop(dir);
-  return top && top !== realpathSync(dir) ? `--repo ${dir} is inside the repository ${top}, not its root; pass the root` : null;
+  const top = gitTop(dir), real = realpathSync(dir);
+  if (top && top !== real) return `--repo ${dir} is inside the repository ${top}, not its root; pass the root`;
+  const owner = resolveOwnerRepo(dir);
+  return realpathSync(owner) !== real ? `--repo ${dir} belongs to ${owner} (a linked worktree or a submodule); run it there` : null;
 }
 
 const writeJson = (p, o) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify(o, null, 2)}\n`); };

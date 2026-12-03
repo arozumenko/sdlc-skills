@@ -33,9 +33,18 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 - `delivery-monitor`: a folder inside a git submodule (such as `.agents/telemetry`) now counts as the project that
   contains it. Before, a hook run from there looked for its plan in the submodule's git directory, found none, and
   could write a stray ledger under `.git/modules`.
-- `delivery-monitor`: the Codex launch detector now takes `codex exec` inside a subshell, after other commands on the
-  same line, and follows `$VAR` folders set in the command. A folder it cannot work out is recorded as unknown
-  instead of as a wrong path.
+- `delivery-monitor`: the Codex launch detector follows the command's shell structure: `codex exec` inside a subshell or
+  after other commands, a `cd` on an earlier line, `$VAR` folders set in the command and `$PWD`. Heredoc text is not a
+  launch. A folder it cannot work out is recorded as unknown instead of as a wrong path.
+- `delivery-monitor`: a run counts once in every total: a main-session message replayed under a second plan key, and a
+  Codex run left under both its `none` and its linked key, are counted on one key only.
+- `delivery-monitor`: install-hooks refuses an explicit `--repo` whose ledger belongs to another checkout (a linked
+  worktree or a submodule), instead of writing that checkout's settings.
+
+### Known limits
+
+- A Codex child imported while its parent rollout was unreadable keeps the parent's replayed responses (rare).
+- Hooks in a linked worktree of a `--separate-git-dir` repository are not supported.
 
 ## 0.3.1 - 2026-11-23
 

@@ -354,7 +354,9 @@ export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry }
     if (!payload?.session_id) return null;
     repo = resolveOwnerRepo(repo ?? ownerRepo(payload));
     if (!payload.transcript_path) throw new Error('Stop payload has no transcript_path');
-    return recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
+    const result = recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
+    if (result.skipped > 0) diagnose(repo, whoAmI(repo).slug, 'incomplete-transcript', payload, `${result.skipped} main-session transcript line(s) could not be read`, now);
+    return result;
   } catch (e) {
     try { const r = resolveOwnerRepo(repo ?? ownerRepo(payload ?? {})); diagnose(r, whoAmI(r).slug, 'main-session-capture-failed', payload ?? {}, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }
     return null;
