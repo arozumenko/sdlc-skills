@@ -239,7 +239,7 @@ test('L: a closed plan with an open epoch does not take a PR merged after it clo
 });
 
 const ghPrs = (prs) => (cmd, args) => (args[0] === 'repo' ? JSON.stringify({ defaultBranchRef: { name: 'main' } }) : JSON.stringify(prs));
-test('a truncated gh PR list whose oldest PR is newer than since → R1 and R9 "no data"', (t) => {
+test('a gh PR list cut at its limit → R1 and R9 "no data"', (t) => {
   const f = fixture(t);
   subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
   let query;
@@ -253,13 +253,19 @@ test('a truncated gh PR list whose oldest PR is newer than since → R1 and R9 "
   }
 });
 
-test('a full gh PR list that reaches back past since gives numbers', (t) => {
+test('a gh PR list at its limit gives "no data" even when one PR predates since: search results are not in merge order', (t) => {
   const f = fixture(t);
   subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
   const list = Array.from({ length: PR_LIMIT }, (_, k) => pr(5000 + k, k ? `chore/${k}` : 'feat/t1', { at: k === PR_LIMIT - 1 ? '2026-11-09T00:00:00Z' : '2026-11-15T00:00:00Z' }));
   const { rows } = f.assess({ prs: undefined, exec: ghPrs(list) });
-  assert.equal(rows.R1.denominator, PR_LIMIT - 1); assert.equal(rows.R1.numerator, 1);
-  assert.equal(rows.R9.numerator, 1); assert.equal(rows.R9.denominator, 1);
+  for (const r of ['R1', 'R9']) { assert.equal(rows[r].value, 'no data'); assert.match(rows[r].reason, /truncated/); }
+});
+
+test('a gh PR list under its limit gives numbers', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a1', ref: 'T1' }); done(f, 'T1');
+  const { rows } = f.assess({ prs: undefined, exec: ghPrs([pr(5000, 'feat/t1', { at: '2026-11-15T00:00:00Z' })]) });
+  assert.equal(rows.R1.numerator, 1); assert.equal(rows.R1.denominator, 1);
 });
 
 test('R2 and R7: a step with no recorded start is left out of the period and counted in the method', (t) => {

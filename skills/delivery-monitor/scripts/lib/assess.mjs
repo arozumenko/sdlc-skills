@@ -63,8 +63,8 @@ function profile(repo) {
 }
 
 /** The merged PRs: given (`prs`), from a JSON file (`prsJson`, the CLI's --prs-json), else `gh pr list` asked for PRs merged since
- * the period start. A gh failure gives "no data", and so does a list cut at gh's limit whose oldest PR is newer than `since`: the
- * period's PRs are then not all there, and a short P must never give a number. A file that cannot be read or parsed is a usage error. */
+ * the period start. A gh failure gives "no data", and so does a list at gh's limit: it may be cut, and a short P must never give a
+ * number. A file that cannot be read or parsed is a usage error. */
 function mergedPrs(repo, { prs, prsJson, exec, since }) {
   if (Array.isArray(prs)) return { prs, source: 'PR list given by the caller' };
   if (prsJson) {
@@ -76,12 +76,7 @@ function mergedPrs(repo, { prs, prsJson, exec, since }) {
   let list;
   try { list = readMergedPrs(repo, { exec, search }); }
   catch (e) { return { prs: null, reason: `gh unavailable: ${String(e.message).split('\n')[0]}` }; }
-  if (list.length >= PR_LIMIT) {
-    const merged = list.map((p) => Date.parse(p?.mergedAt)).filter(Number.isFinite), oldest = merged.length ? Math.min(...merged) : null;
-    if (!since || oldest == null || oldest > Date.parse(since)) {
-      return { prs: null, reason: `PR list truncated: gh returned ${list.length} PRs (its --limit ${PR_LIMIT})${oldest != null ? ` and the oldest was merged ${new Date(oldest).toISOString()}` : ''}, ${since ? 'after the period start' : 'and the period has no start'}; pass a complete list with --prs-json` };
-    }
-  }
+  if (list.length >= PR_LIMIT) return { prs: null, reason: `PR list truncated: gh returned ${list.length} PRs, its --limit ${PR_LIMIT}; pass a complete list with --prs-json` };
   return { prs: list, source: `gh pr list --state merged${search ? ` --search "${search}"` : ''}`, gh: true };
 }
 /** The default branch: the option, gh (only when gh gave the PRs), origin/HEAD, the one integration_ref every plan shares, else main. */
