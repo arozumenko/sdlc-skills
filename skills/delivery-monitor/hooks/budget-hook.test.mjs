@@ -434,6 +434,10 @@ test('the launch detector follows shell structure: heredoc text, the next comman
  assert.equal(cwd('codex exec "Build T" | tee -C /other'),'/base');
  assert.equal(cwd('cd /p/.worktrees/t4\ncodex exec "Build T"'),'/p/.worktrees/t4','a cd on an earlier line applies');
  assert.equal(cwd('(cd /elsewhere; make)\ncodex exec "Build T"'),'/base','a cd inside a closed subshell does not');
+ assert.equal(cwd('cd /other | cat\ncodex exec "Build T"'),'/base','nor a cd in a pipeline');
+ assert.equal(cwd('echo x | cd /other; codex exec "Build T"'),'/base');
+ assert.equal(codexLaunch("cat <<'123'\ncodex exec x\n123"),null,'any word is a heredoc delimiter');
+ assert.equal(codexLaunch('cat <<END.md\ncodex exec x\nEND.md'),null);
 });
 test('a launch from a folder inside the .agents/telemetry submodule records in the project ledger, and nothing under .git/modules',{skip:process.platform==='win32'},()=>{
  const f=fixture(),env={...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@x',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@x'};

@@ -22,7 +22,7 @@ async function loadEngine() {
 }
 /** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
  * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
- * each `cd` before it that is still in effect (not inside a closed subshell), then its own `-C`/`--cd`; `$NAME` comes from the
+ * each `cd` before it that is still in effect (not in a pipeline or a closed subshell), then its own `-C`/`--cd`; `$NAME` comes from the
  * command's `NAME=value` words, and a folder that starts with `$PWD` is kept for `launchCwd`. Any other `$` leaves it unknown (null). */
 const ASSIGN = /(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g, PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/;
 const blank = (s) => s.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length));
@@ -32,8 +32,8 @@ function withoutHeredocs(command) {
   for (const line of command.split('\n')) {
     if (end) { if (line.replace(/^\t+/, '') === end) end = null; continue; }
     kept.push(line);
-    const at = blank(line).indexOf('<<'), m = at < 0 ? null : /^<<-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(line.slice(at));
-    if (m) end = m[2];
+    const at = blank(line).indexOf('<<'), m = at < 0 ? null : /^<<-?\s*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(line.slice(at));
+    if (m) end = m[1] ?? m[2] ?? m[3];
   }
   return kept.join('\n');
 }
@@ -42,10 +42,11 @@ function codexLaunch(command) {
   for (const [, k, v] of text.matchAll(ASSIGN)) vars[k] = unquote(v);
   const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.replace(PWD, '').includes('$') ? null : d; };
   const scopes = [[]], SEP = /\n|;|&&|\|\||\||\(|\)/g;
-  for (let from = 0; ;) {
+  for (let from = 0, prev = null; ;) {
     const sep = SEP.exec(flat), words = text.slice(from, sep ? sep.index : text.length).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
     let i = 0; while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;
-    if (words[i] === 'cd' && words[i + 1]) scopes.at(-1).push(fold(words[i + 1]));
+    const piped = prev === '|' || sep?.[0] === '|';
+    if (words[i] === 'cd' && words[i + 1]) { if (!piped) scopes.at(-1).push(fold(words[i + 1])); }
     else if (words[i] === 'codex' && words[i + 1] === 'exec') {
       const dirs = scopes.flat();
       for (let j = i + 2; j < words.length; j++) {
@@ -56,7 +57,7 @@ function codexLaunch(command) {
     }
     if (!sep) return null;
     if (sep[0] === '(') scopes.push([]); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
-    from = sep.index + sep[0].length;
+    from = sep.index + sep[0].length; prev = sep[0];
   }
 }
 const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' && codexLaunch(payload.tool_input.command) !== null;
