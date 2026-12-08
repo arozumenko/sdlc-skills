@@ -27,7 +27,8 @@ function project(lines = Array.from({ length: 150 }, (_, i) => filler(i)).join('
 }
 const env = (p, extra = {}) => ({ ...process.env, CLAUDE_PROJECT_DIR: p.dir, TMPDIR: p.tmp, COPILOT_CLI: '', CODEX_HOOK: '', SDLC_HOOK_RAW: '', ...extra });
 const brief = (p, role, prompt, session = 's1', extra = {}) => execFileSync('bash', [BRIEF], { input: JSON.stringify({ session_id: session, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { subagent_type: role, description: 'x', prompt } }), env: env(p, extra), encoding: 'utf8' });
-const start = (p, role = 'js-dev', session = 's1', extra = {}) => JSON.parse(execFileSync('bash', [START], { input: JSON.stringify({ session_id: session, agent_type: role }), env: env(p, extra), encoding: 'utf8' })).hookSpecificOutput.additionalContext;
+// Run in the project, as Codex does: under Codex the hooks ignore CLAUDE_PROJECT_DIR.
+const start = (p, role = 'js-dev', session = 's1', extra = {}) => JSON.parse(execFileSync('bash', [START], { cwd: p.dir, input: JSON.stringify({ session_id: session, agent_type: role }), env: env(p, extra), encoding: 'utf8' })).hookSpecificOutput.additionalContext;
 const root = (p) => join(p.tmp, `sdlc-skills-briefs-${UID}`);
 function spoolDirs(p) {
   const r = root(p); const out = [];
