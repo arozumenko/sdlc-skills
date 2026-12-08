@@ -68,6 +68,19 @@ for (const [host, flag] of [['Copilot CLI', 'COPILOT_CLI'], ['VS Code Copilot Ch
   });
 }
 
+// Codex runs hooks in the session's directory and names the agent with underscores
+// (it rejects hyphens); the role's files keep the hyphenated id.
+for (const env of [{ CODEX_HOOK: '1' }, { PLUGIN_ROOT: '/plugin' }]) {
+  test(`Codex (${Object.keys(env)[0]}): agent-start maps an underscore name to the role and ignores a stale CLAUDE_PROJECT_DIR`, () => {
+    const p = projects();
+    try {
+      const out = run('agent-start', { root: p.root, cwd: p.own, payload: { agent_type: 'qa_engineer' }, env: { ...env, CLAUDE_PROJECT_DIR: p.other } });
+      assert.match(out, /sentinel-own/);
+      assert.doesNotMatch(out, /sentinel-other/);
+    } finally { rmSync(p.root, { recursive: true, force: true }); }
+  });
+}
+
 test('Copilot CLI without COPILOT_PROJECT_DIR falls back to the working directory, not CLAUDE_PROJECT_DIR', () => {
   const p = projects();
   try {

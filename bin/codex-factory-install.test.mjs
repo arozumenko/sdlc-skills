@@ -56,6 +56,21 @@ test("a factory-owned skill is enabled in the installed Codex agent", () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// Codex 0.174 rejects hyphens in an agent name and fails a spawn on a model the
+// account lacks: the name uses underscores, no model is pinned, and the file
+// keeps the role id. The role text defers to the project's own rules.
+test("an installed Codex agent has an underscore name, no model line, and defers to project rules", () => {
+  const { root, proj, env } = sandbox();
+  try {
+    const r = install(join(REPO, "bin/init.mjs"), proj, env, "--factory", "security-testing");
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const toml = readFileSync(join(proj, ".codex/agents/security-lead.toml"), "utf8");
+    assert.match(toml, /^name = "security_lead"$/m);
+    assert.doesNotMatch(toml, /^model\s*=/m);
+    assert.match(toml, /^developer_instructions = '''\nThe project's AGENTS\.md and CLAUDE\.md, and your task brief, take precedence/m);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Enablement follows what is on disk, not what the package ships: an agent can
 // be installed without the skills it declares.
 test("a declared skill that is not installed is not enabled", () => {
