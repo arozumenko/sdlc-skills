@@ -45,6 +45,8 @@ if [ -z "$agent" ]; then
   done
 fi
 [ -n "$agent" ] || exit 0
+# Codex agent names use underscores (hyphens are rejected); role files use the hyphenated id.
+is_codex && agent="${agent//_/-}"
 
 # The brief agent-brief saved for this dispatch (Claude Code only), used to pick the
 # MEMORY.md lines that match the task when the index is over budget. Consumed even

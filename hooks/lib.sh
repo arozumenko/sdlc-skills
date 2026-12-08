@@ -767,10 +767,14 @@ resolve_cli_session_agent() {
 # Under Copilot (same markers as refresh_shared_instructions: COPILOT_CLI /
 # SDLC_VSCODE) CLAUDE_PROJECT_DIR is ignored: a Copilot session started from a
 # Claude Code terminal inherits it, and it names that OTHER project — session-start
-# would then write and delete .github/instructions/ files there.
+# would then write and delete .github/instructions/ files there. Codex runs its
+# hooks in the session's directory and sets no project variable, so under Codex
+# the inherited CLAUDE_PROJECT_DIR is ignored the same way.
 hook_project_dir() {
   if [ -n "${COPILOT_CLI:-}${SDLC_VSCODE:-}" ]; then
     printf '%s' "${COPILOT_PROJECT_DIR:-$PWD}"
+  elif is_codex; then
+    printf '%s' "$PWD"
   else
     printf '%s' "${CLAUDE_PROJECT_DIR:-${COPILOT_PROJECT_DIR:-$PWD}}"
   fi

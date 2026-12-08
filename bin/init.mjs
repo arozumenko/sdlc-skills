@@ -112,18 +112,6 @@ const COPILOT_MODEL_NAMES = {
   haiku: "Claude Haiku 4.5",
 };
 
-// Codex is an OpenAI host, so a Claude model (alias or dashed id) is unusable
-// there. The Codex flatten path ignores the authored `model:` tier and assigns
-// each role a concrete Codex (GPT) model BY NAME; any role not listed gets the
-// lightweight default. Tune here when the roster or the Codex lineup changes.
-const CODEX_MODELS = {
-  scout: "gpt-5.5",
-  "test-automation-lead": "gpt-5.4",
-  "project-manager": "gpt-5.4",
-  "test-run-lead": "gpt-5.4",
-};
-const CODEX_MODEL_DEFAULT = "gpt-5.4-mini";
-
 // ---------------------------------------------------------------------------
 // Catalog discovery — read the agents/ and skills/ dirs at the repo root so
 // the installer stays correct as content is added or removed. No hardcoded
@@ -2630,6 +2618,8 @@ function tomlMultiline(s) {
 
 // `canEnable(id)` decides which of the agent's `skills:` entries get a
 // [[skills.config]] block (see writeCodexAgent).
+const CODEX_PRECEDENCE = "The project's AGENTS.md and CLAUDE.md, and your task brief, take precedence over these role instructions.";
+
 function transformAgentForCodex(agentText, soulText, name, canEnable) {
   const fm = agentText.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/m);
   const frontmatter = fm ? fm[1] : "";
@@ -2637,11 +2627,8 @@ function transformAgentForCodex(agentText, soulText, name, canEnable) {
 
   const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
   const description = descMatch ? descMatch[1].trim().replace(/^["']|["']$/g, "") : `${name} agent`;
-  // The authored `model:` is a Claude tier (sonnet/opus/haiku) — unusable on
-  // Codex (an OpenAI host) — so it's ignored: assign the role's Codex model by
-  // name, defaulting any unlisted role to the lightweight tier. Every Codex
-  // agent therefore ships a concrete, valid model id.
-  const model = CODEX_MODELS[name] ?? CODEX_MODEL_DEFAULT;
+  // The authored `model:` is a Claude tier, unusable on Codex. No `model` line is
+  // written: the agent runs on the caller's model, which the account is sure to have.
 
   // Inline SOUL.md as a persona section (Codex has no sibling-file mechanism),
   // mirroring Copilot's inline soul mode; drop the now-stale "Read SOUL.md in
@@ -2655,8 +2642,9 @@ function transformAgentForCodex(agentText, soulText, name, canEnable) {
     body = body.replace(/\s+$/, "") + "\n\n---\n\n## Persona\n\n" + soulBody;
   }
 
-  const lines = [`name = ${tomlBasicString(name)}`, `description = ${tomlBasicString(description)}`];
-  if (model) lines.push(`model = ${tomlBasicString(model)}`);
+  // Codex rejects hyphens in an agent name; the file keeps the role id, and the
+  // agent-start hook maps the name back to it.
+  const lines = [`name = ${tomlBasicString(name.replace(/-/g, "_"))}`, `description = ${tomlBasicString(description)}`];
   // Re-emit the agent's context declaration as comments — frontmatter dies in
   // the TOML transform, but the hook-roster generator reads the INSTALLED
   // file, so the declaration must ride along (agentContextConfig, toml mode).
@@ -2664,7 +2652,8 @@ function transformAgentForCodex(agentText, soulText, name, canEnable) {
     const m = frontmatter.match(new RegExp(`^${key}:\\s*(.+)$`, "m"));
     if (m) lines.push(`# ${key}: ${m[1].trim().replace(/^["']|["']$/g, "")}`);
   }
-  lines.push("", `developer_instructions = ${tomlMultiline(body.trim())}`);
+  body = CODEX_PRECEDENCE + "\n\n" + body.trim();
+  lines.push("", `developer_instructions = ${tomlMultiline(body)}`);
 
   // Enable only the `skills:` list — the standing-context set. On-demand
   // skills are installed under .codex/skills/ but not enabled here; the
