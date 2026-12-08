@@ -1,9 +1,24 @@
 {
-  "generatedFrom": "4e288e4e7e17",
+  "generatedFrom": "7b89a1bfdac4",
   "versions": [
     {
-      "commit": "60f848b03318",
-      "date": "2026-11-21",
+      "commit": "7b89a1bfdac4",
+      "date": "2026-12-08",
+      "files": {
+        "run-hook.cmd": "c0e0e5e99146de1a5b791e9b6095d7ed3aba42624bddc94c15f0bcc7509cb41a",
+        "session-start": "ccda0948529e4e84df2cbf35b940af93e74cf01f89c4ffd31e66bdd2381771bf",
+        "agent-start": "2a3953ff370b200aae154cca3d9ea5f75bea10600fe088b1518326a7e92c5d2a",
+        "agent-brief": "f0b08cb6c6cf3dc8e9458ec6f8d180e92c7cb0d0f0025917409082ed9f1c766d",
+        "lib.sh": "f0de8f7156df1c755296f95e930951a8cd46b57306e92920add40827894a355b"
+      },
+      "defaultBudget": {
+        "copilot": 10240,
+        "claude": 9000
+      }
+    },
+    {
+      "commit": "60b907a8e971",
+      "date": "2026-11-22",
       "files": {
         "run-hook.cmd": "c0e0e5e99146de1a5b791e9b6095d7ed3aba42624bddc94c15f0bcc7509cb41a",
         "session-start": "ccda0948529e4e84df2cbf35b940af93e74cf01f89c4ffd31e66bdd2381771bf",
