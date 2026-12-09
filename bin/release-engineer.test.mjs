@@ -156,7 +156,10 @@ test('standalone Dora installs native agent formats, persona and workflow assets
       assert.match(installed, /Dora/);
       for (const id of workflows) assert.ok(installed.includes(id), `${path} lost ${id} routing`);
     }
-    for (const host of ['.claude', '.cursor', '.windsurf', '.github', '.codex']) {
+    // Codex reads the Claude copy when the Claude target has one.
+    assert.ok(!existsSync(join(dir, '.codex/skills/release-planning')));
+    assert.ok(readFileSync(join(dir, '.codex/agents/release-engineer.toml'), 'utf8').includes('Skills you load on demand are in `.claude/skills/<id>/SKILL.md`.'));
+    for (const host of ['.claude', '.cursor', '.windsurf', '.github']) {
       assertReleaseContracts(id => readFileSync(join(dir, host, 'skills', id, 'SKILL.md'), 'utf8'));
       assert.ok(existsSync(join(dir, host, 'skills/release-planning/templates/release-record.md')));
       assert.ok(existsSync(join(dir, host, 'skills/release-planning/references/platforms.md')));
