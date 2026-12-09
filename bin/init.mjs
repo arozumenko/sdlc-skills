@@ -1678,6 +1678,7 @@ function installExternalSkill(entry, targetDir, useSymlink, update) {
   } else if (entry.subdir) {
     skillName = basename(entry.subdir);
   }
+  if (codexUsesClaudeSkill(targetDir, skillName)) return { status: "shared", name: skillName };
   const skillsDir = join(CWD, targetDir, "skills");
   mkdirSync(skillsDir, { recursive: true });
   const dest = join(skillsDir, skillName);
@@ -2135,6 +2136,7 @@ function copyItem(kind, name, target, update, registry, srcRoot = PKG_ROOT) {
     return writeCodexAgent(src, name, target.dir, update);
   }
 
+  if (kind === "skills" && codexUsesClaudeSkill(target.dir, name)) return { status: "shared" };
   const dest = join(CWD, target.dir, kind, name);
   if (entryAt(dest) && !update) return { status: "exists", dest };
   const isInstallerOutput = () =>
@@ -2616,11 +2618,20 @@ function tomlMultiline(s) {
   return '"""\n' + body.replace(/\\/g, "\\\\").replace(/"""/g, '\\"\\"\\"') + '\n"""';
 }
 
-// `canEnable(id)` decides which of the agent's `skills:` entries get a
-// [[skills.config]] block (see writeCodexAgent).
+// A skill the Claude target already has is not copied again for Codex: the
+// Codex agents point at the Claude copy. TARGETS lists claude before codex, so
+// in a run with both the Claude copy is on disk first.
+const claudeSkillFile = (id) => `.claude/skills/${id}/SKILL.md`;
+// Codex enables only the `skills:` list, so on-demand skills kept in the Claude
+// copy need a pointer in the instructions.
+const CODEX_CLAUDE_SKILLS = "Skills you load on demand are in `.claude/skills/<id>/SKILL.md`.";
+const codexUsesClaudeSkill = (targetDir, id) => targetDir === ".codex" && existsSync(join(CWD, claudeSkillFile(id)));
+
+// `skillPath(id)` gives the SKILL.md path for each of the agent's `skills:`
+// entries that gets a [[skills.config]] block, or null (see writeCodexAgent).
 const CODEX_PRECEDENCE = "The project's AGENTS.md and CLAUDE.md, and your task brief, take precedence over these role instructions.";
 
-function transformAgentForCodex(agentText, soulText, name, canEnable) {
+function transformAgentForCodex(agentText, soulText, name, skillPath) {
   const fm = agentText.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/m);
   const frontmatter = fm ? fm[1] : "";
   let body = fm ? agentText.slice(fm.index + fm[0].length) : agentText;
@@ -2652,15 +2663,17 @@ function transformAgentForCodex(agentText, soulText, name, canEnable) {
     const m = frontmatter.match(new RegExp(`^${key}:\\s*(.+)$`, "m"));
     if (m) lines.push(`# ${key}: ${m[1].trim().replace(/^["']|["']$/g, "")}`);
   }
-  body = CODEX_PRECEDENCE + "\n\n" + body.trim();
+  const { preload, onDemand } = parseAgentSkillSplit(agentText);
+  const shared = onDemand.some((id) => skillPath(id)?.startsWith(".claude/"));
+  body = CODEX_PRECEDENCE + (shared ? " " + CODEX_CLAUDE_SKILLS : "") + "\n\n" + body.trim();
   lines.push("", `developer_instructions = ${tomlMultiline(body)}`);
 
   // Enable only the `skills:` list — the standing-context set. On-demand
-  // skills are installed under .codex/skills/ but not enabled here; the
-  // agent body's prose points at them when they apply.
-  const skills = parseAgentSkillSplit(agentText).preload.filter(canEnable);
-  for (const id of skills) {
-    lines.push("", "[[skills.config]]", `path = ${tomlBasicString(`.codex/skills/${id}/SKILL.md`)}`, "enabled = true");
+  // skills are installed but not enabled here; the agent body's prose points
+  // at them when they apply.
+  for (const id of preload) {
+    const path = skillPath(id);
+    if (path) lines.push("", "[[skills.config]]", `path = ${tomlBasicString(path)}`, "enabled = true");
   }
   return lines.join("\n") + "\n";
 }
@@ -2675,7 +2688,7 @@ const codexAgentSources = new Map();
 // disk, so the enablement matches what is installed.
 function finalizeCodexAgents() {
   for (const [dest, b] of codexAgentSources) {
-    writeFileSync(dest, transformAgentForCodex(b.agentText, b.soulText, b.name, b.canEnable));
+    writeFileSync(dest, transformAgentForCodex(b.agentText, b.soulText, b.name, b.skillPath));
   }
 }
 
@@ -2691,19 +2704,24 @@ function writeCodexAgent(src, name, targetDir, update) {
   // Enabled: a skill the package ships for this agent whose SKILL.md is on
   // disk in this project. An agent can be installed without its skills, and
   // an enabled path that does not exist is a broken reference.
-  const canEnable = (id) =>
-    skillRoots.some((root) => existsSync(join(root, id))) &&
-    existsSync(join(CWD, targetDir, "skills", id, "SKILL.md"));
+  const skillPath = (id) => {
+    if (!skillRoots.some((root) => existsSync(join(root, id)))) return null;
+    if (codexUsesClaudeSkill(targetDir, id)) return claudeSkillFile(id);
+    const own = `${targetDir}/skills/${id}/SKILL.md`;
+    return existsSync(join(CWD, own)) ? own : null;
+  };
   const agentText = readFileSync(agentFile, "utf8");
   const soulText = existsSync(soulFile) ? readFileSync(soulFile, "utf8") : null;
-  const toml = transformAgentForCodex(agentText, soulText, name, canEnable);
+  const toml = transformAgentForCodex(agentText, soulText, name, skillPath);
   // finalizeCodexAgents rebuilds the .toml from the overlaid AGENT.md text;
   // that form is the installer's own too.
   const overlay = agentOverlaysThisRun.get(name);
   const overlaidText = overlay ? applySkillOverlayToText(agentText, overlay) : null;
+  // A .toml written before the skills moved to the Claude copy is ours too.
+  const samePaths = (t) => t.replaceAll('path = ".claude/skills/', 'path = ".codex/skills/').replace(" " + CODEX_CLAUDE_SKILLS, "");
   const isInstallerOutput = () => {
-    const text = readFileSync(dest, "utf8");
-    return text === toml || (overlaidText !== null && text === transformAgentForCodex(overlaidText, soulText, name, canEnable));
+    const text = samePaths(readFileSync(dest, "utf8"));
+    return text === samePaths(toml) || (overlaidText !== null && text === samePaths(transformAgentForCodex(overlaidText, soulText, name, skillPath)));
   };
   if (update && !mayReplaceOnUpdate(dest, `agent  ${name}`, isInstallerOutput))
     return { status: "exists", dest };
@@ -2712,7 +2730,7 @@ function writeCodexAgent(src, name, targetDir, update) {
   writtenThisRun.add(dest);
   // Only an agent written in this run is finalized: a kept one is not listed
   // here, so finalizeCodexAgents leaves it as the user has it.
-  codexAgentSources.set(dest, { agentText, soulText, name, canEnable });
+  codexAgentSources.set(dest, { agentText, soulText, name, skillPath });
   return { status: "installed", dest };
 }
 
@@ -3658,6 +3676,8 @@ async function main() {
         } else if (r.status === "exists") {
           console.log(`      — skill  ${name} (${existsNote("skills", name)})`);
           skipped++;
+        } else if (r.status === "shared") {
+          console.log(`      — skill  ${name} (uses the .claude/skills copy)`);
         } else {
           console.log(`      ! skill  ${name} (missing in factory)`);
         }
@@ -3678,6 +3698,7 @@ async function main() {
       const res = copyItem("skills", r.name, t, args.update, catalog.registry, r.dir);
       if (res.status === "installed") { console.log(`      ✓ skill  ${r.name}`); installed++; }
       else if (res.status === "exists") { console.log(`      — skill  ${r.name} (${existsNote("skills", r.name)})`); skipped++; }
+      else if (res.status === "shared") console.log(`      — skill  ${r.name} (uses the .claude/skills copy)`);
       else { console.log(`      ! skill  ${r.name} (missing)`); }
     }
     for (const entry of externalSkills) {
@@ -3688,6 +3709,8 @@ async function main() {
       } else if (r.status === "exists") {
         console.log(`      — skill  ${r.name} (exists; use --update)`);
         skipped++;
+      } else if (r.status === "shared") {
+        console.log(`      — skill  ${r.name} (uses the .claude/skills copy)`);
       } else {
         console.log(`      ! skill  ${entry.id} (external fetch failed)`);
       }

@@ -114,3 +114,31 @@ test("a skill overlay reaches the installed Codex agent", () => {
     assert.equal(readFileSync(join(proj, ".codex/agents/worker.toml"), "utf8"), worker);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// With the Claude target installed, Codex agents read the Claude copy of a skill
+// instead of a second copy under .codex/skills/.
+test("Codex agents use the .claude/skills copy when the Claude target has it", () => {
+  const { root, proj, env } = sandbox();
+  const run = (...args) => spawnSync(process.execPath, [join(REPO, "bin/init.mjs"), "init", "--factory", "security-testing", ...args, "--yes"], { cwd: proj, env, encoding: "utf8" });
+  const paths = () => [...readFileSync(join(proj, ".codex/agents/security-lead.toml"), "utf8").matchAll(/^path = "([^"]+)"$/gm)].map((m) => m[1]);
+  try {
+    let r = run("--target", "codex");
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.deepEqual(paths(), [".codex/skills/memory/SKILL.md", ".codex/skills/security-engagement/SKILL.md"]);
+    r = run("--target", "claude");
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    // An update replaces the .toml that points at .codex/skills: it is still the installer's own.
+    r = run("--target", "codex", "--update");
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.deepEqual(paths(), [".claude/skills/memory/SKILL.md", ".claude/skills/security-engagement/SKILL.md"]);
+
+    const fresh = sandbox();
+    try {
+      r = spawnSync(process.execPath, [join(REPO, "bin/init.mjs"), "init", "--factory", "security-testing", "--target", "claude,codex", "--yes"], { cwd: fresh.proj, env: fresh.env, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr + r.stdout);
+      assert.ok(existsSync(join(fresh.proj, ".claude/skills/security-engagement/SKILL.md")));
+      assert.ok(!existsSync(join(fresh.proj, ".codex/skills/security-engagement")));
+      assert.match(readFileSync(join(fresh.proj, ".codex/agents/security-lead.toml"), "utf8"), /^path = "\.claude\/skills\/security-engagement\/SKILL\.md"$/m);
+    } finally { rmSync(fresh.root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

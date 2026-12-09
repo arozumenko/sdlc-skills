@@ -169,7 +169,7 @@ Two install paths:
   - **Codex** → writes `.codex/hooks.json` (Claude-shaped SessionStart +
     SubagentStart; the command sets `CODEX_HOOK=1` so the script emits the
     `hookSpecificOutput` shape for a non-plugin project install). Codex agents
-    install as `.codex/agents/<name>.toml`; skills to `.codex/skills/`.
+    install as `.codex/agents/<name>.toml`; skills to `.codex/skills/`, except a skill the Claude target already has, which the Codex agents read from `.claude/skills/`.
   - **Windsurf** → skipped (no documented hook API).
 
 **Kiro** isn't a CLI install target — paste the `hooks-kiro.json` snippet into
