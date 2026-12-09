@@ -286,7 +286,16 @@ target:
   nothing known; a context budget above Claude Code's 10,000-character limit is a risk;
 - **payload**: an estimate of each role's memory and docs against that budget;
 - **drift**: copied skills that differ from this package;
-- **delivery-monitor**: its hooks (on by default) and telemetry state, when installed.
+- **delivery-monitor**: its hooks (on by default) and telemetry state, when installed;
+- **codex**: whether Codex trusts this exact project directory (read from
+  `$CODEX_HOME/config.toml`, default `~/.codex`), and whether `AGENTS.md` is over
+  Codex's read limit (32768 bytes unless `project_doc_max_bytes` is set).
+
+Codex ignores a project's `.codex/` (agents, hooks, config) until you trust the
+project: accept Codex's prompt, or run `codex exec --trust` once in it. A trust
+entry for a parent directory does not count. Codex then asks you to approve each
+hook once; until you do, the hook does not run. The doctor does not check hook
+approvals.
 
 The delivery-monitor telemetry reads are not yet symlink-hardened the way the
 other checks' file reads are (planned for a later iteration).
