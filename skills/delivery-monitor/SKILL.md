@@ -171,6 +171,7 @@ lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `
 `BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile limits for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
 `budgetSessionUsd` (250) per main-session segment. `report --assess` checks them; nothing at runtime does (the guard refuses only on a plan task range). The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
+`report --assess` leaves housekeeping PRs out of R1 and R9: a title starting with `chore`, `docs` or `ci` (then `:` or `(`) that no done event names. A project adds its own title types with `housekeepingTypes` in the profile, for example `["board"]`.
 Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced
 only by a rename; one that does not parse is treated as absent and the dispatch is evaluated again.
 

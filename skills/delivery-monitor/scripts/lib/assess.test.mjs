@@ -298,6 +298,7 @@ test('R8: the plan-range bucket is the best-effort guard, never "enforced at run
 
 test('R1: a "chore(skills): …" PR with no linked plan item is left out of P and listed as housekeeping', (t) => {
   const f = fixture(t);
+  writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ housekeepingTypes: ['board'] }));
   subagent(f, { agent: 'a1', ref: 'T1' });
   done(f, 'T1');
   const { R1, R9 } = f.assess({ prs: [pr(1, 'feat/t1'), pr(9, 'x/b', { title: 'chore(skills): tidy' }), pr(5, 'x/a', { title: 'Board: sync' })] }).rows;
@@ -306,7 +307,7 @@ test('R1: a "chore(skills): …" PR with no linked plan item is left out of P an
   assert.deepEqual(R1.housekeeping.map((h) => h.pr), [5, 9]);
   assert.deepEqual(Object.keys(R1.housekeeping[0]).sort(), ['head', 'merged_at', 'pr', 'title', 'url']);
   assert.deepEqual(R9.housekeeping, R1.housekeeping);
-  assert.match(R1.method, /; left out of P: 2 housekeeping PRs \(title type board, chore, ledgers, tokenomics, docs or ci, and no done event names it\); dropped from P:/);
+  assert.match(R1.method, /; left out of P: 2 housekeeping PRs \(title type chore, docs, ci or board, and no done event names it\); dropped from P:/);
 });
 
 test('R1: a "chore: …" PR named by a done event stays in P', (t) => {
@@ -321,6 +322,7 @@ test('R1: a "chore: …" PR named by a done event stays in P', (t) => {
 
 test('R1: a "board: … T1.1" PR linked only by its title ref is left out as housekeeping and is not in L', (t) => {
   const f = fixture(t);
+  writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ housekeepingTypes: ['board'] }));
   f.run.items.find((i) => i.item_id === id('T1')).ref = 'T1.1'; saveRun(f.repo, f.run);
   done(f, 'T1');
   const { R1, R9 } = f.assess({ prs: [pr(1, 'x/1', { title: 'board: T1.1 stopped re-attach step' }), pr(2, 'feat/t1', { title: 'board: other' })] }).rows;
@@ -331,11 +333,28 @@ test('R1: a "board: … T1.1" PR linked only by its title ref is left out as hou
 
 test('R1: housekeeping titles match case-insensitively; "choreography:", "fix(chore):" and an untitled PR do not match', (t) => {
   const f = fixture(t);
+  writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ housekeepingTypes: ['board', 'ledgers', 'tokenomics'] }));
   const bad = [pr(2, 'x/2', { title: 'choreography: x' }), pr(3, 'x/3', { title: 'fix(chore): x' }), pr(4, 'x/4', { title: 'fix: chore stuff' }), pr(5, 'x/5', { title: 'chore x' }), { ...pr(6, 'x/6'), title: null }, { ...pr(7, 'x/7'), title: 42 }];
   const good = ['Board: x', 'ledgers(push-speed): x', 'docs(qa-brief): x', 'TOKENOMICS: x', 'ci: x', 'chore: x'].map((title, i) => pr(20 + i, `y/${i}`, { title }));
   const { R1 } = f.assess({ prs: [...bad, ...good] }).rows;
   assert.deepEqual(R1.housekeeping.map((h) => h.pr), [20, 21, 22, 23, 24, 25]);
   assert.equal(R1.denominator, 6);
+});
+
+test('R1: with no profile types, only chore, docs and ci are housekeeping; a "board:" PR stays in P', (t) => {
+  const f = fixture(t);
+  const { R1 } = f.assess({ prs: [pr(1, 'x/1', { title: 'board: sync' }), pr(2, 'x/2', { title: 'tokenomics: x' }), pr(3, 'x/3', { title: 'docs: y' })] }).rows;
+  assert.deepEqual(R1.housekeeping.map((h) => h.pr), [3]);
+  assert.equal(R1.denominator, 2);
+  assert.match(R1.method, /\(title type chore, docs or ci, and no done event names it\)/);
+});
+
+test('R1: a profile housekeepingTypes that is not a list of words is refused', (t) => {
+  for (const bad of ['board', [''], ['a b'], [3], ['x|y']]) {
+    const f = fixture(t);
+    writeFileSync(join(deliveryDir(f.repo), 'profile.json'), JSON.stringify({ housekeepingTypes: bad }));
+    assert.throws(() => f.assess({ prs: [pr(1, 'x/1')] }), (e) => e.code === 'USAGE' && /housekeepingTypes/.test(e.message), JSON.stringify(bad));
+  }
 });
 
 test('R1: every PR housekeeping → no value with the housekeeping reason', (t) => {

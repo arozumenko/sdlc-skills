@@ -10,7 +10,8 @@
 //       source_epoch (and close, for a closed plan) covers the merge. gh is asked for PRs merged since the period start; a list
 //       cut at gh's limit that does not reach back to it makes R1 and R9 "no data".
 //       A mission is done when its own done event exists, or it has a non-cancelled task and every such task is done.
-//   Housekeeping = a PR in P whose title starts with a type word (HOUSEKEEPING_TYPES, then `:` or `(`) and that no done event
+//   Housekeeping = a PR in P whose title starts with a type word (HOUSEKEEPING_TYPES plus the profile's housekeepingTypes, then
+//       `:` or `(`) and that no done event
 //       names (meta.pr or git_sha). One linked only by branch or title is housekeeping too. It is left out of P, so out of R1's
 //       denominator, L and R9.
 //   A = L with at least one recorded step on the PR's own item (a mission PR: the mission and its tasks) that carries a model and
@@ -34,9 +35,14 @@ import { taskCosts, taskKey } from './task-costs.mjs';
 import { coverage } from './transcript-backfill.mjs';
 
 export const NO_DATA = 'no data';
-export const HOUSEKEEPING_TYPES = ['board', 'chore', 'ledgers', 'tokenomics', 'docs', 'ci'];
-const HOUSEKEEPING_TITLE = new RegExp(`^(?:${HOUSEKEEPING_TYPES.join('|')})[:(]`, 'i');
-const isHousekeeping = (title) => typeof title === 'string' && HOUSEKEEPING_TITLE.test(title);
+export const HOUSEKEEPING_TYPES = ['chore', 'docs', 'ci'];
+export const HOUSEKEEPING_TYPE = /^[a-z][a-z0-9-]*$/i;
+/** The default types plus a project's own (`housekeepingTypes` in profile.json), each once, lower-cased. */
+export function housekeepingTypes(prof) {
+  const extra = prof?.housekeepingTypes ?? [];
+  if (!Array.isArray(extra) || !extra.every((t) => typeof t === 'string' && HOUSEKEEPING_TYPE.test(t))) throw cliError('USAGE', 'profile.json: housekeepingTypes must be an array of words (letters, digits, -)');
+  return [...new Set([...HOUSEKEEPING_TYPES, ...extra].map((t) => t.toLowerCase()))];
+}
 export const DELIVERABLE_METHOD = 'deliverable = PR merged into the default branch (EPAM does not define deliverable)';
 export const BUDGET_METHOD = 'budget in USD = tokens × list price per model and token kind';
 const COUNTERS = ['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read'];
@@ -139,6 +145,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const tc = taskCosts(repo, { resolved, enriched: doc });
   const { runs } = loadRunsChecked(repo);
   const prof = profile(repo); // its own USAGE when unreadable
+  const hkTypes = housekeepingTypes(prof), hkTitle = new RegExp(`^(?:${hkTypes.join('|')})[:(]`, 'i');
+  const isHousekeeping = (title) => typeof title === 'string' && hkTitle.test(title);
   let limits; try { limits = stepLimits(prof); } catch (e) { throw cliError('USAGE', `profile.json: ${e.message} (must be a positive number of USD)`); }
   const own = stepOwnership({ runs, resolved, doc, tc }), { byRun, itemOf, spendKey, tcKey, launches } = own;
   const crossedKeys = new Set(resolved.active.filter((o) => BUDGET_EVENTS.includes(o.event)).map((o) => o.source_record_id));
@@ -276,7 +284,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     }
     housekeeping.sort((a, b) => a.pr - b.pr);
     const inP = P.length - housekeeping.length;
-    const housekeepingNote = `; left out of P: ${housekeeping.length} housekeeping PRs (title type ${HOUSEKEEPING_TYPES.slice(0, -1).join(', ')} or ${HOUSEKEEPING_TYPES.at(-1)}, and no done event names it)`;
+    const housekeepingNote = `; left out of P: ${housekeeping.length} housekeeping PRs (title type ${hkTypes.slice(0, -1).join(', ')} or ${hkTypes.at(-1)}, and no done event names it)`;
     const prSource = [got.source, `default branch ${branch.name} (${branch.source})`];
     const emptyP = P.length ? `every PR merged into ${branch.name} in the period is housekeeping` : `no PR merged into ${branch.name} in the period`;
     R1 = { value: share(A.length, inP), numerator: A.length, denominator: inP,
