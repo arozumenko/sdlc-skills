@@ -28,6 +28,12 @@ test('profile set accepts positive ordered multipliers and rejects bad types, ze
  writeFileSync(join(r,'profile.json'),JSON.stringify(value));const out=await cli(r,['profile','set','--from','profile.json']);assert.equal(out.code,value.budgetHardMultiplier===4?0:2,out.stderr);
  }
 });
+test('profile set accepts housekeepingTypes as a list of words and rejects anything else',async()=>{
+ const r=repo();
+ for(const [value,code] of [[{housekeepingTypes:['board','ledgers']},0],[{housekeepingTypes:[]},0],[{housekeepingTypes:'board'},2],[{housekeepingTypes:['a b']},2],[{housekeepingTypes:['x|y']},2]]) {
+ writeFileSync(join(r,'profile.json'),JSON.stringify(value));const out=await cli(r,['profile','set','--from','profile.json']);assert.equal(out.code,code,`${JSON.stringify(value)} ${out.stderr}`);
+ }
+});
 test('coverage excludes Codex even with an open USD task owner; totals conserve USD',()=>{
  const runs=[{run:'x/r',status:'open',items:[{item_id:'x/r/t',ref:'T',level:'task',estimate:{unit:'usd',low:2,high:3,tier:'budgetary',proposed_by:'x',proposed_at:'2026-11-20T00:00:00Z'}}]}];
  const tc={keys:[{dispatch_key:'claude:s:a',usd:2,owners:['x/r\u0000x/r/t']},{dispatch_key:'codex:s:a',usd:5,owners:['x/r\u0000x/r/t']},{dispatch_key:'claude:s:b',usd:3,owners:[]}]};
