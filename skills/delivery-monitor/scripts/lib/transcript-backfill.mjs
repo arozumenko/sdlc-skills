@@ -22,7 +22,7 @@ function projectRoot(repo, env) {
 }
 
 /** Enumerate children independently of whether their parent dispatch tool returned. Parents only enrich evidence and coverage. */
-function inventory(repo, env, since = null) {
+function inventory(repo, env, since = null, { keepParsed = true } = {}) {
   const { owner, root } = projectRoot(repo, env), children = [], parents = [], results = new Map();
   let unidentified = 0, unreadable = 0, interrupted = 0, oldest = null;
   const rememberDate = (date) => { if (date && (!oldest || date < oldest)) oldest = date; };
@@ -36,10 +36,14 @@ function inventory(repo, env, since = null) {
       child.key = keyOf(session.name, agent);
       try {
         // Read admission distinguishes missing/unreadable files from an empty but readable transcript.
-        const stats = statSync(path); child.rows = readRecords(path);
+        const stats = statSync(path);
+        // Keep only the agent ids the records name: holding every transcript's rows exhausts the heap on a long history.
+        child.recordIds = [...new Set(readRecords(path).map((r) => r.agentId ?? r.agent_id).filter(idLike))];
         child.parsed = parseTranscript(path); rememberDate(child.parsed.firstTs);
         // mtime is only a pre-filter; transcript record time makes the final eligibility decision.
         child.eligible = (since === null || stats.mtimeMs >= since) && (since === null || (child.parsed.lastRecordAt && Date.parse(child.parsed.lastRecordAt) >= since));
+        // Only a backfill of an eligible child reads the parsed transcript again; dropping the rest keeps memory flat.
+        if (!keepParsed || !child.eligible) child.parsed = null;
       } catch { unreadable++; child.unreadable = true; }
     }
   }
@@ -78,7 +82,7 @@ function inventory(repo, env, since = null) {
     // Evidence order: the child's own metadata, then the child's own records, then the parent's result. The child's
     // evidence is fixed at capture time; a parent result that arrives later must never move a child to another key.
     const explicit = child.meta.agentId ?? child.meta.agent_id;
-    const recordIds = [...new Set((child.rows ?? []).map((r) => r.agentId ?? r.agent_id).filter(idLike))];
+    const recordIds = child.recordIds ?? [];
     const corroborated = candidates.filter((id) => recordIds.includes(id));
     const matches = candidates.filter((agent) => results.has(keyOf(child.session, agent)));
     if (idLike(explicit) && candidates.includes(explicit)) child.agent = explicit;
@@ -119,7 +123,7 @@ export function backfillTranscripts(repo, { since = null, dryRun = false, env = 
 
 /** Count only. An absent child or an unmatched gap never licenses helper classification. */
 export function coverage(repo, { env = process.env } = {}) {
-  const inv = inventory(repo, env), stored = readDispatches(inv.owner), keys = new Set(stored.snapshots.map((s) => s.dispatch_key));
+  const inv = inventory(repo, env, null, { keepParsed: false }), stored = readDispatches(inv.owner), keys = new Set(stored.snapshots.map((s) => s.dispatch_key));
   const inStore = [...inv.identities].filter((key) => keys.has(key)).length;
   const latest = new Map();
   for(const s of stored.snapshots) latest.set(s.dispatch_key,Math.max(latest.get(s.dispatch_key) ?? -Infinity,Date.parse(s.captured_at)));
