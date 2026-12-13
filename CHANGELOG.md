@@ -3,8 +3,33 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.2`, tagged `v0.3.2`.
+The version in `package.json` and the plugin manifests is `0.3.3`, tagged `v0.3.3`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.3 - 2026-12-13
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.3 init …`.
+
+### Changes that need attention when you update
+
+- `delivery-monitor report --assess` now treats only `chore`, `docs` and `ci` PR titles as housekeeping by default.
+  A project that also relied on `board`, `ledgers` or `tokenomics` adds them with `housekeepingTypes` in its profile
+  (`delivery.mjs profile set --from <file>`). Without that, those PRs count in R1 and R9.
+- `--target codex`: agent files now use `_` in the agent name (Codex no longer accepts `-`) and carry no `model` line,
+  so they run on the caller's model. Reinstall the Codex target to pick this up.
+
+### Added
+
+- `delivery-monitor`: the `housekeepingTypes` profile setting, a list of extra PR title types left out of R1 and R9.
+- `init doctor`: when the Codex target is installed, a warning if Codex does not trust the project folder (it then
+  ignores `.codex/`) or if `AGENTS.md` is over Codex's read limit.
+
+### Fixes
+
+- `--target codex`: agents spawn on current Codex. Agent instructions defer to the project's `AGENTS.md`, `CLAUDE.md`
+  and task brief, and the agent-start hook runs in the project folder.
+- `--target codex` with the Claude target also installed: Codex agents read the Claude copy of each skill instead of
+  installing a second copy.
 
 ## 0.3.2 - 2026-12-03
 
