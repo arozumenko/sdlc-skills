@@ -3,8 +3,18 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.3`, tagged `v0.3.3`.
+The version in `package.json` and the plugin manifests is `0.3.4`, tagged `v0.3.4`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.4 - 2026-12-13
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.4 init …`.
+
+### Fixes
+
+- `delivery-monitor`: `doctor` and `report --assess` no longer run out of memory on a project with a long sub-agent
+  transcript history. They keep only the agent ids from each transcript, not its contents, and now finish on a
+  3.9 GB history under a 1 GB heap. The `NODE_OPTIONS=--max-old-space-size` workaround is no longer needed.
 
 ## 0.3.3 - 2026-12-13
 
