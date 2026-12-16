@@ -3,8 +3,17 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.4`, tagged `v0.3.4`.
+The version in `package.json` and the plugin manifests is `0.3.5`, tagged `v0.3.5`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.5 - 2026-12-16
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.5 init …`.
+
+### Fixes
+
+- `delivery-monitor`: Codex runs on `gpt-6.2-sol` and `gpt-6.2-astra` now have a price. Before, `report --assess`
+  counted their steps as untraced in R7.
 
 ## 0.3.4 - 2026-12-13
 

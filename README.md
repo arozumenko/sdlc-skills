@@ -177,7 +177,7 @@ npx github:arozumenko/sdlc-skills init --agents ios-dev --target claude
 npx github:arozumenko/sdlc-skills init --all --update
 
 # Install a released version instead of the tip of main
-npx github:arozumenko/sdlc-skills#v0.3.4 init --factory feature-development
+npx github:arozumenko/sdlc-skills#v0.3.5 init --factory feature-development
 ```
 
 Released versions, what changed in each, and the known limits are in
