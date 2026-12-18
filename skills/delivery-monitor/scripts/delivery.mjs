@@ -667,7 +667,8 @@ function cmdBackfill(repo, p, io, now) {
     let prs;
     if (f['from-json'] != null) { const file = resolve(repo, requireValue(f, 'from-json')); requireFile(file); try { prs = JSON.parse(readFileSync(file, 'utf8')); } catch { throw cliError('USAGE', `${file}: invalid json`); } if (!Array.isArray(prs)) throw cliError('USAGE', `${file}: expected a JSON array of PRs`); }
     else { prs = readMergedPrs(repo, io.gh ? { exec: io.gh } : {}); truncated = prs.length >= PR_LIMIT; }
-    derived = derivePrObservations({ run, prs, since, cutoff, now });
+    // Every plan is asked: a PR that another plan takes, or that several plans match, writes nothing here (resolvePr).
+    derived = derivePrObservations({ run, runs: listRuns(repo), prs, since, cutoff, now });
   } else {
     const headFlag = f.head != null ? requireValue(f, 'head') : null;
     if (!headFlag) throw cliError('USAGE', 'backfill needs --head <sha> on the integration ref');

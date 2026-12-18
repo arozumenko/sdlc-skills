@@ -854,6 +854,7 @@ const ratio = (v) => `${(v * 100).toFixed(1)}%`;
 const count = (n) => Number(n).toLocaleString('en-US');
 const cell = (s) => String(s ?? '—').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
 const fraction = (row) => (row.value === 'no data' ? 'no data' : `${ratio(row.value)} (${row.numerator} of ${row.denominator})`);
+const LOOSE_MAX = 5;
 const listed = (label, xs, fmt) => (xs?.length ? [`${label}: ${xs.length}`, ...xs.slice(0, LIST_MAX).map((x) => `  - ${fmt(x)}`), ...(xs.length > LIST_MAX ? [`  - and ${xs.length - LIST_MAX} more`] : [])] : [`${label}: 0`]);
 const missText = (m) => (m.pr != null ? `PR #${m.pr}${m.ref ? ` ${m.ref}` : ''}${m.title ? ` "${m.title}"` : ''}: ${m.reason}` : `${m.key}${m.role ? ` (${m.role})` : ''}: ${m.reason}`);
 const limitText = (s) => (s.limit.kind === 'plan-range' ? s.limit.items.map((i) => `$${i.high_usd} plan range (${i.ref ?? i.item_id})`).join('; ')
@@ -869,8 +870,9 @@ function measuredRow(id, a, effort, declared, declaredSource, clean, diagnostics
   switch (id) {
     case 'R1': return { value: fraction(rows.R1), method: rows.R1.method, sources: rows.R1.sources, lines: [...reason(rows.R1), ...(rows.R1.housekeeping?.length ? [`Left out as housekeeping: ${rows.R1.housekeeping.length} PRs (${rows.R1.housekeeping.map((h) => `#${h.pr}`).join(', ')})`] : []), ...listed('misses', rows.R1.misses, missText)] };
     case 'R2': {
-      const k = rows.R2.by_kind;
-      return { value: fraction(rows.R2), method: rows.R2.method, sources: rows.R2.sources, lines: [...reason(rows.R2), `by kind: ${Object.entries(k).map(([n, c]) => `${n} ${c.factory} of ${c.all}`).join(', ')}`, ...listed('outside factories', rows.R2.misses, missText)] };
+      const k = rows.R2.by_kind, u = rows.R2.unbound_sessions ?? [], n = u.reduce((m, g) => m + g.steps, 0), many = (x, w) => `${x} ${w}${x === 1 ? '' : 's'}`;
+      const loose = `bound to no plan: ${many(u.length, 'session')}, ${many(n, 'step')}${u.length ? `; largest: ${u.slice(0, LOOSE_MAX).map((g) => `${g.session.slice(0, 8)} ${g.steps} (${g.roles.join(', ') || 'no role'})`).join(', ')}${u.length > LOOSE_MAX ? ', …' : ''}` : ''}`;
+      return { value: fraction(rows.R2), method: rows.R2.method, sources: rows.R2.sources, lines: [...reason(rows.R2), `by kind: ${Object.entries(k).map(([n, c]) => `${n} ${c.factory} of ${c.all}`).join(', ')}`, loose, ...listed('outside factories', rows.R2.misses, missText)] };
     }
     case 'R3': {
       const s = effort.shares, v = s[300] === 'no data' ? 'no data' : `${ratio(s[300])} human (cap 300 s)`;

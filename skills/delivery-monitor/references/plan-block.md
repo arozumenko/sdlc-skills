@@ -230,7 +230,10 @@ Used by the hook's auto-binding and by `backfill --git` / `--pr`. Candidates are
 
 1. exact `branch` alias == head ref (case-insensitive);
 2. `branch_map`: the first entry whose pattern matches the head ref *and* whose expanded ref is an item of the plan;
-3. an item `ref` appears as a whole token in the PR title (task level before mission level).
+3. an item `ref` appears as a whole token in the PR title (task level before mission level), and the head or the title
+   also names the plan's campaign: the first segment of the run id, bounded by the start or end of the text or by any
+   character that is not a letter or digit, and not inside a longer registered campaign that also appears. A title ref
+   without it is refused with the note `title names <ref> but not campaign <campaign>`.
 
 The branch outranks the title because titles routinely name neighbours ("M2 … follows M1"). An empty or ambiguous
 step falls through to the next; the "ambiguous" note survives only if every step fails.
@@ -243,6 +246,11 @@ step falls through to the next; the "ambiguous" note survives only if every step
 subjects. A GitHub `Merge pull request #N from <owner>/<branch>` commit whose branch matched by exact alias or
 `branch_map` is itself the evidence (conventional-commit repos never prefix commits with the ref).
 
-**Always set `branch_prefix` when refs are short** (`M8`, `T1.2`). The title step is repo-wide: without a prefix, an
-unrelated PR titled "… M8 …" on any branch is associated to this run's `M8`. The prefix is the only thing that scopes it.
+**Set `branch_prefix` when refs are short** (`M8`, `T1.2`). The title step needs the campaign, but a campaign named as a
+stray word still matches; the prefix scopes the whole run.
+
+**One plan per PR.** `backfill --pr` and `report --assess` ask every registered plan whose time covers the merge
+(`resolvePr`). An alias or `branch_map` match outranks a title match; matches in more than one plan at the same strength
+link nothing. `backfill --pr --plan <run>` writes a done event only when `<run>` is that plan, and a full rerun retracts
+its earlier inferred events that no longer resolve to it.
 

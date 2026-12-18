@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { associate, wordHit, expandRef } from './associate.mjs';
+import { associate, wordHit, expandRef, namesCampaign } from './associate.mjs';
 import { validatePlan } from './plan.mjs';
 
 const R = 'bp/run-1';
@@ -15,8 +15,8 @@ test('associate: (a) exact alias beats title and map', () => {
   const r = associate(run, { head: 'feat/bookmark-polish-odd', title: 'T1.5 something' }); assert.deepEqual(r.items.map((i) => i.ref), ['T1.4']); assert.equal(r.how, 'alias');
 });
 test('associate: (b) title whole token; ambiguity yields nothing plus a note', () => {
-  assert.deepEqual(associate(run, { head: 'feat/bookmark-polish-x', title: 'Land T1.5 now' }).items.map((i) => i.ref), ['T1.5']);
-  const amb = associate(run, { head: 'feat/bookmark-polish-x', title: 'T1.4 and T1.5' }); assert.equal(amb.items.length, 0); assert.equal(amb.how, 'ambiguous'); assert.match(amb.note, /ambiguous/);
+  assert.deepEqual(associate(run, { head: 'feat/bookmark-polish-x', title: 'bp: Land T1.5 now' }).items.map((i) => i.ref), ['T1.5']);
+  const amb = associate(run, { head: 'feat/bookmark-polish-x', title: 'bp: T1.4 and T1.5' }); assert.equal(amb.items.length, 0); assert.equal(amb.how, 'ambiguous'); assert.match(amb.note, /ambiguous/);
 });
 test('associate: (c) branch_map task, mission, and -r2 suffix', () => {
   const t = associate(run, { head: 'feat/bookmark-polish-m1-t4' }); assert.deepEqual(t.items.map((i) => i.ref), ['T1.4']); assert.equal(t.how, 'branch_map');
@@ -48,7 +48,7 @@ test('associate D1: order is alias, branch_map, title; an ambiguous title never 
 test('associate D1: alias beats branch_map; ambiguity falls through; the note says "ambiguous title" only when nothing earlier matched', () => {
   const two = { ...run, items: [...run.items, it('T1.9', 'task', { branch: 'feat/bookmark-polish-m1-t4' })] };
   assert.deepEqual(associate(two, { head: 'feat/bookmark-polish-m1-t4' }).items.map((i) => i.ref), ['T1.9'], 'alias wins over the map');
-  const amb = associate({ ...run, branch_map: [] }, { head: 'feat/bookmark-polish-x', title: 'T1.4 and T1.5' }); assert.equal(amb.items.length, 0); assert.match(amb.note, /ambiguous title match/);
+  const amb = associate({ ...run, branch_map: [] }, { head: 'feat/bookmark-polish-x', title: 'bp: T1.4 and T1.5' }); assert.equal(amb.items.length, 0); assert.match(amb.note, /ambiguous title match/);
   assert.equal(associate({ ...run, branch_map: [] }, { head: 'feat/bookmark-polish-x', title: 'nothing' }).note, null);
 });
 
@@ -59,11 +59,41 @@ test('associate D3: branch_prefix may be an array — a head matching ANY entry 
 });
 test('associate D3: with a prefix set, the repo-wide title step cannot claim an unrelated PR (#476 shape)', () => {
   const pre = { ...run, branch_prefix: ['lm-deferred'], branch_map: [] };
-  assert.equal(associate(pre, { head: 'chore/board-replay-a-buffering-carry', title: 'board: M1 carry' }).items.length, 0);
-  assert.equal(associate({ ...pre, branch_prefix: null }, { head: 'chore/board-replay-a-buffering-carry', title: 'board: M1 carry' }).items[0].ref, 'M1', 'no prefix: title is repo-wide');
+  assert.equal(associate(pre, { head: 'chore/board-replay-a-buffering-carry', title: 'board: bp M1 carry' }).items.length, 0);
+  assert.equal(associate({ ...pre, branch_prefix: null }, { head: 'chore/board-replay-a-buffering-carry', title: 'board: bp M1 carry' }).items[0].ref, 'M1', 'no prefix: title is repo-wide');
 });
 test('validatePlan D3: branch_prefix is a non-empty string or a non-empty array of non-empty strings', () => {
   const base = { campaign_id: 'c', run_id: 'r', version: 1, factory: 'feature-development', observation_start: '2026-01-01T00:00:00Z', source_epoch: { from: '2026-01-01T00:00:00Z', until: null, integration_ref: 'main' }, mission_kind: 'group', campaign: { ref: 'c' }, missions: [] };
   for (const ok of ['x', ['x'], ['x', 'y']]) assert.deepEqual(validatePlan({ ...base, branch_prefix: ok }), [], JSON.stringify(ok));
   for (const bad of ['', [], [''], ['x', 3], 3, {}]) assert.ok(validatePlan({ ...base, branch_prefix: bad }).some((e) => /branch_prefix/.test(e)), JSON.stringify(bad));
+});
+
+test('namesCampaign: -, / and ( bound the slug at the start and the end, case-insensitively', () => {
+  for (const t of ['bp', 'BP', 'bp-x', 'x-bp', 'feat/bp', 'bp/x', '(bp) x', 'x (bp', 'fix(bp): y']) assert.ok(namesCampaign(t, 'bp', ['bp']), t);
+});
+test('namesCampaign: a slug inside a longer word is no match', () => {
+  for (const t of ['bpx', 'xbp', 'feat/abp-1', 'bp2', '2bp', null]) assert.ok(!namesCampaign(t, 'bp', ['bp']), String(t));
+});
+test('namesCampaign: a longer known campaign that contains the slug and also matches takes the text', () => {
+  const known = ['cart', 'cart-retry-flow'];
+  assert.ok(!namesCampaign('fix/cart-retry-flow-m1', 'cart', known));
+  assert.ok(namesCampaign('fix/cart-retry-flow-m1', 'cart-retry-flow', known));
+  assert.ok(namesCampaign('fix/cart-m1', 'cart', known));
+  assert.ok(namesCampaign('fix/cart-retry-flow-m1', 'cart', ['cart']), 'not a known campaign: no override');
+});
+
+const open = { ...run, branch_prefix: null, branch_map: [] };
+test('associate: a title ref counts when the head or the title names the campaign', () => {
+  const h = associate(open, { head: 'feat/bp-misc', title: 'Land T1.5' }); assert.deepEqual(h.items.map((i) => i.ref), ['T1.5']); assert.equal(h.how, 'title');
+  assert.deepEqual(associate(open, { head: 'feat/misc', title: 'bp: Land T1.5' }).items.map((i) => i.ref), ['T1.5']);
+});
+test('associate: a title ref without the campaign is refused with a note', () => {
+  const r = associate(open, { head: 'feat/misc', title: 'Land T1.5' });
+  assert.deepEqual(r.items, []); assert.equal(r.how, 'no-campaign'); assert.equal(r.note, 'title names T1.5 but not campaign bp');
+  assert.equal(associate(open, { head: 'feat/misc', title: 'nothing here' }).note, null, 'no ref in the title: no note');
+});
+test('associate: alias and branch_map need no campaign; head-only calls are unchanged', () => {
+  assert.equal(associate(run, { head: 'feat/bookmark-polish-odd', title: 'no campaign' }).items[0].ref, 'T1.4');
+  assert.equal(associate(run, { head: 'feat/bookmark-polish-m1-t4', title: 'T1.5 no campaign' }).items[0].ref, 'T1.4');
+  assert.deepEqual(associate(open, { head: 'feat/T1.5' }), { items: [], how: null, note: null }, 'the head alone never reaches the title step');
 });
