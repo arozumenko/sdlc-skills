@@ -12,6 +12,7 @@ import { unmappedFactories, validRoster } from './lib/roster.mjs';
 import { UNCONDITIONAL_CAVEATS, budgetCheckText, readDiagnostics } from './lib/report.mjs';
 import { budgetCheckState } from './lib/budget.mjs';
 import { pricesAge, pricesStaleText } from './lib/cost.mjs';
+import { NONE_BOUND_BY, PLAN_LINK_DEFAULT, planLinkMode } from './lib/plan-link.mjs';
 
 export const MARKER = '_delivery';
 export const skillRootOf = (url = import.meta.url) => dirname(dirname(fileURLToPath(url)));
@@ -234,6 +235,9 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   // Wired is not the same as working: the hook allows what it cannot evaluate, and says so only in the diagnostics file.
   const check = budgetCheckState(repo, { now });
   add(check.off || check.unreadable ? 'warning' : 'ok', `budget check: ${budgetCheckText(check)}`);
+  // The plan-link check lives in the budget hook; this says which mode it runs in.
+  try { const mode = planLinkMode(repo); add('info', `plan link: ${mode}${mode === PLAN_LINK_DEFAULT ? ' (default unless the profile sets planLink)' : ''}`); }
+  catch (e) { add('warning', `plan link: the hook allows every unlinked dispatch (${String(e.message).split('\n')[0]})`); }
   const runs = listRuns(repo); add('info', `plans: ${runs.filter((r) => r.status === 'open').length} open, ${runs.length} total`);
   add('info', `sessions bound: ${existsSync(sessionsDir(repo)) ? readdirSync(sessionsDir(repo)).length : 0}`);
   // The count alone hid that the orchestrating session was never bound — say so for THIS session.
@@ -283,6 +287,7 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
     for (const f of readdirSync(sessionsDir(repo)).filter((n) => n.endsWith('.json')).sort()) {
       let sess = null; try { sess = JSON.parse(readFileSync(join(sessionsDir(repo), f), 'utf8')); } catch { /* surfaced generically below */ }
       if (!sess || typeof sess !== 'object') { add('warning', `session: ${f} malformed`); continue; }
+      if (sess.bound_by === NONE_BOUND_BY) { add('ok', `session: ${sess.host}:${sess.session} -> none (dispatches outside any plan on purpose: ${sess.reason ?? 'no reason'})`); continue; }
       const owner = runs.find((r) => r.run === sess.plan);
       const status = !owner ? 'missing' : owner.status === 'closed' ? 'closed' : 'ok';
       // A binding to a closed plan is history (plans are meant to be closed), not something to fix.

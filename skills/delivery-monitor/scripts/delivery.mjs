@@ -5,6 +5,7 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliError, currentSession, isInputError, deliveryDir, nowIso, profilePath, sha256, resolveOwnerRepo } from './lib/paths.mjs';
 import { snapshot, writeBinding } from './lib/history.mjs';
+import { NONE_BOUND_BY, planLinkProblem } from './lib/plan-link.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
@@ -474,7 +475,14 @@ function cmdSession(repo, p, io, now) {
   const f = p.flags;
   // --host/--session default to the calling Claude Code session; the run may be positional.
   const me = currentSession(io.env), host = f.host ?? (f.session ? null : me?.host), session = f.session ?? me?.session, plan = f.plan ?? p.positional[0];
-  if (p.sub !== 'set' || !host || !session || !plan) throw cliError('USAGE', 'session set --plan <run> [--host <h> --session <s>] (host/session default to CLAUDE_CODE_SESSION_ID inside Claude Code)');
+  if (f.none) {
+    // The escape for a session that dispatches outside any plan: recorded with its reason (session file and write history).
+    const reason = typeof f.reason === 'string' ? f.reason.trim() : '';
+    if (p.sub !== 'set' || !host || !session || plan || !reason) throw cliError('USAGE', 'session set --none --reason "<why>" [--host <h> --session <s>] (no plan; the reason is required)');
+    writeBinding(repo, host, session, null, now, { ...hist(io, 'session_set', now), bound_by: NONE_BOUND_BY, reason });
+    out(io, `SESSION ${host}:${session} -> none (${reason})`); return 0;
+  }
+  if (p.sub !== 'set' || !host || !session || !plan) throw cliError('USAGE', 'session set --plan <run> [--host <h> --session <s>] | session set --none --reason "<why>" (host/session default to CLAUDE_CODE_SESSION_ID inside Claude Code)');
   resolveRun(repo, plan); writeBinding(repo, host, session, plan, now, hist(io, 'session_set', now));
   out(io, `SESSION ${host}:${session} -> ${plan}`); return 0;
 }
@@ -497,6 +505,7 @@ function validateProfile(obj, tpl) {
     const v = obj[k];
     if (['capturePrompts', 'captureRefs', 'captureBranch'].includes(k)) { if (typeof v !== 'boolean') errs.push(`profile.${k} must be boolean`); }
     else if (['budgetSoftMultiplier', 'budgetHardMultiplier', 'budgetDefaultUsd', 'budgetSessionUsd'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
+    else if (k === 'planLink') { const bad = planLinkProblem(v); if (bad) errs.push(bad); }
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
     else if (k === 'housekeepingTypes') { if (!Array.isArray(v) || !v.every((t) => typeof t === 'string' && HOUSEKEEPING_TYPE.test(t))) errs.push('profile.housekeepingTypes must be an array of words (letters, digits, -)'); }

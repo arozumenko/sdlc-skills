@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 // Run as the hook, the entry reads the payload first and loads the engine only for such a call. Imported as a module, the
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
-  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch;
+  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage;
 async function loadEngine() {
   ({ bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
@@ -19,6 +19,7 @@ async function loadEngine() {
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
+  ({ planLinkMode, deliberatelyUnlinked, planLinkMessage } = await import('../scripts/lib/plan-link.mjs'));
 }
 /** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
  * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
@@ -77,6 +78,20 @@ export { codexLaunch, launchCwd };
  * it after a stop loses the report and makes the caller retry, which costs more than the stop saved. */
 const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || isCodexLaunch(payload)) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
 
+/** A top-level dispatch or Codex launch from a session linked to no open plan, by the profile's `planLink`: "off" nothing, "warn" one
+ * line of context for the agent, "require" a refusal. A session told to dispatch outside any plan (`session set --none`) is left
+ * alone. It never refuses on evidence it cannot read: that is one `plan-link-unavailable` diagnostic and the call proceeds. */
+function unlinkedVerdict(repo, payload, runs, slug, now, lockRetry) {
+  try {
+    const mode = planLinkMode(repo);
+    if (mode === 'off' || deliberatelyUnlinked(repo, 'claude', payload.session_id)) return {};
+    const message = planLinkMessage(repo, mode, runs.filter(r => r.status === 'open'));
+    return mode === 'require' ? decision(message) : { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: message } };
+  } catch (e) {
+    diagnose(repo, slug, 'plan-link-unavailable', payload, String(e.message), now, { lockRetry });
+    return {};
+  }
+}
 const decision = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
@@ -88,7 +103,8 @@ export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}
     if (!runs.some(r => r.status === 'open')) return {};
     // Who the user is costs two git processes. Only binding by branch and a diagnostic need it.
     const run = sessionRun(repo, 'claude', payload.session_id) ?? bindByBranch(repo, payload, now, slug = whoAmI(repo).slug);
-    if (!run) return {};
+    // Only a top-level call is checked: a subagent's own calls inherit its session's binding.
+    if (!run) return payload.agent_id ? {} : unlinkedVerdict(repo, payload, runs, slug, now, lockRetry);
     // The events ledger, the profile and the prices are read only for a call that is budgeted: every return above and
     // every "not budgeted" return below costs no ledger read. A budgeted call still fails open, on record, when one of
     // them cannot be read.

@@ -26,6 +26,8 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs plan register --from d
 # 2. Bind before dispatching so tasks receive their cost and cycle time (or use a branch that maps to exactly one item of
 #    exactly one open run). Every available child transcript is captured even when unbound. A session that did not register binds itself:
 node .claude/skills/delivery-monitor/scripts/delivery.mjs session set sec/run-1     # host/session default to CLAUDE_CODE_SESSION_ID
+#    A session that dispatches outside any plan on purpose says so (recorded with its reason; see "Plan link" below):
+node .claude/skills/delivery-monitor/scripts/delivery.mjs session set --none --reason "one-off audit"
 #    Record transitions as they happen. A hook dispatch credited to the wrong item is withdrawn with `retract`. Its cost cannot be
 #    moved (`event` cannot write `dispatch_ended`): the right item's cost then lacks it and is not flagged incomplete. Give that item
 #    `event <ref> dispatched --at <iso>` only if it has no dispatched record yet:
@@ -120,6 +122,23 @@ captures of the key are ignored. Use the existing `--agent` or `--observation` m
 Profile `captureRefs: false` disables identifier refs and follow-up refs; `captureBranch: false` disables branch evidence.
 Both default to true. The capped identifier grammar can still capture sensitive identifiers.
 Description text is stored only with the existing `capturePrompts: true` switch (default false).
+
+**Plan link (Claude Code).** An unlinked session leaves its dispatches out of the cycle-time and cost reports. The budget hook
+(the same PreToolUse hook, nothing more to install) checks every top-level Agent/Task dispatch and every Codex launch through
+Bash when the project has at least one open plan. The session is linked if it is bound to an open run, or if its branch maps to
+exactly one item of exactly one open run (the rule `associate()` applies, and the hook binds the session by it). A subagent's own
+tool calls are never checked: they inherit the binding. Profile setting `planLink` (default `"warn"`, written once as
+`PLAN_LINK_DEFAULT` in `scripts/lib/plan-link.mjs`; `profile set` rejects any other value):
+
+- `"off"`: nothing.
+- `"warn"`: the call proceeds and the agent gets one line of context that lists the open plans and the command to link.
+- `"require"`: the call is refused with the same list, the command, and the escape.
+
+Link a session with `delivery.mjs session set <campaign>/<run>`, or register the plan first with `plan register`. A session that
+dispatches outside any plan on purpose runs `delivery.mjs session set --none --reason "<why>"`: the session file and the write
+history keep the reason, the session counts as deliberately unlinked, and neither the warning nor the refusal applies to it. The
+check fails open: with an unreadable profile, session file or `planLink` value it lets the call proceed and writes one
+`plan-link-unavailable` diagnostic per session. `install-hooks.mjs --doctor` prints `plan link: <mode>`.
 
 **Task USD budget guard (Claude Code, best effort).** The budget is a best-effort guard, not a ceiling and not a spending
 limit. It refuses tool calls when it can show that a task's recorded cost is over a threshold. Its limits:

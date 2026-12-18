@@ -215,7 +215,7 @@ function alreadyDiagnosed(file, kind, session, agentId) {
 }
 // `once` kinds (unbound-session, invalid-roster) describe the session, not the agent — one line per (session, kind), else a 100-subagent run floods the log.
 // `task-crossing` describes one agent and is re-checked on every stop of a resumed agent — one line per (session, agent).
-const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-unavailable']);
+const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-unavailable', 'plan-link-unavailable']);
 // `stop-hook-failed` is the stop handler's own failure for one agent: a resumed agent stops again and fails the same way.
 // `main-session-capture-failed` has no agent id, so it is once per session: the session Stop fires every turn.
 // `stop-without-transcript`: the host fires SubagentStop again for the same agent id with no run behind it.

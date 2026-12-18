@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { decodeSegment, deliveryDir, nowIso, plansDir, sessionPath, sessionsDir, whoAmI } from './paths.mjs';
 
 export const historyPath = (repo, slug) => join(deliveryDir(repo), `history-${slug}.jsonl`);
-export const sessionSummary = (o) => ({ plan: o.plan ?? null, at: o.at ?? null, ...(o.bound_by !== undefined ? { bound_by: o.bound_by } : {}) });
+export const sessionSummary = (o) => ({ plan: o.plan ?? null, at: o.at ?? null, ...(o.bound_by !== undefined ? { bound_by: o.bound_by } : {}), ...(o.reason !== undefined ? { reason: o.reason } : {}) });
 export const runSummary = (o) => ({ status: o.status ?? null, version: o.version ?? null, registered_at: o.registered_at ?? null, updated_at: o.updated_at ?? null, ...(o.backfill?.at !== undefined ? { backfill_at: o.backfill.at } : {}) });
 
 /** The file as a plain JSON object, or { state: 'missing' | 'unreadable' }. Never throws. */
@@ -39,9 +39,9 @@ export function logWrite(repo, { by, now, slug, onHistoryError }, kind, key, pre
   catch (e) { onHistoryError?.(String(e?.message ?? e).split('\n')[0]); }
 }
 
-export function writeBinding(repo, host, session, plan, now, { by, bound_by, slug, onHistoryError } = {}) {
+export function writeBinding(repo, host, session, plan, now, { by, bound_by, reason, slug, onHistoryError } = {}) {
   const path = sessionPath(repo, host, session), prev = by ? readPrev(path, sessionSummary) : null;
-  const file = { host, session, plan, at: nowIso(now), ...(bound_by ? { bound_by } : {}) };
+  const file = { host, session, plan, at: nowIso(now), ...(bound_by ? { bound_by } : {}), ...(reason ? { reason } : {}) };
   mkdirSync(sessionsDir(repo), { recursive: true });
   writeFileSync(path, `${JSON.stringify(file)}\n`);
   if (by) logWrite(repo, { by, now, slug, onHistoryError }, 'session', `${host}:${session}`, prev, sessionSummary(file));
