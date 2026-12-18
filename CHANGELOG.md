@@ -3,8 +3,25 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.7`, tagged `v0.3.7`.
+The version in `package.json` and the plugin manifests is `0.3.8`, tagged `v0.3.8`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.8 - 2026-12-18
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.8 init …`.
+
+### Changes that need attention when you update
+
+- `delivery-monitor`: a PR linked only by an item ref in its title (such as `M1` or `T1.4`) now also needs its plan's campaign in
+  the PR branch or title. A PR whose branch or title matches items in more than one plan is not linked. Done events that
+  `backfill --pr` inferred earlier count only if the same rules still pick their plan and item. R1 and R9 can fall in a project
+  whose PR titles carry short refs only. Each PR that no longer links shows cause `no-campaign` or `ambiguous`.
+
+### Added
+
+- `delivery-monitor`: `report --assess` gives each R1/R9 miss a `cause` and a reason that reports what the store shows. That is an
+  unpriced step on the item, or recorded steps sharing the PR's branch that are bound to no plan, bound to the plan but on no item,
+  or on other items. The R2 section lists the sessions bound to no plan.
 
 ## 0.3.7 - 2026-12-18
 
