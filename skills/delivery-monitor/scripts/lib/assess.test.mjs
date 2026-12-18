@@ -543,6 +543,20 @@ test('D: more than 5 sessions: JSON holds every group, Markdown lists 5', (t) =>
   assert.equal(line, '- bound to no plan: 7 sessions, 28 steps; largest: s6-abcde 7 (js-dev), s5-abcde 6 (js-dev), s4-abcde 5 (js-dev), s3-abcde 4 (js-dev), s2-abcde 3 (js-dev), …');
 });
 
+test('totals: each misses list gets a by-cause line over the whole list, most first, ties by name; none for an empty list', (t) => {
+  const f = fixture(t);
+  done(f, 'T1');
+  const prs = [pr(1, 'feat/t1'), ...Array.from({ length: 12 }, (_, k) => pr(10 + k, `feat/loose-${k}`))];
+  const assessed = f.assess({ prs });
+  const md = renderAssessMarkdown({ assessed, effort: { shares: { 120: 'no data', 300: 'no data', 900: 'no data' }, human_s: 0, agent_clock_s: 0, agent_hours_s: 0, human_events: 0, method: 'm' }, generated_at: 'now', paths: [] });
+  const lines = md.split('\n').filter((l) => l.includes('by cause:'));
+  assert.ok(lines.some((l) => l.endsWith('by cause: no-item 12, none 1')), lines.join('\n'));
+  assert.ok(lines.some((l) => l.endsWith('by cause: none 1')), 'R9 misses');
+  assert.ok(lines.some((l) => l.endsWith('by cause: no-item 12')), 'R9 outside, though cut at the list limit');
+  const empty = renderAssessMarkdown({ assessed: f.assess({ prs: [] }), effort: { shares: { 120: 'no data', 300: 'no data', 900: 'no data' }, human_s: 0, agent_clock_s: 0, agent_hours_s: 0, human_events: 0, method: 'm' }, generated_at: 'now', paths: [] });
+  assert.ok(!empty.includes('by cause:'));
+});
+
 // ---------- inferred done events are checked from their own evidence ----------
 /** A `backfill --pr` done event as derivePrObservations writes it: the source PR's number, head, base and title travel with it. */
 const inferredDone = (f, { ref, n, head, base = 'main', title = `PR ${n}`, at = DONE, sha = String(n).padStart(40, 'a'), extra = {} }) => f.obs.push(mk({ plan: R, item_id: id(ref), ref, level: ref.startsWith('G') ? 'mission' : 'task', event: 'done', at,

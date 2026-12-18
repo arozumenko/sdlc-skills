@@ -23,6 +23,9 @@ as a proxy.
 # 1. Register the plan BEFORE the first dispatch (the tech-lead's plan file carries a ```json delivery-plan block). Inside Claude
 #    Code this also binds the calling session (subagents included) to the run — prints `SESSION claude:<id> -> <run>`.
 node .claude/skills/delivery-monitor/scripts/delivery.mjs plan register --from docs/superpowers/plans/<plan>.md --id reg-1
+#    Before a task starts, a board or CI step can ask whether its campaign has an open plan with the task in it (read-only).
+#    Exit 0 ok, 3 no open plan for the campaign, 4 plan open but the ref is not an item; the caller decides whether 4 blocks:
+node .claude/skills/delivery-monitor/scripts/delivery.mjs plan check <campaign> [<task ref>] [--json]
 # 2. Bind before dispatching so tasks receive their cost and cycle time (or use a branch that maps to exactly one item of
 #    exactly one open run). Every available child transcript is captured even when unbound. A session that did not register binds itself:
 node .claude/skills/delivery-monitor/scripts/delivery.mjs session set sec/run-1     # host/session default to CLAUDE_CODE_SESSION_ID
@@ -119,6 +122,10 @@ interrupted calls, unreadable children, oldest transcript date. Missing transcri
 To exclude a dispatch from all spend totals permanently, run
 `delivery.mjs retract --dispatch claude|codex:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
 captures of the key are ignored. Use the existing `--agent` or `--observation` mode to withdraw task allocations instead.
+The profile (`.agents/telemetry/delivery/profile.json`) lives in the main checkout and is shared by every worktree, like the
+ledger: `profile set` changes the live settings at once, even when it runs from a branch's worktree. To review a change first,
+review the file you pass to `--from`.
+
 Profile `captureRefs: false` disables identifier refs and follow-up refs; `captureBranch: false` disables branch evidence.
 Both default to true. The capped identifier grammar can still capture sensitive identifiers.
 Description text is stored only with the existing `capturePrompts: true` switch (default false).
