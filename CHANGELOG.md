@@ -3,8 +3,24 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.5`, tagged `v0.3.5`.
+The version in `package.json` and the plugin manifests is `0.3.6`, tagged `v0.3.6`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.6 - 2026-12-18
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.6 init …`.
+
+### Changes that need attention when you update
+
+- `delivery-monitor`: when a project has an open plan, a session not linked to one now gets a one-line warning on each agent
+  start or Codex launch, with the open plans and the command to link (`delivery.mjs session set <campaign>/<run>`). Nothing is
+  blocked. Set `planLink` in the profile to `"off"` to silence it, or to `"require"` to refuse such dispatches.
+
+### Added
+
+- `delivery-monitor`: the `planLink` profile setting (`off`, `warn` by default, `require`), checked by the existing budget hook.
+  `session set --none --reason "<why>"` marks a session that dispatches outside any plan on purpose and keeps the reason.
+  `install-hooks.mjs --doctor` prints the mode.
 
 ## 0.3.5 - 2026-12-16
 
