@@ -39,9 +39,9 @@ const gitTop = (dir) => { try { return realpathSync(execFileSync('git', ['-C', d
  * The running copy is used when it lives in the target; otherwise the target's copy at the same place in its checkout, else
  * at the default install place. Null when the target has no copy of the hooks. */
 export function hookRel(target, root = skillRootOf()) {
-  const t = realpathSync(target), r = realpathSync(root);
-  const own = posix(relative(t, r)); if (inside(own)) return own;
-  const top = gitTop(r);
+  const t = realpathSync(target), r = realpathSync(root), top = gitTop(r);
+  // A linked worktree may sit inside the target's folder; its copy is still not the target's own.
+  const own = posix(relative(t, r)); if (inside(own) && (!top || top === t)) return own;
   for (const rel of [top && posix(relative(top, r)), DEFAULT_REL]) if (rel && inside(rel) && HOOK_FILES.every((h) => existsSync(join(t, rel, 'hooks', h)))) return rel;
   return null;
 }

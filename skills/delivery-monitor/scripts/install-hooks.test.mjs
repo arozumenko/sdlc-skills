@@ -369,6 +369,18 @@ test('run from a linked worktree, the hook command points at the main checkout\'
   for (const c of cmds) { assert.ok(c.includes(`\${CLAUDE_PROJECT_DIR}/${REL}/hooks/`), c); assert.ok(!c.includes('..'), c); }
 });
 
+test('run from a linked worktree nested inside the main checkout, install and doctor use the main checkout\'s own copy', () => {
+  const repo = stubHooks(tmp()); g(repo, 'add', '-A'); g(repo, 'commit', '-q', '-m', 'skill');
+  const wt = join(repo, '.claude', 'worktrees', 'linked'); g(repo, 'worktree', 'add', '-q', '-b', 'linked', wt);
+  execFileSync('cp', ['-R', `${fileURLToPath(new URL('..', import.meta.url))}/.`, join(wt, REL)]);
+  const script = join(wt, REL, 'scripts', 'install-hooks.mjs'), env = { ...process.env, CLAUDE_PROJECT_DIR: wt };
+  execFileSync('node', [script, '--no-submodule'], { cwd: wt, env });
+  const cmds = hookCommands(repo); assert.equal(cmds.length, 3);
+  for (const c of cmds) { assert.ok(c.includes(`\${CLAUDE_PROJECT_DIR}/${REL}/hooks/`), c); assert.ok(!c.includes('worktrees'), c); }
+  const doctor = execFileSync('node', [script, '--doctor'], { cwd: wt, env, encoding: 'utf8' });
+  assert.match(doctor, /budget hook: wired/); assert.doesNotMatch(doctor, /MISSING|not wired/);
+});
+
 test('a target with no installed copy of the hooks is refused and nothing is written', () => {
   const repo = tmp();
   const r = runScript(['--no-submodule', '--repo', repo], { cwd: repo, env: { ...process.env, CLAUDE_PROJECT_DIR: repo } });
