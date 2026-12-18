@@ -3,8 +3,24 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.8`, tagged `v0.3.8`.
+The version in `package.json` and the plugin manifests is `0.3.9`, tagged `v0.3.9`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.9 - 2026-12-18
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.9 init …`.
+
+### Added
+
+- `delivery-monitor`: `delivery.mjs plan check <campaign> [<ref>] [--json]`, a read-only check that a board or CI step can run
+  before a task starts. Exit 0 when an open plan of the campaign has the ref as an item, 3 when the campaign has no open plan,
+  4 when the plan is open but the ref is not an item. The caller decides whether 4 blocks.
+- `delivery-monitor`: `report --assess` shows a by-cause total for the R1 and R9 miss lists and a by-reason total for R2.
+
+### Docs
+
+- `delivery-monitor`: the profile is shared by every worktree, so `profile set` changes the live settings even when it runs from a
+  branch's worktree.
 
 ## 0.3.8 - 2026-12-18
 
