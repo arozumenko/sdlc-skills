@@ -1,6 +1,6 @@
 {
   "name": "sdlc-skills",
   "description": "Role-based agents and workflow skills for software delivery (BA, Tech Lead, PM, devs, QA, PA).",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "contextFileName": "GEMINI.md"
 }
