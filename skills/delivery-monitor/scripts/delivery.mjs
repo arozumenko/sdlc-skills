@@ -5,7 +5,8 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliError, currentSession, isInputError, deliveryDir, nowIso, profilePath, sha256, resolveOwnerRepo } from './lib/paths.mjs';
 import { snapshot, writeBinding } from './lib/history.mjs';
-import { NONE_BOUND_BY, planLinkProblem } from './lib/plan-link.mjs';
+import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
+import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
@@ -457,6 +458,16 @@ function cmdPlan(repo, p, io, now) {
   const f = p.flags;
   if (p.sub === 'register') return cmdPlanRegister(repo, f, io, now);
   if (p.sub === 'list') { for (const r of listRuns(repo)) out(io, `PLAN ${r.run} v${r.version} status=${r.status} items=${r.items.length}`); return 0; }
+  if (p.sub === 'check') {
+    const campaign = f.campaign ?? p.positional[0], ref = f.ref ?? p.positional[1] ?? null;
+    if (typeof campaign !== 'string' || !campaign.trim() || (ref !== null && (typeof ref !== 'string' || !ref.trim()))) throw cliError('USAGE', 'plan check <campaign> [<ref>] [--json]');
+    const r = planCheck(repo, campaign, ref), cli = `node ${cliPath(repo)}`;
+    if (f.json) out(io, JSON.stringify(r));
+    else out(io, r.result === 'ok' ? `PLAN-CHECK ok ${r.runs[0]}${ref ? ` ${ref}` : ''}` : r.result === 'no-plan' ? `PLAN-CHECK no-plan ${campaign}` : `PLAN-CHECK no-item ${campaign} ${ref} (open: ${r.runs.join(', ')})`);
+    if (r.result === 'no-plan') io.stderr.write(`register it: ${cli} plan register --from <plan.md> --id <fresh token>\n`);
+    if (r.result === 'no-item') io.stderr.write(`add the item: re-register the plan with it at a higher version (${cli} plan register --from <plan.md> --id <fresh token>)\n`);
+    return r.result === 'ok' ? 0 : r.result === 'no-plan' ? 3 : 4;
+  }
   // The run may be given positionally (`plan close sec/run-1`) as well as with --plan.
   const run = resolveRun(repo, f.plan ?? p.positional[0]);
   if (p.sub === 'show') { out(io, JSON.stringify(run, null, 2)); return 0; }
@@ -782,7 +793,7 @@ export async function main(argv = process.argv.slice(2), { repo = process.env.CL
   catch (e) { if (e.code && e.exit) { stderr.write(`${e.message}\n`); code = e.exit; } else { stderr.write(`INTERNAL(${String(e.message).replace(/\n/g, ' ')})\n`); code = 1; } }
   finally {
     if (io.historyError) stderr.write(`WARN history not recorded: ${io.historyError}\n`);
-    if (MUTATING.has(p.cmd) && !p.flags['dry-run'] && p.sub !== 'list' && p.sub !== 'show') { const s = bestEffortSync(repo, { env }); if (!s.synced && !['DELIVERY_NO_SYNC', 'plain-dir', 'diagnostics-only'].includes(s.reason)) stderr.write(`WARN sync: ${s.reason}\n`); }
+    if (MUTATING.has(p.cmd) && !p.flags['dry-run'] && !['list', 'show', 'check'].includes(p.sub)) { const s = bestEffortSync(repo, { env }); if (!s.synced && !['DELIVERY_NO_SYNC', 'plain-dir', 'diagnostics-only'].includes(s.reason)) stderr.write(`WARN sync: ${s.reason}\n`); }
   }
   return code;
 }

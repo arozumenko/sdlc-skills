@@ -36,7 +36,7 @@ export function deliberatelyUnlinked(repo, host, session) {
 }
 
 /** This skill's CLI as the project can run it: its own copy when it lives inside the repo, else the default install place. */
-function cliPath(repo) {
+export function cliPath(repo) {
   const rel = relative(repo, fileURLToPath(new URL('../delivery.mjs', import.meta.url))).split('\\').join('/');
   return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : DEFAULT_CLI;
 }
