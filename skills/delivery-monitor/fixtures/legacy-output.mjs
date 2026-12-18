@@ -8,6 +8,7 @@ export function legacyCommand(command) {
       delete doc.budget;
       for (const plan of doc.plans) delete plan.budget;
       delete doc.envelope.coverage?.diagnostics?.['budget-check-unavailable'];
+      delete doc.envelope.coverage?.diagnostics?.['plan-link-unavailable'];
       delete doc.envelope.coverage?.diagnostics?.['stop-hook-failed'];
       delete doc.envelope.coverage?.diagnostics?.['stop-without-transcript'];
       delete doc.envelope.coverage?.diagnostics?.['main-session-capture-failed'];
@@ -19,7 +20,7 @@ export function legacyCommand(command) {
   for (const scope of [SPEND_SCOPE, TASK_COST_SCOPE]) stdout = stdout.replaceAll(scope, 'subagent dispatches only; the orchestrating session is not counted');
   stdout = stdout.replaceAll(`${TASK_COST_SCOPE[0].toUpperCase()}${TASK_COST_SCOPE.slice(1)}.`, 'Subagent dispatches only; the orchestrating session is not counted.');
   // Doctor's session Stop hook line came with main-session recording.
-  stdout = stdout.replace(/^BUDGET[^\n]*\n/gm, '').replace(/^(?:budget (?:hook|check)|session hook):[^\n]*\n/gm, '');
+  stdout = stdout.replace(/^BUDGET[^\n]*\n/gm, '').replace(/^(?:budget (?:hook|check)|session hook|plan link):[^\n]*\n/gm, '');
   return { ...command, stdout };
 }
 export function legacyScenario(scenario) {

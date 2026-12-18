@@ -7,6 +7,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { handleStop } from './dispatch-hook.mjs';
 import { codexLaunch, launchCwd } from './budget-hook.mjs';
+import { main } from '../scripts/delivery.mjs';
+import { doctorReport } from '../scripts/install-hooks.mjs';
+import { PLAN_LINK_DEFAULT } from '../scripts/lib/plan-link.mjs';
 import { saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { deliveryDir, sessionPath } from '../scripts/lib/paths.mjs';
@@ -375,11 +378,11 @@ test('the launch record names no absolute path: a folder outside the repo is sto
  for(const p of [f.repo,realpathSync(f.repo),outside,realpathSync(outside),homedir(),tmpdir()]) assert.equal(text.includes(p),false,`events file holds ${p}`);
 });
 test('unbound session: launch writes nothing',()=>{
- const f=fixture();rmSync(sessionPath(f.repo,'claude','s'));
+ const f=fixture();writeFileSync(join(f.d,'profile.json'),JSON.stringify({planLink:'off'}));rmSync(sessionPath(f.repo,'claude','s'));
  assert.deepEqual(hook(f,launch(f,'codex exec "Build T"')),{});
  assert.equal(launches(f).length,0);assert.equal(readdirSync(f.d).some(n=>n.startsWith('events-')),false);
  // A session bound to a closed plan is outside the factory as well.
- const g=fixture();g.run.status='closed';g.run.updated_at='2026-11-19T00:00:00Z';saveRun(g.repo,g.run);
+ const g=fixture();writeFileSync(join(g.d,'profile.json'),JSON.stringify({planLink:'off'}));g.run.status='closed';g.run.updated_at='2026-11-19T00:00:00Z';saveRun(g.repo,g.run);
  assert.deepEqual(hook(g,launch(g,'codex exec "Build T"')),{});assert.equal(launches(g).length,0);
 });
 test('a subagent\'s codex launch is recorded under its agent and its own in-run check still runs',()=>{
@@ -464,4 +467,104 @@ test('T=/abs/wt; codex exec -C $T records the place of /abs/wt, not a $T path; a
  assert.deepEqual(hook(f,launch(f,`T=${wt}; cd $T && (codex exec "Build U"; echo $?)`,'toolu_v3')),{});
  const byId=new Map(launches(f).map(o=>[o.source_record_id,o.meta.launch.cwd]));
  assert.equal(byId.get('codex-launch:s:toolu_v1'),'.worktrees/wt');assert.equal(byId.get('codex-launch:s:toolu_v2'),null);assert.equal(byId.get('codex-launch:s:toolu_v3'),'.worktrees/wt');
+});
+
+// ---- plan link: a top-level dispatch or Codex launch from a session linked to no open plan (profile planLink) ----
+const setMode = (f, mode) => writeFileSync(join(f.d, 'profile.json'), JSON.stringify({ planLink: mode }));
+const gitRepo = (repo, branch) => { for (const a of [['init', '-q', '-b', branch], ['config', 'user.email', 't@x'], ['config', 'user.name', 'Tester'], ['commit', '-q', '--allow-empty', '-m', 'root']]) execFileSync('git', a, { cwd: repo, stdio: 'ignore' }); };
+/** Session `s` is bound; `u` has no binding; `b` has none either, but its folder is on a branch that is task T's alias. */
+function linkFixture(mode) {
+  const f = fixture(); f.run.items.find((i) => i.ref === 'T').branch = 'feat/t'; saveRun(f.repo, f.run);
+  gitRepo(f.repo, 'feat/t'); if (mode) setMode(f, mode); return f;
+}
+const dispatchOf = (session, extra = {}) => ({ ...pre(), session_id: session, ...extra });
+const context = (r) => r.hookSpecificOutput?.additionalContext;
+const diagnostics = (f) => readdirSync(f.d).filter((n) => n.startsWith('diagnostics-')).flatMap((n) => readFileSync(join(f.d, n), 'utf8').trim().split('\n').map(JSON.parse));
+const cliMain = (f, argv, env = {}) => { let stdout = '', stderr = ''; return main(argv, { repo: f.repo, now: NOW, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { DELIVERY_NO_SYNC: '1', ...env } }).then((code) => ({ code, stdout, stderr })); };
+
+for (const [mode, linked, unlinked] of [['off', 'allowed', 'allowed'], ['warn', 'allowed', 'warned'], ['require', 'allowed', 'refused']]) {
+  test(`planLink ${mode}: bound session ${linked}; unbound ${unlinked}; branch that maps to one task is linked (and binds)`, () => {
+    const f = linkFixture(mode);
+    assert.deepEqual(hook(f, dispatchOf('s')), {});
+    const r = hook(f, dispatchOf('u'));
+    if (unlinked === 'allowed') assert.deepEqual(r, {});
+    if (unlinked === 'warned') { assert.equal(denied(r), false); assert.match(context(r), /linked to no open delivery plan/); assert.equal(context(r).includes('\n'), false, 'one line'); }
+    if (unlinked === 'refused') { assert.equal(denied(r), true); assert.match(r.hookSpecificOutput.permissionDecisionReason, /may not start agents/); }
+    // The branch rule is bindByBranch's: the call is linked, whatever the mode, even with no session file yet.
+    const viaBranch = { ...dispatchOf('b'), cwd: f.repo };
+    assert.deepEqual(hook(f, viaBranch), {}); assert.equal(JSON.parse(readFileSync(sessionPath(f.repo, 'claude', 'b'), 'utf8')).plan, R);
+  });
+}
+test('planLink: with no profile the default is warn; the default is one constant and the template carries it', () => {
+  const f = linkFixture(); assert.equal(PLAN_LINK_DEFAULT, 'warn');
+  assert.match(context(hook(f, dispatchOf('u'))), /linked to no open delivery plan/);
+  assert.equal(JSON.parse(readFileSync(new URL('../templates/profile.template.json', import.meta.url), 'utf8')).planLink, PLAN_LINK_DEFAULT);
+});
+test('planLink: the warning and the refusal list the open plans and name the link command; the refusal names the escape', () => {
+  const f = linkFixture('require');
+  const second = { ...f.run, run: 'budget/r2', run_id: 'r2', items: f.run.items.map((i) => ({ ...i, item_id: i.item_id.replace(R, 'budget/r2'), branch: undefined })) }; saveRun(f.repo, second);
+  const refused = hook(f, dispatchOf('u')).hookSpecificOutput.permissionDecisionReason;
+  for (const want of ['budget/r1', 'budget/r2', 'delivery.mjs session set <campaign>/<run>', 'session set --none --reason "<why>"']) assert.ok(refused.includes(want), `${want}\n${refused}`);
+  setMode(f, 'warn'); const warned = context(hook(f, dispatchOf('u')));
+  for (const want of ['budget/r1', 'budget/r2', 'delivery.mjs session set <campaign>/<run>']) assert.ok(warned.includes(want), warned);
+});
+test('planLink: a project with no open plan is left alone in every mode', () => {
+  for (const mode of ['off', 'warn', 'require']) {
+    const f = linkFixture(mode); f.run.status = 'closed'; f.run.updated_at = '2026-11-19T00:00:00Z'; saveRun(f.repo, f.run);
+    assert.deepEqual(hook(f, dispatchOf('u')), {}, mode);
+  }
+});
+test('planLink: a subagent\'s own tool call is never checked, in every mode', () => {
+  for (const mode of ['off', 'warn', 'require']) {
+    const f = linkFixture(mode);
+    assert.deepEqual(hook(f, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'echo hi' }, session_id: 'u', agent_id: 'a1', agent_type: 'js-dev', cwd: f.repo }), {}, mode);
+  }
+});
+test('planLink: a Codex launch through Bash is checked like a dispatch, and a plain Bash call is not', () => {
+  for (const [mode, expect] of [['off', 'allowed'], ['warn', 'warned'], ['require', 'refused']]) {
+    const f = linkFixture(mode), bash = (command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command }, session_id: 'u', cwd: f.repo });
+    execFileSync('git', ['checkout', '-q', '-b', 'scratch'], { cwd: f.repo }); // a branch that maps to no task
+    const r = hook(f, bash('codex exec "Build T"'));
+    assert.equal(expect === 'refused' ? denied(r) : Boolean(context(r)), expect !== 'allowed', mode);
+    assert.deepEqual(hook(f, bash('echo hi')), {}, 'not a launch');
+    assert.deepEqual(hook(f, { ...bash('codex exec "Build T"'), session_id: 's' }), {}, 'a bound session');
+  }
+});
+test('planLink escape: `session set --none --reason` is recorded and ends the warning and the refusal; it needs a reason, a session and no plan', async () => {
+  const f = linkFixture('require');
+  assert.equal(denied(hook(f, dispatchOf('u'))), true);
+  for (const argv of [['session', 'set', '--none'], ['session', 'set', '--none', '--reason', '  '], ['session', 'set', '--none', '--reason', 'why', '--plan', R]]) assert.equal((await cliMain(f, argv, { CLAUDE_CODE_SESSION_ID: 'u' })).code, 2, argv.join(' '));
+  assert.equal((await cliMain(f, ['session', 'set', '--none', '--reason', 'one-off audit']).then((r) => r.code)), 2, 'no session to bind');
+  const r = await cliMain(f, ['session', 'set', '--none', '--reason', 'one-off audit'], { CLAUDE_CODE_SESSION_ID: 'u' });
+  assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /SESSION claude:u -> none \(one-off audit\)/);
+  const file = JSON.parse(readFileSync(sessionPath(f.repo, 'claude', 'u'), 'utf8'));
+  assert.equal(file.bound_by, 'none'); assert.equal(file.reason, 'one-off audit'); assert.equal(file.plan, null);
+  const history = readdirSync(f.d).filter((n) => n.startsWith('history-')).flatMap((n) => readFileSync(join(f.d, n), 'utf8').trim().split('\n')).join('\n');
+  assert.match(history, /one-off audit/, 'the reason is in the write history');
+  assert.deepEqual(hook(f, dispatchOf('u')), {});
+  setMode(f, 'warn'); assert.deepEqual(hook(f, dispatchOf('u')), {});
+  assert.equal(denied(hook(f, dispatchOf('other'))), false); assert.ok(context(hook(f, dispatchOf('other'))), 'another session is still warned');
+  // Doctor says so, and does not call the binding missing.
+  const lines = doctorReport(f.repo, '.claude/skills/delivery-monitor').lines;
+  assert.ok(lines.includes('session: claude:u -> none (dispatches outside any plan on purpose: one-off audit)'), lines.join('\n'));
+  assert.ok(lines.includes('plan link: warn (default unless the profile sets planLink)') || lines.includes('plan link: warn'), lines.join('\n'));
+});
+test('planLink: unreadable evidence never refuses; it writes one plan-link-unavailable diagnostic per session', () => {
+  for (const broken of ['profile', 'value', 'session']) {
+    const f = linkFixture('require');
+    if (broken === 'profile') writeFileSync(join(f.d, 'profile.json'), '{broken');
+    if (broken === 'value') setMode(f, 'sometimes');
+    if (broken === 'session') writeFileSync(sessionPath(f.repo, 'claude', 'u'), '{broken');
+    for (let i = 0; i < 2; i++) assert.deepEqual(hook(f, dispatchOf('u')), {}, broken);
+    assert.equal(diagnostics(f).filter((d) => d.kind === 'plan-link-unavailable').length, 1, broken);
+    assert.equal(diagnostics(f).filter((d) => d.kind === 'budget-check-unavailable').length, 0, broken);
+  }
+});
+test('planLink: validateProfile accepts off, warn and require and rejects anything else', async () => {
+  const f = linkFixture();
+  for (const [value, code] of [['off', 0], ['warn', 0], ['require', 0], ['sometimes', 2], [true, 2], [null, 2]]) {
+    const file = join(f.repo, 'p.json'); writeFileSync(file, JSON.stringify({ planLink: value }));
+    const r = await cliMain(f, ['profile', 'set', '--from', file]); assert.equal(r.code, code, `${JSON.stringify(value)}: ${r.stderr}`);
+    if (code) assert.match(r.stderr, /planLink must be one of "off", "warn", "require"/);
+  }
 });
