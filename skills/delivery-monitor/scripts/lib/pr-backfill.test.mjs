@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { derivePrObservations, readMergedPrs, acceptPr } from './pr-backfill.mjs';
+import { derivePrObservations, readMergedPrs, acceptPr, resolvePr } from './pr-backfill.mjs';
 
 const R = 'bp/run-1', id = (l, r) => `${R}/${l}-${r}`;
 const it = (ref, level, parent, extra = {}) => ({ item_id: id(level, ref), ref, level, parent_item_id: parent, ...extra });
@@ -29,11 +29,11 @@ test('task PR into main directly is a task done; task PR into a branch of ANOTHE
 });
 test('later merge for the same item is a note, not episode-2; ambiguity and unassociated PRs are notes; unmerged PRs ignored', () => {
   const { records, notes } = derive([pr(1, 'feat/bookmark-polish-m1-t3', 'feat/bookmark-polish-m1', '2026-10-03T00:00:00Z'), pr(2, 'feat/bookmark-polish-m1-t3', 'feat/bookmark-polish-m1', '2026-10-04T00:00:00Z'),
-    pr(3, 'feat/bookmark-polish-x', 'main', '2026-10-04T00:00:00Z', { title: 'T1.3 and T1.4' }), pr(4, 'feat/bookmark-polish-m1-t4', 'feat/bookmark-polish-m1', null)]);
+    pr(3, 'feat/bookmark-polish-x', 'main', '2026-10-04T00:00:00Z', { title: 'bp: T1.3 and T1.4' }), pr(4, 'feat/bookmark-polish-m1-t4', 'feat/bookmark-polish-m1', null)]);
   assert.equal(records.length, 1); assert.ok(notes.some((n) => /later merge.*PR #2.*T1\.3/.test(n))); assert.ok(notes.some((n) => /PR #3.*ambiguous/.test(n)));
 });
 test('title association (b) works for a PR whose head carries no mapping', () => {
-  assert.deepEqual(derive([pr(9, 'feat/bookmark-polish-misc', 'main', '2026-10-03T00:00:00Z', { title: 'Land T1.4 polish' })]).records.map((r) => r.ref), ['T1.4']);
+  assert.deepEqual(derive([pr(9, 'feat/bookmark-polish-misc', 'main', '2026-10-03T00:00:00Z', { title: 'bp: Land T1.4 polish' })]).records.map((r) => r.ref), ['T1.4']);
 });
 test('F14 semantics: epoch/cutoff decide eligibility and episode-1; --since only gates emission', () => {
   const prs = [pr(1, 'feat/bookmark-polish-m1-t3', 'feat/bookmark-polish-m1', '2026-09-20T00:00:00Z'), pr(2, 'feat/bookmark-polish-m1-t3', 'feat/bookmark-polish-m1', '2026-10-05T00:00:00Z'), pr(3, 'feat/bookmark-polish-m1-t4', 'feat/bookmark-polish-m1', '2026-10-06T00:00:00Z')];
@@ -93,4 +93,62 @@ test('D2: a task PR into a stacked mission branch still gives task done at its o
   const { records } = derivePrObservations({ run: run2, now: NOW, cutoff: '2026-12-31T00:00:00Z', prs: [pr(10, 'feat/replay-a-m4-t1', B4, '2026-10-02T00:00:00Z'), pr(11, B4, B3, '2026-10-03T00:00:00Z'), pr(12, `${B4}-r2`, B3, '2026-10-04T00:00:00Z'), pr(13, B3, 'main', '2026-10-05T00:00:00Z')] });
   const t = records.find((r) => r.ref === 'T4.1'); assert.equal(t.at, '2026-10-02T00:00:00.000Z'); assert.equal(t.meta.landing, false);
   const m4 = records.filter((r) => r.ref === 'M4'); assert.equal(m4.length, 1); assert.equal(m4[0].source_record_id, 'pr:11');
+});
+
+// Link reasons and the campaign anchor: a title ref needs its campaign, and one PR links to at most one plan.
+test('acceptPr: a task PR into its mission branch linked by title needs the campaign', () => {
+  const p = (title) => pr(20, 'feat/bookmark-polish-misc', 'feat/bookmark-polish-m1', '2026-10-03T00:00:00Z', { title });
+  const no = acceptPr(run, p('T1.3 polish')); assert.equal(no.item, null); assert.equal(no.how, 'no-campaign'); assert.match(no.note, /title names T1\.3 but not campaign bp/);
+  const yes = acceptPr(run, p('bp T1.3 polish')); assert.equal(yes.item.ref, 'T1.3'); assert.equal(yes.how, 'title'); assert.equal(yes.landing, false);
+});
+test('acceptPr: a stacked mission PR linked by title needs the campaign', () => {
+  const p = (title) => pr(21, 'feat/replay-a-extra', B3, '2026-10-03T00:00:00Z', { title });
+  const no = acceptPr(stack, p('M4 extra')); assert.equal(no.stacked, undefined); assert.equal(no.how, 'no-campaign');
+  const yes = acceptPr(stack, p('ra: M4 extra')); assert.deepEqual([yes.stacked.head.ref, yes.stacked.base.ref], ['M4', 'M3']); assert.equal(yes.how, 'title');
+});
+
+const plan = (camp, extra = {}) => { const r = `${camp}/run-1`, i = (ref, level, parent) => ({ item_id: `${r}/${level}-${ref}`, ref, level, parent_item_id: parent });
+  return { run: r, version: 1, status: 'open', source_epoch: { from: '2026-10-01T00:00:00Z', until: null, integration_ref: 'main' }, branch_map: [{ pattern: `${camp}-m(?<m>\\d+)$`, ref: 'M{m}' }],
+    items: [i(camp, 'campaign', null), i('M1', 'mission', `${r}/campaign-${camp}`), i('T1.5', 'task', `${r}/mission-M1`)], ...extra }; };
+const alpha = plan('alpha'), beta = plan('beta'), AT = '2026-10-05T00:00:00Z';
+test('resolvePr: an explicit match in one plan beats a title match in another', () => {
+  const r = resolvePr([alpha, beta], pr(30, 'feat/alpha-m1', 'main', AT, { title: 'beta M1 follow-up' }));
+  assert.equal(r.run.run, 'alpha/run-1'); assert.equal(r.item.ref, 'M1'); assert.equal(r.how, 'branch_map');
+});
+test('resolvePr: title matches in two plans are ambiguous and name each plan and ref; explicit matches in two plans too', () => {
+  const r = resolvePr([alpha, beta], pr(31, 'feat/x', 'main', AT, { title: 'alpha and beta: T1.5' }));
+  assert.equal(r.run, null); assert.equal(r.cause, 'ambiguous'); assert.match(r.note, /alpha\/run-1 T1\.5/); assert.match(r.note, /beta\/run-1 T1\.5/);
+  const both = [alpha, { ...beta, branch_map: [{ pattern: 'shared-m(?<m>\\d+)$', ref: 'M{m}' }] }, { ...alpha, run: 'gamma/run-1', branch_map: [{ pattern: 'shared-m(?<m>\\d+)$', ref: 'M{m}' }] }];
+  assert.equal(resolvePr(both, pr(32, 'feat/shared-m1', 'main', AT)).cause, 'ambiguous');
+});
+test('resolvePr: a title ref with no campaign gives cause no-campaign with the note; nothing at all gives no-item', () => {
+  const r = resolvePr([alpha, beta], pr(33, 'feat/x', 'main', AT, { title: 'T1.5 tidy' }));
+  assert.equal(r.cause, 'no-campaign'); assert.match(r.note, /alpha\/run-1: title names T1\.5 but not campaign alpha/);
+  assert.deepEqual([resolvePr([alpha], pr(34, 'feat/x', 'main', AT)).cause, resolvePr([alpha], pr(34, 'feat/x', 'main', AT)).note], ['no-item', null]);
+});
+test('resolvePr: a longer campaign that contains a shorter one anchors only itself, even when its plan is closed or outside the merge time', () => {
+  const cart = plan('cart', { branch_map: [] }), longer = plan('cart-retry-flow', { status: 'closed', updated_at: '2026-09-01T00:00:00Z', source_epoch: { from: '2026-08-01T00:00:00Z', until: '2026-09-01T00:00:00Z', integration_ref: 'main' } });
+  const r = resolvePr([cart, longer], pr(35, 'fix/cart-retry-flow-m1', 'main', AT, { title: 'cart-retry-flow M1: x' }));
+  assert.equal(r.run, null); assert.equal(r.cause, 'no-campaign');
+  assert.equal(resolvePr([cart, longer], pr(36, 'fix/cart-m1', 'main', AT, { title: 'M1: x' })).item.ref, 'M1');
+});
+test('resolvePr: the time window: from is inclusive, until and a close at the merge exclude', () => {
+  const at = (extra) => resolvePr([plan('alpha', extra)], pr(37, 'feat/alpha-m1', 'main', AT)).run?.run ?? null;
+  assert.equal(at({ source_epoch: { from: AT, until: null, integration_ref: 'main' } }), 'alpha/run-1');
+  assert.equal(at({ source_epoch: { from: '2026-10-06T00:00:00Z', until: null, integration_ref: 'main' } }), null);
+  assert.equal(at({ source_epoch: { from: '2026-10-01T00:00:00Z', until: AT, integration_ref: 'main' } }), null);
+  assert.equal(at({ status: 'closed', updated_at: AT }), null);
+  assert.equal(at({ status: 'closed', updated_at: '2026-10-05T00:00:01Z' }), 'alpha/run-1');
+});
+test('resolvePr: the integration branch replaces every plan\'s integration_ref', () => {
+  const p = pr(38, 'feat/alpha-m1', 'trunk', AT);
+  assert.equal(resolvePr([alpha], p).run, null); assert.equal(resolvePr([alpha], p, 'trunk').item.ref, 'M1');
+});
+test('derivePrObservations with every plan: nothing for an ambiguous or anchorless PR, nothing for a PR another plan takes', () => {
+  const prs = [pr(40, 'feat/x', 'main', AT, { title: 'alpha and beta: T1.5' }), pr(41, 'feat/x', 'main', AT, { title: 'T1.5 tidy' }), pr(42, 'feat/beta-m1', 'main', AT, { title: 'alpha M1 notes' }), pr(43, 'feat/alpha-m1', 'main', AT)];
+  const { records, notes } = derivePrObservations({ run: alpha, runs: [alpha, beta], prs, now: NOW, cutoff: '2026-12-31T00:00:00Z' });
+  assert.deepEqual(records.map((r) => r.source_record_id), ['pr:43']);
+  assert.ok(notes.some((n) => /PR #40.*matches items in 2 plans/.test(n)), notes.join('|'));
+  assert.ok(notes.some((n) => /PR #41.*but not campaign alpha/.test(n)), notes.join('|'));
+  assert.ok(notes.some((n) => /PR #42.*linked to beta\/run-1 \(branch_map\), not alpha\/run-1/.test(n)), notes.join('|'));
 });

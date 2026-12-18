@@ -685,11 +685,29 @@ test('D4: an association that disappears (title-matched before a branch_prefix r
   const { repo, p } = prSetup({ branch_map: [] });
   assert.equal(run(repo, ['event', 'T1.1', 'dispatched', '--id', 'd1', '--at', '2026-09-17T00:00:00Z']).code, 0);
   const cliBefore = resolveObservations(repo).active.filter((o) => o.source === 'cli').map((o) => o.observation_id).sort();
-  const stray = prRec(476, 'chore/board-replay-a-buffering-carry', 'main', '2026-09-25T00:00:00Z', 'board: M1 carry');
+  const stray = prRec(476, 'chore/board-replay-a-buffering-carry', 'main', '2026-09-25T00:00:00Z', 'board: sec M1 carry');
   pr$(repo, [stray]); assert.deepEqual(activePr(repo).map((o) => o.ref), ['M1']);
   recut(repo, p, { branch_prefix: ['lm-deferred'] });
   const r = pr$(repo, [stray]); assert.match(r.stdout, /BACKFILL events=0 .*retracted=1/); assert.deepEqual(activePr(repo), []);
   assert.deepEqual(resolveObservations(repo).active.filter((o) => o.source === 'cli').map((o) => o.observation_id).sort(), cliBefore);
+});
+// A PR links to one plan: every registered plan is asked, and a title ref needs its campaign.
+const opsPlan = (repo) => { const o = { ...plan(1, [{ ref: 'T1.1' }]), campaign_id: 'ops', campaign: { ref: 'ops' } }; o.missions[0].ref = 'M1'; const r = run(repo, ['plan', 'register', '--from', writePlan(repo, o, 'ops.md'), '--id', 'reg-ops']); assert.equal(r.code, 0, r.stderr); };
+test('backfill --pr: an ambiguous or anchorless PR writes nothing; an item with no prior done event gets one', () => {
+  const { repo } = prSetup(); opsPlan(repo);
+  assert.deepEqual(resolveObservations(repo).active.filter((o) => o.event === 'done'), []);
+  const r = pr$(repo, [prRec(10, 'chore/x', 'main', '2026-09-25T00:00:00Z', 'sec ops: M1 carry'), prRec(11, 'chore/y', 'main', '2026-09-25T00:00:00Z', 'M1 carry'), prRec(12, 'feat/new-era-m1', 'main', '2026-09-25T00:00:00Z')], ['--plan', 'sec/run-1']);
+  assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /BACKFILL events=1 /);
+  assert.match(r.stdout, /NOTE PR #10 .*matches items in 2 plans: ops\/run-1 M1, sec\/run-1 M1/); assert.match(r.stdout, /NOTE PR #11 .*title names M1 but not campaign sec/);
+  assert.deepEqual(resolveObservations(repo).active.filter((o) => o.event === 'done').map((o) => [o.plan, o.ref, o.source_record_id]), [['sec/run-1', 'M1', 'pr:12']]);
+});
+test('backfill --pr: a full rerun retracts an earlier inferred event that is now ambiguous; --dry-run lists it first', () => {
+  const { repo } = prSetup();
+  const stray = prRec(20, 'chore/x', 'main', '2026-09-25T00:00:00Z', 'sec ops: M1 carry');
+  assert.match(pr$(repo, [stray]).stdout, /BACKFILL events=1 /); assert.deepEqual(activePr(repo).map((o) => o.source_record_id), ['pr:20']);
+  opsPlan(repo);
+  const dry = pr$(repo, [stray], ['--plan', 'sec/run-1', '--dry-run']); assert.match(dry.stdout, /^WOULD-RETRACT .*pr%3A20/m); assert.equal(activePr(repo).length, 1);
+  const r = pr$(repo, [stray], ['--plan', 'sec/run-1']); assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /BACKFILL events=0 .*retracted=1/); assert.deepEqual(activePr(repo), []);
 });
 test('D4: with --since or --cutoff reconciliation is skipped with a NOTE; a retracted observation whose PR associates again is revived', () => {
   const { repo, p } = prSetup();
