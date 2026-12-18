@@ -239,7 +239,17 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
       return within(period, new Date(p.mergedAt).toISOString()) && p.baseRefName === branch.name;
     }).sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number);
     const droppedNote = `; dropped from P: ${dropped.merged_at} with no valid mergedAt, ${dropped.base} with no baseRefName`;
-    const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan));
+    // A done event an earlier `backfill --pr` inferred counts only while resolvePr still gives its source PR, rebuilt from the event's
+    // own fields, the event's plan and item (for a stacked mission, the head mission). Each run's own integration_ref, as backfill
+    // used. An older event without those fields is kept, as explicit evidence.
+    const supported = (o) => {
+      if (!(o.source === 'git' && String(o.source_record_id).startsWith('pr:'))) return true;
+      const m = o.meta ?? {};
+      if (!Number.isInteger(m.pr) || typeof m.head_ref !== 'string' || typeof m.base_ref !== 'string' || !Number.isFinite(Date.parse(o.at))) return true;
+      const r = resolvePr(runs, { number: m.pr, headRefName: m.head_ref, baseRefName: m.base_ref, title: o.raw ?? null, mergedAt: o.at });
+      return r.run?.run === o.plan && (r.item ?? r.stacked?.head)?.item_id === o.item_id;
+    };
+    const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan) && supported(o));
     const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
     const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
     // A mission is done when every non-cancelled task is done, and it has at least one.
@@ -257,20 +267,11 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     // A sub-agent step `taskCosts` assigns to the task, priced, with a model.
     const stepOn = (tk) => [...(tc.tasks.get(tk)?.keys ?? []).filter((info) => { const k = tcKey.get(info.dispatch_key); return !info.unpriced && k?.usd > 0 && Object.keys(k.vector ?? {}).length > 0; }).map((info) => info.dispatch_key), ...(codexOn.get(tk) ?? [])];
     // Every plan of the PR's time is asked once per PR (resolvePr); the done check stays here.
-    const byNumber = new Map(got.prs.filter((p) => object(p) && Number.isFinite(Date.parse(p.mergedAt))).map((p) => [p.number, p])), picked = new Map();
-    const pick = (p) => { if (!picked.has(p.number)) picked.set(p.number, resolvePr(runs, p, branch.name)); return picked.get(p.number); };
+    const picked = new Map(), pick = (p) => { if (!picked.has(p.number)) picked.set(p.number, resolvePr(runs, p, branch.name)); return picked.get(p.number); };
     const winner = (r) => r.item ?? r.stacked?.head ?? null;
-    // A done event an earlier `backfill --pr` inferred counts only while resolvePr still gives its PR to that plan and item. Its own PR
-    // when the list has it; else, for a stacked mission landed by this PR, the plan this PR goes to.
-    const supported = (o, p) => {
-      if (!(o.source === 'git' && String(o.source_record_id).startsWith('pr:'))) return true;
-      const src = o.meta?.pr === p.number ? p : byNumber.get(o.meta?.pr);
-      if (src) { const r = pick(src); return r.run?.run === o.plan && winner(r)?.item_id === o.item_id; }
-      return o.meta?.landing_pr === p.number && pick(p).run?.run === o.plan;
-    };
     const link = (p) => {
       const sha = p.mergeCommit?.oid ?? null;
-      const byEvent = doneEvents.filter((o) => ((o.meta?.pr != null && o.meta.pr === p.number) || sameSha(o.meta?.git_sha, sha)) && supported(o, p));
+      const byEvent = doneEvents.filter((o) => ((o.meta?.pr != null && o.meta.pr === p.number) || sameSha(o.meta?.git_sha, sha)));
       if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, o.item_id) }])).values()].filter((x) => x.it) };
       const r = pick(p), it = winner(r);
       if (!it) return { items: [], cause: r.cause, note: r.note ?? 'no plan of its time has an item matching its branch or title, and no done event names it' };

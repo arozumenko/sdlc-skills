@@ -441,11 +441,11 @@ test('link: an explicit match in one plan beats a title match in another; a not-
 });
 test('link: an inferred done event counts only while resolvePr still gives its PR that plan and item; event done and backfill --git events stay trusted', (t) => {
   const f = fixture(t); opsPlan(f);
-  const inferred = (n, plan, ref, extra = {}) => f.obs.push(mk({ plan, item_id: plan === R ? id(ref) : `${O}/${ref.toLowerCase()}`, ref, event: 'done', at: DONE, source: 'git', host: 'git', source_record_id: `pr:${n}`, transition_id: `${plan}/${ref}/done/pr${n}`, meta: { version: 1, pr: n, git_sha: String(n).padStart(40, 'a'), ...extra } }));
-  inferred(11, R, 'T2'); // title without campaign: no longer supported
-  inferred(12, R, 'T3'); // resolvePr now gives T2: another item
-  inferred(13, O, 'T2'); // resolvePr now gives sec/run-1 T2: another plan
-  inferred(14, R, 'T1'); // still supported
+  const inferred = (n, plan, ref, head, title = `PR ${n}`) => f.obs.push(mk({ plan, item_id: plan === R ? id(ref) : `${O}/${ref.toLowerCase()}`, ref, event: 'done', at: DONE, source: 'git', host: 'git', source_record_id: `pr:${n}`, transition_id: `${plan}/${ref}/done/pr${n}`, raw: title, meta: { version: 1, pr: n, git_sha: String(n).padStart(40, 'a'), head_ref: head, base_ref: 'main' } }));
+  inferred(11, R, 'T2', 'x/11', 'T2 tidy'); // title without campaign: no longer supported
+  inferred(12, R, 'T3', 'feat/t3x', 'sec: T2 again'); // resolvePr now gives T2: another item
+  inferred(13, O, 'T2', 'feat/t2'); // resolvePr now gives sec/run-1 T2: another plan
+  inferred(14, R, 'T1', 'feat/t1'); // still supported
   f.obs.push(mk({ plan: R, item_id: id('T2'), ref: 'T2', event: 'done', at: DONE, source: 'git', host: 'git', source_record_id: 'b'.repeat(40), transition_id: 'git-t2', meta: { version: 1, git_sha: 'b'.repeat(40) } }));
   const doc = f.assess({ prs: [pr(11, 'x/11', { title: 'T2 tidy' }), pr(12, 'feat/t3x', { title: 'sec: T2 again' }), pr(13, 'feat/t2'), pr(14, 'feat/t1'), pr(15, 'x/15', { sha: 'b'.repeat(40) })] });
   const linked = [...doc.rows.R9.misses].map((m) => [m.pr, m.linked_by]).sort((a, b) => a[0] - b[0]);
@@ -541,4 +541,46 @@ test('D: more than 5 sessions: JSON holds every group, Markdown lists 5', (t) =>
   const md = renderAssessMarkdown({ assessed, effort: { shares: { 120: 'no data', 300: 'no data', 900: 'no data' }, human_s: 0, agent_clock_s: 0, agent_hours_s: 0, human_events: 0, method: 'm' }, generated_at: 'now', paths: [] });
   const line = md.split('\n').find((l) => l.includes('bound to no plan'));
   assert.equal(line, '- bound to no plan: 7 sessions, 28 steps; largest: s6-abcde 7 (js-dev), s5-abcde 6 (js-dev), s4-abcde 5 (js-dev), s3-abcde 4 (js-dev), s2-abcde 3 (js-dev), …');
+});
+
+// ---------- inferred done events are checked from their own evidence ----------
+/** A `backfill --pr` done event as derivePrObservations writes it: the source PR's number, head, base and title travel with it. */
+const inferredDone = (f, { ref, n, head, base = 'main', title = `PR ${n}`, at = DONE, sha = String(n).padStart(40, 'a'), extra = {} }) => f.obs.push(mk({ plan: R, item_id: id(ref), ref, level: ref.startsWith('G') ? 'mission' : 'task', event: 'done', at,
+  source: 'git', host: 'git', source_record_id: `pr:${n}`, transition_id: `${id(ref)}/done/episode-1`, raw: title, meta: { version: 1, pr: n, git_sha: sha, head_ref: head, base_ref: base, ...extra } }));
+/** A second mission G2 on feat/g2, with no task. */
+const withG2 = (f) => { f.run.items.push({ item_id: id('G2'), ref: 'G2', level: 'mission', parent_item_id: `${R}/campaign`, branch: 'feat/g2' }); saveRun(f.repo, f.run); };
+
+test('an inferred done event its own PR no longer supports does not mark the item done, for a task or a mission through its tasks', (t) => {
+  const f = fixture(t);
+  subagent(f, { agent: 'a2', ref: 'T2' });
+  inferredDone(f, { ref: 'T1', n: 60, head: 'x/60', title: 'T1 tidy' }); inferredDone(f, { ref: 'T2', n: 61, head: 'x/61', title: 'T2 tidy' }); inferredDone(f, { ref: 'T3', n: 62, head: 'x/62', title: 'T3 tidy' });
+  const doc = f.assess({ prs: [pr(63, 'feat/t2'), pr(64, 'feat/g1')] });
+  assert.equal(doc.rows.R9.denominator, 0, 'no explicit done event: nothing is done');
+  assert.deepEqual(doc.rows.R9.outside.map((m) => [m.pr, m.cause]), [[63, 'not-done'], [64, 'not-done']]);
+});
+test('a stacked inferred event gives the same result whether its source PR is in the list or not', (t) => {
+  const f = fixture(t); withG2(f);
+  subagent(f, { agent: 'a', ref: null }); // unrelated, keeps the store non-empty
+  const landing = 'e'.repeat(40);
+  inferredDone(f, { ref: 'G2', n: 70, head: 'feat/g2', base: 'feat/g1', title: 'stack G2', sha: landing, extra: { stacked_into: 'G1', landing_pr: 71, landing: true } });
+  const src = pr(70, 'feat/g2', { base: 'feat/g1', at: '2026-11-01T09:00:00Z' }), main = pr(71, 'feat/g1', { sha: landing });
+  const rows = (prs) => { const r = f.assess({ prs }).rows.R9; return [r.denominator, r.numerator, r.misses.map((m) => [m.pr, m.ref, m.linked_by])]; };
+  assert.deepEqual(rows([main]), [1, 0, [[71, 'G2', 'done event']]]);
+  assert.deepEqual(rows([src, main]), rows([main]));
+});
+test('a stale stacked event (title-only link to G1 landing through a valid G2 PR) does not credit the G2 PR with G1\'s steps', (t) => {
+  const f = fixture(t); withG2(f);
+  subagent(f, { agent: 'g1', ref: 'T1' }); // priced, on G1's task
+  f.obs.push(mk({ plan: R, item_id: id('G2'), ref: 'G2', level: 'mission', event: 'done', at: DONE, source: 'cli', host: 'cli', source_record_id: 'done-G2', transition_id: `${id('G2')}/done/cli`, meta: { version: 1 } }));
+  const landing = 'f'.repeat(40);
+  inferredDone(f, { ref: 'G1', n: 80, head: 'x/80', base: 'feat/g2', title: 'G1 stuff', sha: landing, extra: { stacked_into: 'G2', landing_pr: 81, landing: true } });
+  const { R9 } = f.assess({ prs: [pr(81, 'feat/g2', { sha: landing })] }).rows;
+  assert.equal(R9.denominator, 1); assert.equal(R9.numerator, 0);
+  assert.deepEqual(R9.misses.map((m) => [m.pr, m.ref, m.linked_by]), [[81, 'G2', 'alias']]);
+});
+test('an older inferred done event without its source PR fields is kept as explicit evidence', (t) => {
+  const f = fixture(t);
+  f.obs.push(mk({ plan: R, item_id: id('T2'), ref: 'T2', event: 'done', at: DONE, source: 'git', host: 'git', source_record_id: 'pr:90', transition_id: `${id('T2')}/done/episode-1`, meta: { version: 1, pr: 90 } }));
+  const { R9 } = f.assess({ prs: [pr(90, 'x/90', { title: 'T2 tidy' })] }).rows;
+  assert.deepEqual(R9.misses.map((m) => [m.pr, m.ref, m.linked_by]), [[90, 'T2', 'done event']]);
 });
