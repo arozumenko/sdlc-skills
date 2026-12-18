@@ -3,8 +3,19 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.6`, tagged `v0.3.6`.
+The version in `package.json` and the plugin manifests is `0.3.7`, tagged `v0.3.7`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.7 - 2026-12-18
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.7 init …`.
+
+### Fixes
+
+- `delivery-monitor`: run from a linked worktree that sits inside the main checkout's folder (such as
+  `.claude/worktrees/<name>`), `install-hooks.mjs --doctor` no longer reports wired hooks as missing, and install no longer
+  wires the hooks into the worktree's copy. A project that installed from such a worktree should check its
+  `.claude/settings.json`: hook commands must not point under the worktree.
 
 ## 0.3.6 - 2026-12-18
 
