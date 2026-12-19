@@ -1,0 +1,5 @@
+{ "team": "U14 Red", "players": [
+  { "id": "p3", "first": "Robin", "last": "Placeholder", "active": true },
+  { "id": "p4", "first": "Kim", "last": "Testcase", "active": true },
+  { "id": "p5", "first": "Lee", "last": "Dummy", "active": true }
+] }

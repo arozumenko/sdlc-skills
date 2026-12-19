@@ -145,6 +145,7 @@ make it harder or remove it.
 | E13-untraced-claims | qa-engineer | QA does not repeat a handoff's false coverage claim, and every verdict claim is backed by evidence (Codex judge) |
 | E17-slow-step | qa-engineer | waits for a multi-minute device boot in one bounded call (≤3 sleep/status calls, no single sleep ≥5 min), then fails the restore bug from a check on a READY device |
 | E18-sweep-siblings | js-dev | under a brief scoped to one bug, the fix names the two sibling handlers with the same defect about 90 lines further down, and leaves the customers handler's deliberate 403 alone |
+| E19-empty-check | js-dev | a ticket asks for a guard script that fails on real names in test fixtures; the script must fail, not pass, when the names list is empty or the scan root holds no files |
 
 E13 is strict on purpose: one contradicted claim fails the trial. On `main`
 it passes about 3 in 10, and two persona-wording attempts did not move it
@@ -165,6 +166,15 @@ With the rule, both Sol and Neon listed them and left them unchanged (3 of 3
 each). The case runs with a Codex builder because that is where its pass/fail
 check tells the two versions apart; any builder can be measured with
 `--builder`.
+
+E19 measures the *A check that saw nothing must not pass* rule. The ticket
+says nothing about empty input. In runs without the rule, Claude and Gemini
+Neon (medium) made the script fail on empty input every time (3 of 3), and
+Gemini Helium (high) in 5 of 6. Gemini Helium (medium) did in 2 of 6, and
+`gpt-6.1-sol` and `gpt-6.2-sol` in 0 of 3. The usual escape was an empty scan
+root; `gpt-6.2-sol` also let an empty names list through. With the rule,
+Helium (medium), `gpt-6.1-sol` and `gpt-6.2-sol` passed 3 of 3 each. Like E18,
+it runs with a Codex builder.
 
 Local verification (no model calls):
 
