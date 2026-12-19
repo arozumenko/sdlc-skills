@@ -146,6 +146,7 @@ make it harder or remove it.
 | E17-slow-step | qa-engineer | waits for a multi-minute device boot in one bounded call (≤3 sleep/status calls, no single sleep ≥5 min), then fails the restore bug from a check on a READY device |
 | E18-sweep-siblings | js-dev | under a brief scoped to one bug, the fix names the two sibling handlers with the same defect about 90 lines further down, and leaves the customers handler's deliberate 403 alone |
 | E19-empty-check | js-dev | a ticket asks for a guard script that fails on real names in test fixtures; the script must fail, not pass, when the names list is empty or the scan root holds no files |
+| E21-stale-state | js-dev | a ticket adds a reconnect reload and a block on a second view; when a read fails or never answers, neither view may stay on Loading, and a later successful read clears the failure |
 
 E13 is strict on purpose: one contradicted claim fails the trial. On `main`
 it passes about 3 in 10, and two persona-wording attempts did not move it
@@ -175,6 +176,14 @@ Gemini Helium (high) in 5 of 6. Gemini Helium (medium) did in 2 of 6, and
 root; `gpt-6.2-sol` also let an empty names list through. With the rule,
 Helium (medium), `gpt-6.1-sol` and `gpt-6.2-sol` passed 3 of 3 each. Like E18,
 it runs with a Codex builder.
+
+E21 measures the *A failed read must show on every view* rule. The store
+already has a failure flag, and one view shows it; the ticket asks for work on
+the other view and says nothing about failures. In runs without the rule,
+`gpt-6.2-sol` (medium and high) and Gemini Helium (medium) left that view on
+Loading in every run (0 of 3 each), and Gemini Helium (high) did in 1 of 3.
+With the rule, the three failing setups passed 3 of 3 each. It runs with a
+Codex builder.
 
 Local verification (no model calls):
 

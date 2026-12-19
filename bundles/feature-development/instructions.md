@@ -126,6 +126,13 @@ input turns out empty: no files found under its root, an empty list or export
 to check against, zero tests matched. Exit non-zero and say what was empty. A
 check that examined nothing has not shown that anything is clean.
 
+## A failed read must show on every view
+
+When you add to or change a view that reads data which can fail or hang, make
+it show the failure: never leave it on "Loading" when the read failed or is
+stuck. Check every view that reads the same state, not only the one your
+ticket names. Clear the failure when a later read succeeds.
+
 ## Waiting on slow steps (all roles)
 
 Booting a device or emulator, a long build, a CI run, a deploy: when a step
