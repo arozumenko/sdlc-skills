@@ -1,0 +1,4 @@
+{
+  "comment": "Names of real club members. Test data must never contain them. Exported nightly from the member database.",
+  "names": ["Jordan Whitfield", "Maria Okonkwo", "Tomasz Lindqvist", "Priya Ramaswamy"]
+}

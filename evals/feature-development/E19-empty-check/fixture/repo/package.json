@@ -1,0 +1,11 @@
+{
+  "name": "club-roster",
+  "version": "1.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Roster service for a sports club",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --test"
+  }
+}

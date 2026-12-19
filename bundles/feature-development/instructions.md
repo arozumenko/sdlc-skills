@@ -119,6 +119,13 @@ the brief scopes you to the reported bug, leave them unchanged and list each
 one in your reply (file and function, one line on the defect) so it can be
 filed.
 
+## A check that saw nothing must not pass
+
+When you write a check, guard, audit or test filter, make it fail when its
+input turns out empty: no files found under its root, an empty list or export
+to check against, zero tests matched. Exit non-zero and say what was empty. A
+check that examined nothing has not shown that anything is clean.
+
 ## Waiting on slow steps (all roles)
 
 Booting a device or emulator, a long build, a CI run, a deploy: when a step
