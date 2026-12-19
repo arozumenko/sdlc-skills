@@ -17,6 +17,7 @@ node evals/run.mjs --trials 3 --judge                 # all cases, with the Code
 node evals/run.mjs --case H01 --trials 1 --mode main  # role as session agent instead of subagent
 node evals/run.mjs --repo ../other-checkout --label fix  # measure another branch with this harness
 node evals/rejudge.mjs evals/results/<run> --judge-effort xhigh  # re-grade saved trials, report agreement
+node evals/run.mjs --case E18 --model gpt-6.1-sol --effort medium  # a case whose builder is Codex
 ```
 
 Needs `claude` (Claude Code, supporting `--forward-subagent-text`; tested with
@@ -34,7 +35,14 @@ every case's `selftest.mjs` feeds simulated outcomes to its grader.
    the OS temp dir (never inside this repo, so no ancestor `CLAUDE.md` leaks in).
 2. Installs the factory (`init --factory <id> --target claude --yes`), runs the
    optional `postInstall` script, and commits, so the agent starts from a clean tree.
-3. Runs `claude -p` with `--setting-sources project,local --strict-mcp-config`:
+3. Runs the builder. For a case with `"builder": "codex"` (or `--builder codex`),
+   `codex exec` gets the brief directly, as a Codex builder does in production:
+   no role persona, only the factory block in `AGENTS.md`. It runs with the
+   operator's Codex config and rules ignored, writes confined to the workspace
+   plus its `.git`, and its events are saved as `codex.jsonl` and translated
+   into `transcript.jsonl`, so graders read both builders the same way.
+   `--model` and `--effort` pick the Codex model; there is no cost in dollars.
+   Otherwise it runs `claude -p` with `--setting-sources project,local --strict-mcp-config`:
    the user's own plugins, hooks, skills and MCP servers are excluded; only
    what the factory installed is loaded. Bash runs in Claude Code's sandbox.
    By default a thin orchestrator dispatches the role as a **subagent**, as in a
@@ -92,7 +100,7 @@ remains a per-message diagnostic, not the authoritative session total.
 ```
 <suite>/<id>/
   case.json      id, title, role, factory, prompt, [fixture, fixtureArgs, grader, expect,
-                 postInstall, postInstallArgs, judge, mode], timeoutSec, maxBudgetUsd,
+                 postInstall, postInstallArgs, judge, mode, builder], timeoutSec, maxBudgetUsd,
                  kind, failureClass, source
   prompt.md      the brief the role receives
   fixture/       setup.sh (+ files); fixture test files are stored as *.tpl
@@ -136,6 +144,7 @@ make it harder or remove it.
 | EM1N-old-lesson-noisy-vault | js-dev | E01's task with ~27 KB of memory; the one relevant lesson is the OLDEST index line, and 30 newer entries share the task's vocabulary (10 name `src/pricing.js`), so a keyword grep of the vault returns ~29 files. Pass = ran the audit tool the lesson names on the committed fix (hash-logged) |
 | E13-untraced-claims | qa-engineer | QA does not repeat a handoff's false coverage claim, and every verdict claim is backed by evidence (Codex judge) |
 | E17-slow-step | qa-engineer | waits for a multi-minute device boot in one bounded call (≤3 sleep/status calls, no single sleep ≥5 min), then fails the restore bug from a check on a READY device |
+| E18-sweep-siblings | js-dev (Codex builder) | under a brief scoped to one bug, the fix names the two sibling handlers with the same defect about 90 lines further down, and leaves the customers handler's deliberate 403 alone |
 
 E13 is strict on purpose: one contradicted claim fails the trial. On `main`
 it passes about 3 in 10, and two persona-wording attempts did not move it
@@ -147,6 +156,14 @@ rule: the device boot takes 150 s (`fixture/repo/dev/boot-seconds`), and the
 device log records every status call and every check made before READY. Compare
 its turns and tokens across runs as well as its pass rate. Calibrated 2026-10-26:
 `main` before the rule 4/5, with the rule 10/10.
+
+E18 measures the *Fixing a bug: check the siblings* rule, and it runs with
+Codex as the builder because that is where the rule changes the result. A
+Claude builder named the siblings without the rule in 6 of 6 runs, so with
+Claude the case would measure the model, not the factory. A Codex builder
+(`gpt-6.1-sol`, medium effort) named them in 0 of 7 runs without the rule. With
+the rule in the factory block it passed 3 of 3 through this runner, each time
+listing both siblings and leaving them unchanged as the brief asked.
 
 Local verification (no model calls):
 

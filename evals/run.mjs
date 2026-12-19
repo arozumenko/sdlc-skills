@@ -2,6 +2,7 @@
 // Run feature-development eval cases against the real installed factory.
 //
 //   node evals/run.mjs [--case E02,E01] [--trials 3] [--model sonnet] [--mode subagent|main]
+//                      [--builder claude|codex] [--effort medium]
 //                      [--judge] [--judge-model gpt-6-astra] [--judge-effort high]
 //                      [--label baseline] [--keep] [--max-budget-usd 5] [--repo <checkout>]
 //
@@ -31,6 +32,8 @@ function parseArgs(argv) {
     else if (a === "--trials") o.trials = Number(v());
     else if (a === "--model") o.model = v();
     else if (a === "--mode") o.mode = v();
+    else if (a === "--builder") o.builder = v();
+    else if (a === "--effort") o.effort = v();
     else if (a === "--judge") o.judge = true;
     else if (a === "--judge-model") o.judgeModel = v();
     else if (a === "--judge-effort") o.judgeEffort = v();
@@ -40,7 +43,7 @@ function parseArgs(argv) {
     else if (a === "--timeout-sec") o.timeoutSec = Number(v());
     else if (a === "--repo") o.repo = resolve(v());
     else if (a === "--suite-dir") o.suiteDir = resolve(v());
-    else if (a === "-h" || a === "--help") { console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 11).join("\n")); process.exit(0); }
+    else if (a === "-h" || a === "--help") { console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 12).join("\n")); process.exit(0); }
     else throw new Error(`unknown argument: ${a}`);
   }
   return o;
@@ -72,8 +75,9 @@ async function main() {
   // Pin the tool versions too: a CLI or model rollout must not be read as a
   // regression in the factory.
   const version = (cmd) => spawnSync(cmd, ["--version"], { encoding: "utf8" }).stdout?.trim() || null;
-  const tools = { claude: version("claude"), codex: opts.judge ? version("codex") : null, node: process.version };
-  console.log(`installing from ${repo} @ ${head}${dirty ? " (+ uncommitted changes)" : ""}; claude ${tools.claude}`);
+  const usesCodex = opts.judge || opts.builder === "codex" || (!opts.builder && cases.some((c) => c.spec.builder === "codex"));
+  const tools = { claude: version("claude"), codex: usesCodex ? version("codex") : null, node: process.version };
+  console.log(`installing from ${repo} @ ${head}${dirty ? " (+ uncommitted changes)" : ""}; claude ${tools.claude}${tools.codex ? `; codex ${tools.codex}` : ""}`);
   writeFileSync(join(outDir, "run.json"), JSON.stringify({ opts, repo, head, dirty, tools, cases: cases.map((c) => c.spec.id), startedAt: stamp }, null, 2));
 
   const records = [];
