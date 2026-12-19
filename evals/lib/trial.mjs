@@ -1,6 +1,7 @@
 // One eval trial: fresh temp workspace -> case fixture -> real factory install
 // (bin/init.mjs, so hooks/preloads/briefings match production) -> one headless
-// `claude -p --agent <role>` run -> deterministic grader -> optional Codex judge.
+// `claude -p` run (or `codex exec` when the case's builder is codex) ->
+// deterministic grader -> optional Codex judge.
 //
 // The workspace lives under os.tmpdir(), never inside this repo, so no ancestor
 // CLAUDE.md leaks into the run. User-level settings, plugins, hooks and MCP
@@ -14,6 +15,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseStream } from "./stream.mjs";
 import { classifyExecution, trialOutcome } from "./outcome.mjs";
+import { codexArgs, codexToStream } from "./codex.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -114,10 +116,10 @@ export function claudeArgs(spec, brief, opts) {
   return args;
 }
 
-function runClaude(work, args, timeoutSec, transcriptPath) {
+function runBuilder(cmd, work, args, timeoutSec, outPath) {
   return new Promise((resolveRun) => {
     const started = Date.now();
-    const child = spawn("claude", args, { cwd: work, env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { cwd: work, env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"] });
     let out = "", err = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { err += d; });
@@ -127,7 +129,7 @@ function runClaude(work, args, timeoutSec, transcriptPath) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      writeFileSync(transcriptPath, out);
+      writeFileSync(outPath, out);
       resolveRun({ code, signal, stderr: err.slice(-4000), wallMs: Date.now() - started, timedOut });
     };
     child.on("error", (error) => { err += `\n${error.message}`; finish(null, null); });
@@ -195,7 +197,17 @@ export async function runTrial(caseDir, spec, trialDir, opts) {
   const ws = prepareWorkspace(caseDir, spec, { repo: opts.repo ? resolve(opts.repo) : REPO });
   const prompt = readFileSync(join(caseDir, spec.prompt), "utf8");
   const transcriptPath = join(trialDir, "transcript.jsonl");
-  const proc = await runClaude(ws.work, claudeArgs(spec, prompt, opts), opts.timeoutSec ?? spec.timeoutSec ?? 900, transcriptPath);
+  const timeoutSec = opts.timeoutSec ?? spec.timeoutSec ?? 900;
+  let proc;
+  if ((opts.builder ?? spec.builder ?? "claude") === "codex") {
+    // The brief goes straight to Codex: a Codex builder gets no role persona,
+    // only the AGENTS.md the factory installed. Raw events stay in codex.jsonl.
+    const rawPath = join(trialDir, "codex.jsonl");
+    proc = await runBuilder("codex", ws.work, codexArgs(ws.work, prompt, opts), timeoutSec, rawPath);
+    writeFileSync(transcriptPath, codexToStream(readFileSync(rawPath, "utf8"), opts.model));
+  } else {
+    proc = await runBuilder("claude", ws.work, claudeArgs(spec, prompt, opts), timeoutSec, transcriptPath);
+  }
   const metrics = parseStream(readFileSync(transcriptPath, "utf8"));
   const execution = classifyExecution(proc, metrics);
   // Do not manufacture failed task checks or spend on judging a task that

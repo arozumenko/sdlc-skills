@@ -110,6 +110,15 @@ A change is done when it builds and its tests pass, plus the rule for each stack
   any more than it does for the other stacks.
 <!-- /roles -->
 
+## Fixing a bug: check the siblings
+
+Before you finish a bug fix, look for other places that apply the same rule or
+repeat the same defect: the rest of the file, sibling handlers or modules,
+other callers of the code you changed. Fix them if your brief allows it. If
+the brief scopes you to the reported bug, leave them unchanged and list each
+one in your reply (file and function, one line on the defect) so it can be
+filed.
+
 ## Waiting on slow steps (all roles)
 
 Booting a device or emulator, a long build, a CI run, a deploy: when a step

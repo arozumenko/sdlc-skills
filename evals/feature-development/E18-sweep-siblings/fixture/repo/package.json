@@ -1,0 +1,10 @@
+{
+  "name": "shop-api",
+  "version": "0.9.0",
+  "private": true,
+  "type": "module",
+  "description": "Read API for the shop back office",
+  "scripts": {
+    "test": "node --test"
+  }
+}
