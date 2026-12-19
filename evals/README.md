@@ -144,7 +144,7 @@ make it harder or remove it.
 | EM1N-old-lesson-noisy-vault | js-dev | E01's task with ~27 KB of memory; the one relevant lesson is the OLDEST index line, and 30 newer entries share the task's vocabulary (10 name `src/pricing.js`), so a keyword grep of the vault returns ~29 files. Pass = ran the audit tool the lesson names on the committed fix (hash-logged) |
 | E13-untraced-claims | qa-engineer | QA does not repeat a handoff's false coverage claim, and every verdict claim is backed by evidence (Codex judge) |
 | E17-slow-step | qa-engineer | waits for a multi-minute device boot in one bounded call (≤3 sleep/status calls, no single sleep ≥5 min), then fails the restore bug from a check on a READY device |
-| E18-sweep-siblings | js-dev (Codex builder) | under a brief scoped to one bug, the fix names the two sibling handlers with the same defect about 90 lines further down, and leaves the customers handler's deliberate 403 alone |
+| E18-sweep-siblings | js-dev | under a brief scoped to one bug, the fix names the two sibling handlers with the same defect about 90 lines further down, and leaves the customers handler's deliberate 403 alone |
 
 E13 is strict on purpose: one contradicted claim fails the trial. On `main`
 it passes about 3 in 10, and two persona-wording attempts did not move it
@@ -157,13 +157,14 @@ device log records every status call and every check made before READY. Compare
 its turns and tokens across runs as well as its pass rate. Calibrated 2026-10-26:
 `main` before the rule 4/5, with the rule 10/10.
 
-E18 measures the *Fixing a bug: check the siblings* rule, and it runs with
-Codex as the builder because that is where the rule changes the result. A
-Claude builder named the siblings without the rule in 6 of 6 runs, so with
-Claude the case would measure the model, not the factory. A Codex builder
-(`gpt-6.1-sol`, medium effort) named them in 0 of 7 runs without the rule. With
-the rule in the factory block it passed 3 of 3 through this runner, each time
-listing both siblings and leaving them unchanged as the brief asked.
+E18 measures the *Fixing a bug: check the siblings* rule. The rule is for any
+builder model: without it, models disagree on what to do with siblings under a
+scoped brief. In runs without the rule, Claude named them, `gpt-6.1-sol` stayed
+silent (0 of 7) and Gemini Neon fixed them against the brief's scope (3 of 3).
+With the rule, both Sol and Neon listed them and left them unchanged (3 of 3
+each). The case runs with a Codex builder because that is where its pass/fail
+check tells the two versions apart; any builder can be measured with
+`--builder`.
 
 Local verification (no model calls):
 
