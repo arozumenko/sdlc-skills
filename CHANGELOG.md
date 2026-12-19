@@ -3,8 +3,22 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.9`, tagged `v0.3.9`.
+The version in `package.json` and the plugin manifests is `0.3.10`, tagged `v0.3.10`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.10 - 2026-12-19
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.10 init …`.
+
+### Added
+
+- `feature-development`: team rule "Fixing a bug: check the siblings". Before finishing a fix, look for other places with the same
+  defect; fix them if the brief allows it, otherwise list each one in the reply so it can be filed. Eval case `E18-sweep-siblings`.
+- `feature-development`: team rule "A check that saw nothing must not pass". A check, guard, audit or test filter fails when its
+  input is empty and says what was empty. Eval case `E19-empty-check`.
+- `feature-development`: team rule "A failed read must show on every view". A view never stays on Loading when its read failed or
+  hangs, every view reading the same state is checked, and a later successful read clears the failure. Eval case `E21-stale-state`.
+- `evals`: `--builder claude|codex` and `--effort`; a case can set `"builder": "codex"` to run its brief through `codex exec`.
 
 ## 0.3.9 - 2026-12-18
 
