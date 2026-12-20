@@ -1,35 +1,42 @@
 #!/usr/bin/env node
 // Synchronous Claude PreToolUse: pre-dispatch and subagent tool calls. No decision on any unavailable input.
-import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The hook is wired with matcher `*`: it starts for every tool call of every session. Only an Agent/Task dispatch, a Codex
+// The hook is wired with matcher `*`: it starts for every tool call of every session. Only an Agent/Task dispatch, a builder
 // launch through Bash and a subagent's own calls can concern a budget, so the engine (the dispatch hook and scripts/lib) is
 // loaded after that is known.
 // Run as the hook, the entry reads the payload first and loads the engine only for such a call. Imported as a module, the
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, classifyStage, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
-  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage;
+  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, withLock, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage,
+  AGY_NAME, agyDirProblem, agyModel, defaultAgyDir, reservedAgyNames;
 async function loadEngine() {
   ({ bindByBranch, classifyStage, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
-  ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
+  ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, withLock } = await import('../scripts/lib/paths.mjs'));
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
   ({ planLinkMode, deliberatelyUnlinked, planLinkMessage } = await import('../scripts/lib/plan-link.mjs'));
+  ({ AGY_NAME, agyDirProblem, agyModel, defaultAgyDir, reservedAgyNames } = await import('../scripts/lib/agy-import.mjs'));
 }
-/** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
- * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
- * each `cd` before it that is still in effect (not in a pipeline or a closed subshell), then its own `-C`/`--cd`; `$NAME` comes from the
- * command's `NAME=value` words, and a folder that starts with `$PWD` is kept for `launchCwd`. Any other `$` leaves it unknown (null). */
-const ASSIGN = /(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g, PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/;
+/** The builder launches in one Bash command, in order: `{ cli, dirs, model, outputJson, out }`. The command is split at `;`, `&&`,
+ * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out; a launch is a simple command whose first word
+ * after any `NAME=value` words is `codex exec`, or `agy` with `--print`, `-p` or `--prompt` (also after `eval`). Its folders, from the
+ * command text alone: each `cd` before it that is still in effect (not in a pipeline or a closed subshell; null when joined by `||`),
+ * then Codex's own `-C`/`--cd`. `$NAME` resolves only from a bare `NAME=value` command earlier in the chain, not from a prefix of
+ * another command; a folder that starts with `$PWD` is kept for `launchCwd`; any other `$` leaves it unknown (null).
+ * agy fields, from unquoted words only (flags before any `--`): `model` (`--model X`, `--model=X`; null when absent or unknown),
+ * `outputJson` (`--output-format json`: true, absent or other: false, unknown: null), `out` (the stdout file of `>F`, `> F`, `1>F`,
+ * `1> F`, the last one: a literal absolute path; false for a proven breach, null when unknown) with `outWhy`. */
+const PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/, ASSIGN = /^([A-Za-z_]\w*)=(.*)$/s, WORDS = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g;
 /** `codex exec` options that take a value: the word after one is not the prompt. */
 const VALUE_FLAGS = new Set(['-m', '--model', '-c', '--config', '-p', '--profile', '-s', '--sandbox', '-i', '--image', '-o', '--output-last-message', '--output-schema', '--color', '--add-dir', '-a', '--ask-for-approval']);
 const blank = (s) => s.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length));
-const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
+const unquote = (w) => w.replace(/"([^"]*)"|'([^']*)'/g, (x, a, b) => a ?? b);
 function withoutHeredocs(command) {
   const kept = []; let end = null;
   for (const line of command.split('\n')) {
@@ -40,18 +47,62 @@ function withoutHeredocs(command) {
   }
   return kept.join('\n');
 }
-function codexLaunch(command) {
-  const text = withoutHeredocs(command), flat = blank(text), vars = {};
-  for (const [, k, v] of text.matchAll(ASSIGN)) vars[k] = unquote(v);
-  const fold = (w) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.replace(PWD, '').includes('$') ? null : d; };
-  const scopes = [[]], SEP = /\n|;|&&|\|\||\||\(|\)/g;
+const PRINT = /^(?:--print|-p|--prompt)(?:=|$)/;
+function agyFields(args, vars, fold, next, nested, evaled) {
+  const f = { model: null, outputJson: false, out: false, outWhy: 'stdout goes to the caller: no > file' };
+  if (evaled) return { model: null, outputJson: null, out: null, outWhy: 'eval' };
+  let flags = true, modelSeen = false, jsonSeen = false, unknownOut = null, append = false;
+  const value = (w) => { const v = fold(w); return v === null || v.replace(PWD, '').includes('$') ? null : v; };
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k];
+    if (/^["']/.test(w)) continue;
+    let m;
+    if (/^(?:1)?>>/.test(w)) { append = true; if (/^1?>>$/.test(w)) k++; continue; }
+    if (/^(?:&>|>&|1>&|1?>\|)/.test(w)) { unknownOut = `unsupported redirect ${w.slice(0, 3)}`; continue; }
+    if (/^[02-9]\d*>/.test(w)) { if (/^\d+>>?$/.test(w)) k++; continue; }
+    if ((m = /^1?>(.*)$/s.exec(w))) {
+      let t = m[1];
+      if (!t) { t = args[++k]; if (t === undefined) { unknownOut = next === '|' ? 'unsupported redirect >|' : 'redirect without a file'; continue; } }
+      if (/\$\(|`/.test(t) || (t === '$' && next === '(')) { f.out = null; f.outWhy = '$( ) in the path'; continue; }
+      if (t.includes('$')) {
+        const v = unquote(t).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x);
+        if (v.includes('$')) { f.out = null; f.outWhy = 'a variable set nowhere in this command'; } else { f.out = false; f.outWhy = 'the path must be literal: no $'; }
+        continue;
+      }
+      const p = unquote(t);
+      if (p === '~' || p.startsWith('~')) { f.out = false; f.outWhy = 'the path must be literal: no ~'; }
+      else if (!p.startsWith('/')) { f.out = false; f.outWhy = 'the path must be absolute'; }
+      else { f.out = p; f.outWhy = null; }
+      continue;
+    }
+    if (w === '<' || w === '0<') { k++; continue; }
+    if (!flags) continue;
+    if (w === '--') { flags = false; continue; }
+    if (PRINT.test(w)) { if (!w.includes('=')) k++; continue; }
+    if (w === '--model' || w.startsWith('--model=')) { const v = w.includes('=') ? w.slice(8) : args[++k]; modelSeen = true; f.model = v === undefined ? null : value(v); continue; }
+    if (w === '--output-format' || w.startsWith('--output-format=')) { const v = w.includes('=') ? w.slice(16) : args[++k]; jsonSeen = true; const x = v === undefined ? null : value(v); f.outputJson = x === null ? null : x === 'json'; continue; }
+  }
+  if (!flags) { if (!modelSeen) f.model = null; if (!jsonSeen) f.outputJson = null; }
+  if (append) { f.out = false; f.outWhy = 'append (>>) is not supported'; }
+  else if (unknownOut) { f.out = null; f.outWhy = unknownOut; }
+  else if (next === '|') { f.out = false; f.outWhy = 'stdout is piped (tee or another command)'; }
+  else if (nested) { f.out = null; f.outWhy = 'a launch inside a subshell'; }
+  return f;
+}
+function builderLaunches(command) {
+  const text = withoutHeredocs(command), flat = blank(text), scopes = [{ dirs: [], vars: {} }], found = [];
+  const vars = () => Object.assign({}, ...scopes.map((s) => s.vars));
+  const fold = (w, v = vars()) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => v[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.replace(PWD, '').includes('$') ? null : d; };
+  const SEP = /\n|;|&&|\|\||\||\(|\)/g;
   for (let from = 0, prev = null; ;) {
-    const sep = SEP.exec(flat), words = text.slice(from, sep ? sep.index : text.length).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-    let i = 0; while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i])) i++;
-    const piped = prev === '|' || sep?.[0] === '|';
-    if (words[i] === 'cd' && words[i + 1]) { if (!piped) scopes.at(-1).push(fold(words[i + 1])); }
+    const sep = SEP.exec(flat), next = sep?.[0] ?? null, words = text.slice(from, sep ? sep.index : text.length).match(WORDS) ?? [];
+    let i = 0; while (i < words.length && ASSIGN.test(words[i])) i++;
+    const piped = prev === '|' || next === '|';
+    if (i && i === words.length && !piped) for (const w of words) { const [, k, v] = ASSIGN.exec(w); scopes.at(-1).vars[k] = unquote(v); }
+    const evaled = words[i] === 'eval', at = evaled ? i + 1 : i;
+    if (words[i] === 'cd' && words[i + 1]) { if (!piped) scopes.at(-1).dirs.push(next === '||' || prev === '||' ? null : fold(words[i + 1])); }
     else if (words[i] === 'codex' && words[i + 1] === 'exec') {
-      const dirs = scopes.flat(), args = [];
+      const dirs = scopes.flatMap((s) => s.dirs), args = [];
       for (let j = i + 2; j < words.length; j++) {
         if ((words[j] === '-C' || words[j] === '--cd') && words[j + 1]) dirs.push(fold(words[++j]));
         else if (words[j].startsWith('--cd=')) dirs.push(fold(words[j].slice(5)));
@@ -61,19 +112,23 @@ function codexLaunch(command) {
       }
       // `codex exec resume --last [PROMPT]` or `codex exec resume <SESSION_ID> [PROMPT]`: the prompt follows the session.
       if (args[0] === 'resume') args.splice(0, words.includes('--last') ? 1 : 2);
-      return { dirs, prompt: args[0] ?? null };
+      found.push({ cli: 'codex', dirs, prompt: args[0] ?? null });
+    } else if (words[at] === 'agy' && words.slice(at + 1).some((w) => PRINT.test(w))) {
+      found.push({ cli: 'agy', dirs: scopes.flatMap((s) => s.dirs), ...agyFields(words.slice(at + 1), vars(), fold, next, scopes.length > 1, evaled) });
     }
-    if (!sep) return null;
-    if (sep[0] === '(') scopes.push([]); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
+    if (!sep) return found;
+    if (sep[0] === '(') scopes.push({ dirs: [], vars: {} }); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
     from = sep.index + sep[0].length; if (words.length || sep[0] !== '\n') prev = sep[0];
   }
 }
-const isCodexLaunch = (payload) => payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' && codexLaunch(payload.tool_input.command) !== null;
+/** The first Codex launch of a command (`{ dirs, prompt }`), else null. */
+function codexLaunch(command) { const l = builderLaunches(command).find((x) => x.cli === 'codex'); return l ? { dirs: l.dirs, prompt: l.prompt } : null; }
+const launchesOf = (payload) => (payload?.tool_name === 'Bash' && typeof payload.tool_input?.command === 'string' ? builderLaunches(payload.tool_input.command) : []);
 /** The folder a launch runs in: Claude's cwd, then each folder the command names, in order (`$PWD` is the folder reached so far);
  * null where one is unknown. */
-function launchCwd(payload) {
+function launchCwd(payload, launch = codexLaunch(payload.tool_input.command)) {
   let at = typeof payload.cwd === 'string' ? payload.cwd : null;
-  for (let d of codexLaunch(payload.tool_input.command).dirs) {
+  for (let d of launch.dirs) {
     if (d !== null && PWD.test(d)) d = `.${d.replace(PWD, '')}`;
     at = d === null ? null : isAbsolute(d) ? d : at == null ? null : resolve(at, d);
   }
@@ -82,11 +137,11 @@ function launchCwd(payload) {
 /** The stage the Codex request itself names (its prompt argument), never the rest of the shell command; `unknown` when the
  * prompt is not on the command line (stdin, a heredoc, `-`). */
 const launchStage = (command) => { const prompt = codexLaunch(command).prompt; return prompt && prompt !== '-' ? classifyStage(prompt) : 'unknown'; };
-export { codexLaunch, launchCwd, launchStage };
-/** The fast guard, from the payload alone: an Agent/Task dispatch, a Codex launch or a subagent's call, on Claude, with a session. A
+export { builderLaunches, codexLaunch, launchCwd, launchStage };
+/** The fast guard, from the payload alone: an Agent/Task dispatch, a builder launch (Codex or agy) or a subagent's call, on Claude, with a session. A
  * subagent's SubagentHandback is exempt: it ends the run and is the only way its report reaches the caller, so refusing
  * it after a stop loses the report and makes the caller retry, which costs more than the stop saved. */
-const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || isCodexLaunch(payload)) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
+const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || launchesOf(payload).length) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
 
 /** A top-level dispatch or Codex launch from a session linked to no open plan, by the profile's `planLink`: "off" nothing, "warn" one
  * line of context for the agent, "require" a refusal. A session told to dispatch outside any plan (`session set --none`) is left
@@ -103,6 +158,53 @@ function unlinkedVerdict(repo, payload, runs, slug, now, lockRetry) {
   }
 }
 const decision = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+const modeOf = (repo) => { try { return planLinkMode(repo); } catch { return null; } };
+const lstatAny = (p) => { try { lstatSync(p); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
+const agyShape = (dir) => `start agy as: umask 077; agy --print "$(cat brief.md)" --model <id> --output-format json > ${join(resolve(dir), '<16 to 64 random hex characters>.json')}`;
+const clashText = (name) => `agy output ${name} is taken: an earlier launch reserved it or the file exists. Pick a new random name (16 to 64 hex characters).`;
+/** A known clash of agy output names in the call: a name an earlier launch reserved (active or retracted), a file that exists, or one
+ * name twice. Checked before anything that could allow the call, for bound and unbound sessions in every planLink mode. */
+function agyClash(repo, launches, dir) {
+  const names = launches.filter((l) => l.cli === 'agy' && typeof l.out === 'string' && dirname(l.out) === resolve(dir)).map((l) => basename(l.out));
+  if (!names.length) return null;
+  const reserved = reservedAgyNames(repo), hit = names.find((n, i) => names.indexOf(n) !== i || reserved.has(n) || lstatAny(join(dir, n)));
+  return hit ? clashText(hit) : null;
+}
+/** The agy output rule: `{ name }` (a proven JSON output into an opaque, unreserved file name in the agy folder), `{ breach }` or
+ * `{ unknown }` (a field the parser cannot read, or a folder that fails its check). */
+function agyOutputCheck(l, dir) {
+  if (l.outputJson === false) return { breach: 'no --output-format json' };
+  if (l.out === false) return { breach: l.outWhy };
+  if (l.outputJson === null) return { unknown: 'output format unknown' };
+  if (l.out === null) return { unknown: `output file unknown: ${l.outWhy}` };
+  if (dirname(l.out) !== resolve(dir)) return { breach: 'the output file must be in the agy output folder' };
+  if (!AGY_NAME.test(basename(l.out))) return { breach: 'the output file name must be 16 to 64 random hex characters and .json' };
+  let problem; try { problem = agyDirProblem(dir, { create: true }); } catch (e) { problem = `folder unusable (${e.code ?? e.message})`; }
+  return problem ? { unknown: problem } : { name: basename(l.out) };
+}
+/** An agy launch in a bound session. A proven breach of the output rule: `require` refuses, `warn` adds one line of context, `off`
+ * nothing; an unknown field or a failed check is one `agy-output-unchecked` diagnostic. Then, under one hold of the ledger lock, the
+ * name is checked again, the task's pre-dispatch budget check runs under the launch id, and the launch is recorded only if the call
+ * is allowed: that record reserves the name. A launch without a verified name is recorded with `out: null` (untracked). */
+function agyLaunch(repo, payload, run, launch, { dir, now, lockRetry, inputs, slug }) {
+  const command = payload.tool_input.command, mode = modeOf(repo), check = agyOutputCheck(launch, dir);
+  if (check.breach && mode === 'require') return decision(`agy output: ${check.breach}; ${agyShape(dir)}`);
+  if (check.unknown || (check.breach && mode === null)) diagnose(repo, slug(), 'agy-output-unchecked', payload, check.unknown ?? check.breach, now);
+  const match = resolveRefs(run, { description: command, firstUserText: '' });
+  const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null, id = `agy-launch:${payload.session_id}:${payload.tool_use_id}`;
+  return retryBusy(() => withLock(repo, () => {
+    if (check.name && (lstatAny(join(dir, check.name)) || reservedAgyNames(repo).has(check.name))) return decision(clashText(check.name));
+    if (budgetedItem(task)) {
+      const cost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
+      if (!Number.isFinite(cost) || cost < 0) throw new Error('invalid task cost');
+      const result = recordBudget(repo, { run, item: task, cost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
+      if (result.stopped) return decision(result.reason);
+    }
+    recordLaunch(repo, { cli: 'agy', run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null,
+      cwd: launchCwd(payload, launch), stage: classifyStage(command), model: agyModel(launch.model), out: check.name ?? null, now });
+    return check.breach && mode === 'warn' ? { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `agy output: ${check.breach}, so this run is not counted; ${agyShape(dir)}` } } : {};
+  }), { tries: 50, ...lockRetry }); // a parallel launch holds the lock through its budget check: wait up to 2 s rather than fail open
+}
 /** The verdict; then an allowed Agent call's stated effort is kept for the stop hook (a denied call starts no run). */
 export function handleBudget(payload, options = {}) {
   const result = budgetVerdict(payload, options);
@@ -111,12 +213,15 @@ export function handleBudget(payload, options = {}) {
   }
   return result;
 }
-function budgetVerdict(payload, { repo, now = Date.now(), lockRetry } = {}) {
+function budgetVerdict(payload, { repo, now = Date.now(), lockRetry, agyDir } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
   if (!concernsBudget(payload)) return {};
   let slug;
   try {
     repo ??= ownerRepo(payload, process.env);
+    const launches = launchesOf(payload), launch = launches.length === 1 ? launches[0] : null, dir = agyDir ?? defaultAgyDir(process.env);
+    const clash = agyClash(repo, launches, dir);
+    if (clash) return decision(clash);
     const runs = budgetRuns(repo);
     if (!runs.some(r => r.status === 'open')) return {};
     // Who the user is costs two git processes. Only binding by branch and a diagnostic need it.
@@ -134,10 +239,17 @@ function budgetVerdict(payload, { repo, now = Date.now(), lockRetry } = {}) {
     // A Codex launch in a bound session is recorded before the run, on the single task its command names (with or without a USD
     // range), else on the plan's campaign item; then a task with a USD range gets the pre-dispatch check. A subagent's launch goes
     // on to its own in-run check. The launch is written once, at this call: a busy lock is retried before it is lost.
-    if (isCodexLaunch(payload)) {
+    if (launches.length > 1) {
+      diagnose(repo, slug ??= whoAmI(repo).slug, 'builder-launch-ambiguous', payload, `${launches.length} builder launches in one command; none recorded`, now);
+      if (modeOf(repo) === 'require') return decision('start one builder per command: this command starts several (Codex or agy), and none can be tracked.');
+      if (!payload.agent_id) return {};
+    } else if (launch?.cli === 'agy') {
+      const verdict = agyLaunch(repo, payload, run, launch, { dir, now, lockRetry, inputs, slug: () => slug ??= whoAmI(repo).slug });
+      if (verdict.hookSpecificOutput?.permissionDecision === 'deny' || !payload.agent_id) return verdict;
+    } else if (launch?.cli === 'codex') {
       const match = resolveRefs(run, { description: payload.tool_input.command, firstUserText: '' });
       const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null;
-      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload), stage: launchStage(payload.tool_input.command), now }), lockRetry);
+      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload, launch), stage: launchStage(payload.tool_input.command), now }), lockRetry);
       if (budgetedItem(task)) {
         const launchCost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
         if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');
