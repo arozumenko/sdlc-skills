@@ -23,3 +23,7 @@ for (const [id, p] of Object.entries(models)) {
 test('every model with a published reduced cache-read rate is in the table', () => {
   for (const id of Object.keys(CACHE_READ)) assert.ok(models[id], `${id} missing`);
 });
+
+test('gpt-6.3-astra carries the OpenAI list rates checked 2026-12-21', () => {
+  assert.deepEqual(models['gpt-6.3-astra'], { input: 8, output: 40, cache_write: 10, cache_read: 0.4 });
+});
