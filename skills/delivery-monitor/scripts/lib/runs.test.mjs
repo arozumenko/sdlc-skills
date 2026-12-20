@@ -122,3 +122,20 @@ test('the Markdown shows the Codex import counts, with unreadable files when the
   assert.equal(code, 0, stderr);
   assert.match(stdout, /^Codex import: imported=0 skipped=0 unreadable=1$/m);
 });
+
+test('one task with a Claude build, a Codex review and an agy review: one row each, the agy run through its launch', async (t) => {
+  const f = fixture(t), task = f.run.items.find((i) => i.ref === 'T1');
+  claude(f, { agent: 'a1', from: at('10:00:00'), to: at('10:30:00') });
+  recordLaunch(f.repo, { run: f.run, item: task, session: 's', toolUseId: 'toolu_1', cwd: f.repo, stage: 'review', now: Date.parse(at('10:59:30')) });
+  codex(f, { thread: 'th1', tool: 'toolu_1', from: at('11:00:00'), to: at('11:10:00'), effort: 'xhigh' });
+  recordLaunch(f.repo, { cli: 'agy', run: f.run, item: task, session: 's', toolUseId: 'toolu_2', cwd: f.repo, stage: 'review', model: 'm-high', out: null, now: Date.parse(at('11:20:00')) });
+  f.snaps.push({ ...snapshotFromTranscript({ firstTs: at('11:20:00'), lastRecordAt: at('11:25:00'), records: 1, complete: true, messages: { 'agy:toolu_2': { model: 'm', input: tok(0.5) } }, effort: 'high' },
+    { session: 's', agent_id: 'toolu_2', agent_type: 'agy', capture: 'agy-import', host: 'agy', now: NOW }), agy: { content_sha256: 'a'.repeat(64), thinking_tokens: 0, num_turns: 1, model: 'm-high' } });
+  fixRound(f, 'r1', at('11:30:00'));
+  const { code, stdout, stderr } = await f.cli([]);
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(rows(stdout), [
+    `| ${at('10:00:00')} | claude | js-dev | build | T1 | m | default | 30 min | 2,000,000 | $2 | 1 |`,
+    `| ${at('11:00:00')} | codex | codex | review | T1 | m | xhigh | 10 min | 1,000,000 | $1 | 1 |`,
+    `| ${at('11:20:00')} | agy | agy | review | T1 | m | high | 5 min | 500,000 | $0.5 | 1 |`]);
+});

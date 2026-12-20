@@ -26,6 +26,7 @@ import { relative, resolve } from 'node:path';
 import { attributeSpend, loadRunsChecked } from './attribution.mjs';
 import { BUDGET_EVENTS, budgetedItem, stepLimits } from './budget.mjs';
 import { launchToolOf } from './codex-import.mjs';
+import { isAgyLaunch } from './agy-import.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
@@ -102,18 +103,20 @@ function defaultBranch(repo, { given, gh, exec, runs }) {
   return { name: 'main', source: 'assumed (no origin/HEAD, no single plan integration_ref)' };
 }
 
-export const stepKind = (key) => (isMainKey(key) ? 'main' : key.startsWith('codex:') ? 'codex' : 'sub-agent');
+export const stepKind = (key) => (isMainKey(key) ? 'main' : key.startsWith('codex:') ? 'codex' : key.startsWith('agy:') ? 'agy' : 'sub-agent');
 /** Who owns a stored step, the way its cost goes. A main segment: the plan whose run id hashes to its 8 hex (none for
  * `main.unbound`). A sub-agent: the tasks `taskCosts` gives its cost to (`items`), and its plan (attribution's, a heuristic
  * plan-level guess left out). A Codex run: the plan of the launch whose tool_use_id its key names, and the launch's task when the
- * launch named one (none for `codex:*:none`). `factory`: a sub-agent with a roster role in its plan, a bound main segment, a
- * launch-linked Codex run. Built once from the inputs `assess` reads; `effort.mjs` reuses it so time follows cost. */
+ * launch named one (none for `codex:*:none`); an agy run `agy:<session>:<tool>` the same, by its launch `agy-launch:<session>:<tool>`.
+ * `factory`: a sub-agent with a roster role in its plan, a bound main segment, a launch-linked Codex or agy run. `launchOf(key, s)`:
+ * the launch observation of a Codex or agy run, else null. Built once from the inputs `assess` reads; `effort.mjs` reuses it so time follows cost. */
 export function stepOwnership({ runs, resolved, doc, tc }) {
   const byRun = new Map(runs.map((r) => [r.run, r])), byHex = new Map(runs.map((r) => [sha256(r.run).slice(0, 8), r]));
   const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
   const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
   const launches = new Map();
-  for (const o of resolved.active) { const tool = launchToolOf(o); if (tool) launches.set(tool, o); }
+  for (const o of resolved.active) { const tool = launchToolOf(o); if (tool) launches.set(tool, o); else if (isAgyLaunch(o)) launches.set(o.source_record_id, o); }
+  const launchOf = (key, s) => (key.startsWith('codex:') ? (s.agent_id !== 'none' ? launches.get(s.agent_id) ?? null : null) : key.startsWith('agy:') ? launches.get(`agy-launch:${s.session}:${s.agent_id}`) ?? null : null);
   const owner = (key, s) => {
     const kind = stepKind(key), out = { plan: null, item: null, items: [], factory: false };
     if (kind === 'sub-agent') {
@@ -127,7 +130,7 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
       const run = byHex.get(String(s.agent_id).slice('main.'.length)) ?? null;
       out.plan = run?.run ?? null; out.factory = Boolean(run);
     } else {
-      const launch = s.agent_id !== 'none' ? launches.get(s.agent_id) ?? null : null, run = launch ? byRun.get(launch.plan) : null;
+      const launch = launchOf(key, s), run = launch ? byRun.get(launch.plan) : null;
       out.factory = Boolean(run); out.plan = run?.run ?? null;
       if (run && launch.level === 'task' && launch.item_id) {
         // A task renamed since the launch (the run's item_map) is owned under its new id and ref.
@@ -137,7 +140,7 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
     }
     return out;
   };
-  return { byRun, itemOf, spendKey, tcKey, launches, owner };
+  return { byRun, itemOf, spendKey, tcKey, launches, launchOf, owner };
 }
 
 /** `{ period, rows: { R1, R2, R7, R8, R9 }, steps }`. Each row: `{ value, numerator, denominator, method, sources, misses }`, plus
@@ -156,7 +159,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const hkTypes = housekeepingTypes(prof), hkTitle = new RegExp(`^(?:${hkTypes.join('|')})[:(]`, 'i');
   const isHousekeeping = (title) => typeof title === 'string' && hkTitle.test(title);
   let limits; try { limits = stepLimits(prof); } catch (e) { throw cliError('USAGE', `profile.json: ${e.message} (must be a positive number of USD)`); }
-  const own = stepOwnership({ runs, resolved, doc, tc }), { byRun, itemOf, spendKey, tcKey, launches } = own;
+  const own = stepOwnership({ runs, resolved, doc, tc }), { byRun, itemOf, spendKey, tcKey, launchOf } = own;
   const crossedKeys = new Set(resolved.active.filter((o) => BUDGET_EVENTS.includes(o.event)).map((o) => o.source_record_id));
   const rel = (p) => { const r = relative(owner, p); return r && !r.startsWith('..') ? r : p; };
   const ledgerSources = [...new Set([...doc.inputs.map((i) => rel(i.path)), rel(deliveryDir(repo)) + '/plans/'])].sort();
@@ -192,7 +195,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
 
   // ---------- R2 ----------
   const by_kind = Object.fromEntries(['sub-agent', 'main', 'codex'].map((k) => [k, { factory: 0, all: 0 }]));
-  for (const s of steps) { by_kind[s.kind].all++; if (s.factory) by_kind[s.kind].factory++; }
+  for (const s of steps) { by_kind[s.kind] ??= { factory: 0, all: 0 }; by_kind[s.kind].all++; if (s.factory) by_kind[s.kind].factory++; }
   const factory = steps.filter((s) => s.factory).length, sub = by_kind['sub-agent'];
   const subShare = sub.all ? `${sub.factory}/${sub.all} (${(100 * sub.factory / sub.all).toFixed(1)}%)` : 'none (no sub-agent step)';
   // Period steps whose owner has no plan, by session (a plan-bound step off the roster is not here).
@@ -205,7 +208,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
   const unbound_sessions = [...unbound.values()].map((g) => ({ ...g, roles: [...g.roles].sort() })).sort((a, b) => b.steps - a.steps || (a.host + a.session).localeCompare(b.host + b.session));
   const R2 = { value: share(factory, N), numerator: factory, denominator: N, by_kind, no_start: noStart, unbound_sessions,
     method: `step = a sub-agent, main-session segment or Codex run started in the period; factory step = a sub-agent with a roster role inside a registered plan, a main segment bound to a registered plan, or a Codex run linked to a launch from a bound session; outside: main.unbound, codex:*:none and sub-agents with no plan or role; sub-agent-only share ${subShare}${noStartNote}`,
-    sources: ledgerSources, misses: steps.filter((s) => !s.factory).map((s) => ({ key: s.key, kind: s.kind, role: s.role, reason: s.kind === 'main' ? 'main segment not bound to a registered plan' : s.kind === 'codex' ? 'Codex run not linked to a launch from a bound session' : s.plan ? 'role not on the plan roster' : 'not inside a registered plan' })),
+    sources: ledgerSources, misses: steps.filter((s) => !s.factory).map((s) => ({ key: s.key, kind: s.kind, role: s.role, reason: s.kind === 'main' ? 'main segment not bound to a registered plan' : s.kind === 'codex' ? 'Codex run not linked to a launch from a bound session' : s.kind === 'agy' ? 'agy run whose launch is on no registered plan' : s.plan ? 'role not on the plan roster' : 'not inside a registered plan' })),
     ...(N ? {} : { reason: noSteps }) };
 
   // ---------- R7 ----------
@@ -264,8 +267,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     // work can begin before the period.
     const codexOn = new Map();
     for (const [key, x] of stored) {
-      if (!key.startsWith('codex:') || x.agent_id === 'none') continue;
-      const launch = launches.get(x.agent_id), c = costOf(x.usage, prices);
+      const launch = launchOf(key, x), c = costOf(x.usage, prices);
+      if (!launch) continue;
       if (launch?.item_id && byRun.has(launch.plan) && modelsOf(x.usage).length && !c.unpriced.length && c.cost_usd > 0) { const tk = taskKey(launch.plan, launch.item_id); codexOn.set(tk, [...(codexOn.get(tk) ?? []), key]); }
     }
     // A sub-agent step `taskCosts` assigns to the task, priced, with a model.
@@ -288,7 +291,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     for (const [tk, t] of tc.tasks) for (const info of t.keys ?? []) push(allOn, tk, info.dispatch_key);
     for (const [key, x] of stored) {
       if (typeof x.branch === 'string' && x.branch) push(onBranch, x.branch, key);
-      const launch = key.startsWith('codex:') && x.agent_id !== 'none' ? launches.get(x.agent_id) : null;
+      const launch = launchOf(key, x);
       if (launch?.item_id && byRun.has(launch.plan)) push(allOn, taskKey(launch.plan, launch.item_id), key);
     }
     const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

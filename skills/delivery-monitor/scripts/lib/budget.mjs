@@ -101,7 +101,8 @@ const empty = () => ({ count: 0, usd: 0 });
 const coverage = () => ({ budgeted: empty(), all: empty(), unbudgeted: empty(), codex: empty() });
 const add = (bucket, usd) => { bucket.count++; bucket.usd += usd; };
 /** Additive report/status data. Coverage is current lifetime spend, independent of report window and item filters.
- * A dispatch is budgeted only when every owner is an open-plan USD task on Claude. Codex always stays unbudgeted. */
+ * A dispatch is budgeted only when every owner is an open-plan USD task on Claude. Codex and agy runs always stay unbudgeted; `agy`
+ * is present once an agy run is. */
 export function budgetSummary(repo, { tc = null, runs = null, resolved = null } = {}) {
   runs ??= loadRunsChecked(repo).runs; resolved ??= resolveObservations(repo); tc ??= taskCosts(repo, { resolved });
   const open = runs.filter(r => r.status === 'open'), plans = Object.fromEntries(open.map(r => [r.run, { budget_exceeded: 0, budget_stopped: 0, coverage: coverage() }]));
@@ -117,8 +118,8 @@ export function budgetSummary(repo, { tc = null, runs = null, resolved = null } 
   }
   const total = coverage();
   for (const k of tc.keys) {
-    const codex = k.dispatch_key.startsWith('codex:'), budgeted = k.budget_eligible !== false && !codex && k.dispatch_key.startsWith('claude:') && k.owners.length > 0 && k.owners.every(o => known.has(o));
-    const count = (c, usd) => { add(c.all, usd); add(c[budgeted ? 'budgeted' : 'unbudgeted'], usd); if (codex) add(c.codex, usd); };
+    const codex = k.dispatch_key.startsWith('codex:'), agy = k.dispatch_key.startsWith('agy:'), budgeted = k.budget_eligible !== false && k.dispatch_key.startsWith('claude:') && k.owners.length > 0 && k.owners.every(o => known.has(o));
+    const count = (c, usd) => { add(c.all, usd); add(c[budgeted ? 'budgeted' : 'unbudgeted'], usd); if (codex) add(c.codex, usd); if (agy) add(c.agy ??= empty(), usd); };
     count(total, k.usd);
     // Per-plan totals include keys with a task owner there; ownerless work remains in the project total.
     for (const r of open) if (k.owners.some(o => o.startsWith(`${r.run}\u0000`)) || k.plans?.includes(r.run)) {

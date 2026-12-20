@@ -27,6 +27,7 @@ import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
 import { defaultCodexDir, importCodex } from './lib/codex-import.mjs';
+import { defaultAgyDir, importAgy } from './lib/agy-import.mjs';
 import { renderRuns, runsReport } from './lib/runs.mjs';
 
 export const SKILL_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -578,19 +579,26 @@ function cmdReport(repo, p, io, now) {
   write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : (f.html ? renderHtml(doc) : renderMarkdown(doc)));
   return 0;
 }
-/** `report --runs [--since <iso>] [--json] [--out <f>] [--codex-dir <dir>]`: one row per sub-agent dispatch or Codex run. Imports
- * Codex runs first, as `--assess` does; an import failure is a note, not an error. */
+/** `report --runs [--since <iso>] [--json] [--out <f>] [--codex-dir <dir>] [--agy-dir <dir>]`: one row per sub-agent dispatch, Codex
+ * or agy run. Imports Codex and agy runs first, as `--assess` does; an import failure is a note, not an error. */
 function cmdReportRuns(repo, f, io, now, write) {
-  for (const k of ['html', 'from-json', 'plan', 'until', 'cutoff', 'level', 'class', 'latest-estimate']) if (f[k] != null) throw cliError('USAGE', `--runs takes --since, --json, --out and --codex-dir; --${k} does not apply`);
+  for (const k of ['html', 'from-json', 'plan', 'until', 'cutoff', 'level', 'class', 'latest-estimate']) if (f[k] != null) throw cliError('USAGE', `--runs takes --since, --json, --out, --codex-dir and --agy-dir; --${k} does not apply`);
   const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
   const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
   let codex_import;
   try { codex_import = importCodex(repo, { codexDir, now, since }); } catch (e) { codex_import = { error: String(e.message).split('\n')[0] }; }
-  const doc = { ...runsReport(repo, { since, now }), codex_import };
+  const agy_import = runImportAgy(repo, f, io, now);
+  const doc = { ...runsReport(repo, { since, now }), codex_import, agy_import };
   write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : renderRuns(doc));
   return 0;
 }
-/** `report --assess --since <iso> --until <iso> [--declared <file>] [--prs-json <file>] [--default-branch <b>] [--codex-dir <dir>]`:
+const agyDirOf = (repo, f, io) => (f['agy-dir'] != null ? resolve(repo, requireValue(f, 'agy-dir')) : defaultAgyDir(io.env));
+/** `importAgy` for a report: a failure is `{ error }`, a note in the report. */
+function runImportAgy(repo, f, io, now) {
+  const agyDir = agyDirOf(repo, f, io);
+  try { return importAgy(repo, { agyDir, now }); } catch (e) { return { error: String(e.message).split('\n')[0] }; }
+}
+/** `report --assess --since <iso> --until <iso> [--declared <file>] [--prs-json <file>] [--default-branch <b>] [--codex-dir <dir>] [--agy-dir <dir>]`:
  * the Markdown evidence on stdout for EPAM Level 4 (R1–R10) and Advanced (A1–A7) over a period of at most one month.
  * Imports Codex runs first (only rollout files written since the period start); an import failure is a note in the report, not
  * an error. A bad profile limit, unreadable prices or attribution are cliErrors (exit 2), never INTERNAL. */
@@ -606,8 +614,9 @@ function cmdReportAssess(repo, f, io, now) {
   const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
   let codexImport;
   try { codexImport = importCodex(repo, { codexDir, now, since }); } catch (e) { codexImport = { error: String(e.message).split('\n')[0] }; }
+  const agyImport = runImportAgy(repo, f, io, now);
   const assessed = assess(repo, { since, until, prsJson, defaultBranch: branch, env: io.env, ...(io.gh ? { exec: io.gh } : {}) });
-  const text = renderAssessMarkdown({ generated_at: nowIso(now), assessed, effort: effortRollup(repo, { since, until }), declared, declaredSource, diagnostics: readDiagnosticRecords(repo), codexImport,
+  const text = renderAssessMarkdown({ generated_at: nowIso(now), assessed, effort: effortRollup(repo, { since, until }), declared, declaredSource, diagnostics: readDiagnosticRecords(repo), codexImport, agyImport,
     paths: { roots: [...new Set([resolve(repo), resolveOwnerRepo(repo)])], builtinPrices: BUILTIN_PRICES, builtinAsOf: builtinPricesAsOf() } });
   io.stdout.write(text);
   return 0;
@@ -661,6 +670,15 @@ function cmdSpend(repo, p, io) {
  * cliError → exit 2. */
 function cmdBackfill(repo, p, io, now) {
   const f = p.flags;
+  if (f.agy) {
+    if (f.codex || f.transcripts || f.git || f.pr) throw cliError('USAGE', '--agy, --codex, --transcripts, --git and --pr are exclusive');
+    for (const flag of ['dry-run', 'since']) if (f[flag] != null) throw cliError('USAGE', `backfill --agy does not take --${flag}`);
+    const agyDir = agyDirOf(repo, f, io);
+    if (f['agy-dir'] != null && !existsSync(agyDir)) throw cliError('USAGE', `--agy-dir ${f['agy-dir']} does not exist`);
+    const result = importAgy(repo, { agyDir, now });
+    out(io, `BACKFILL agy imported=${result.imported} skipped=${result.skipped}${['missing', 'unreadable', 'conflict', 'untracked'].map((k) => (result[k] ? ` ${k}=${result[k]}` : '')).join('')}`);
+    return 0;
+  }
   if (f.codex) {
     if (f.transcripts || f.git || f.pr) throw cliError('USAGE', '--codex, --transcripts, --git and --pr are exclusive');
     // The import has no dry run and no window: a flag it would ignore is refused rather than run without it.
@@ -681,7 +699,7 @@ function cmdBackfill(repo, p, io, now) {
     return 0;
   }
   if (f.git && f.pr) throw cliError('USAGE', '--git and --pr are exclusive');
-  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run] | backfill --codex [--codex-dir <dir>]');
+  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run] | backfill --codex [--codex-dir <dir>] | backfill --agy [--agy-dir <dir>]');
   const planFlag = f.plan != null ? requireValue(f, 'plan') : null;
   const run = resolveRun(repo, planFlag);
   const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
@@ -778,7 +796,7 @@ function cmdRetract(repo, p, io, now) {
     const key = requireValue(f, 'dispatch'), reason = requireValue(f, 'reason');
     if (agent || oid) throw cliError('USAGE', '--dispatch, --agent and --observation are exclusive');
     if (!reason || !String(reason).trim()) throw cliError('USAGE', 'retract --dispatch <key> requires --reason <reason>');
-    if (!/^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(key)) throw cliError('USAGE', 'invalid dispatch key');
+    if (!/^(?:claude|codex|agy):[^\s:/\\]+:[^\s:/\\]+$/.test(key)) throw cliError('USAGE', 'invalid dispatch key');
     if (f['dry-run']) out(io, `WOULD-RETRACT ${key}`);
     else { const result = tombstone(repo, key, reason, { now }); out(io, `${result.result === 'unchanged' ? 'SKIP' : 'RETRACT'} ${key}`); }
     return 0;
