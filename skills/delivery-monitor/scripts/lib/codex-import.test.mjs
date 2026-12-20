@@ -35,13 +35,13 @@ function fixture() {
 const usage = (input, cached, write, output, reasoning = 0) => ({ input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: write, output_tokens: output, reasoning_output_tokens: reasoning, total_tokens: input + output });
 /** A synthetic Codex rollout: the real record shapes, with prompt, reply and instruction text carrying a marker. `records` are
  * [response_id, usage] pairs written as token_usage_record lines; `totals` writes only cumulative token_count lines instead. */
-function rollout(f, { id, at, cwd = f.repo, parent = null, branch = 'feat/codex', model = 'gpt-6.1-sol', records = [['resp-1', usage(1000, 600, 100, 50, 20)]], totals = null }) {
+function rollout(f, { id, at, cwd = f.repo, parent = null, branch = 'feat/codex', model = 'gpt-6.1-sol', records = [['resp-1', usage(1000, 600, 100, 50, 20)]], totals = null, efforts = ['high'] }) {
   const day = join(f.codexDir, '2026', '11', '20'); mkdirSync(day, { recursive: true });
   const file = join(day, `rollout-${iso(at).replace(/[:.]/g, '-')}-${id}.jsonl`), t = (s) => iso(at + s * 1000);
   const line = (o) => appendFileSync(file, `${JSON.stringify(o)}\n`);
   line({ timestamp: t(0), type: 'session_meta', payload: { id, timestamp: t(0), cwd, originator: 'codex_exec', cli_version: '0.0.0', base_instructions: { text: `${MARK} instructions` },
     git: { branch, commit_hash: 'abc123', repository_url: 'https://example.invalid/r.git' }, ...(parent ? { parent_thread_id: parent } : {}) } });
-  line({ timestamp: t(1), type: 'turn_context', payload: { turn_id: 'turn-1', model, cwd, user_instructions: `${MARK} turn`, effort: 'high' } });
+  efforts.forEach((effort, i) => line({ timestamp: t(1), type: 'turn_context', payload: { turn_id: `turn-${i + 1}`, model, cwd, user_instructions: `${MARK} turn`, ...(effort ? { effort } : {}) } }));
   line({ timestamp: t(2), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `${MARK} prompt "type":"token_count"` }] } });
   line({ timestamp: t(3), type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `${MARK} reply "type":"token_usage_record"` }] } });
   line({ timestamp: t(4), type: 'event_msg', payload: { type: 'agent_message', message: `${MARK} agent` } });
@@ -277,4 +277,17 @@ test('importCodex: a child read before its first own response is charged nothing
   rollout(f, { id: 'child-new', at: NOW + 10_000, parent: 'root', records: [['resp-1', usage(1000, 600, 100, 50)]], totals: [usage(1000, 600, 100, 50)] });
   importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
   assert.deepEqual(codexKeys(f), ['codex:root:none']);
+});
+
+test('importCodex: effort per run is the stated turn effort, null when no turn states one, `mixed` when turns differ', () => {
+  const f = fixture();
+  rollout(f, { id: 'thread-high', at: NOW, efforts: ['high', 'high'] });
+  rollout(f, { id: 'thread-unstated', at: NOW, efforts: [null], records: [['resp-u', usage(10, 0, 0, 1)]] });
+  rollout(f, { id: 'thread-mixed', at: NOW, efforts: ['medium', null, 'xhigh'], records: [['resp-m', usage(10, 0, 0, 1)]] });
+  rollout(f, { id: 'thread-text', at: NOW, efforts: ['Think Hard'], records: [['resp-t', usage(10, 0, 0, 1)]] });
+  importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
+  const s = store(f);
+  assert.deepEqual(['thread-high', 'thread-unstated', 'thread-mixed', 'thread-text'].map((id) => s.get(`codex:${id}:none`).effort), ['high', null, 'mixed', null]);
+  const lines = readFileSync(join(f.d, readdirSync(f.d).find((n) => n.startsWith('dispatches-'))), 'utf8');
+  assert.ok(!lines.includes('Think Hard'), 'only an effort-shaped word is copied');
 });

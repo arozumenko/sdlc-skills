@@ -18,6 +18,8 @@ const validRef = (v) => typeof v === 'string' && v.length >= 2 && v.length <= 24
 const validRefs = (v) => Array.isArray(v) && v.length <= 32 && v.every(validRef);
 /** `claude:<session>:<agent>` for Claude's sub-agents and main session; `codex:<codex session>:<launch tool_use_id | none>` for a
  * Codex run that `codex-import.mjs` read from Codex's own rollout files. */
+/** A run's reasoning effort as its host names it (`low`, `xhigh`, `mixed`), else null: no other text reaches the store. */
+export const effortOf = (v) => (typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v) ? v : null);
 const validKey = (v) => typeof v === 'string' && /^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(v);
 const hostOf = (key) => key.slice(0, key.indexOf(':'));
 /** The orchestrating session's keys (`main-session.mjs`): a step, never a task's dispatch. */
@@ -91,7 +93,7 @@ export function snapshotFromTranscript(parsed, { session, agent_id, agent_type =
     refs: { desc: desc.refs, msg: msg.refs, truncated: truncated || follow.truncated }, follow_ups: follow.values.map((f) => JSON.parse(f)),
     messages: Object.fromEntries(Object.entries(parsed.messages ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([id, m]) => [id, { model: m.model, ...copyUsage(m) }])),
     anon: { records: parsed.anon?.records ?? 0, usage: Object.fromEntries(Object.entries(parsed.anon?.usage ?? {}).map(([m, u]) => [m, copyUsage(u)])) },
-    records: parsed.records, capture, captured_at: nowIso(now), writer: { kind: capture === 'hook' ? 'hook' : 'cli', pid: process.pid },
+    records: parsed.records, ...(effortOf(parsed.effort) ? { effort: parsed.effort } : {}), capture, captured_at: nowIso(now), writer: { kind: capture === 'hook' ? 'hook' : 'cli', pid: process.pid },
     ...(p.capturePrompts === true ? { prompts: description } : {}),
   };
   check(out); return out;
@@ -109,7 +111,7 @@ function problem(r) {
   if (!object(r) || ![VERSION,'dispatch.v2'].includes(r.v) || !validKey(r.dispatch_key)) return 'invalid dispatch version or key';
   if (r.retracted === true) return onlyKeys(r, ['v', 'dispatch_key', 'retracted', 'reason', 'at']) && typeof r.reason === 'string' && r.reason.trim() && date(r.at) ? null : 'invalid dispatch tombstone';
   if (r.gap === true) return onlyKeys(r, ['v', 'dispatch_key', 'gap', 'at']) && date(r.at) ? null : 'invalid dispatch gap';
-  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent'])) return 'undeclared dispatch field';
+  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'effort', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent'])) return 'undeclared dispatch field';
   if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `${hostOf(r.dispatch_key)}:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
   // Human and agent time: [start, end] intervals on the main session's keys only, never a person's name or account.
   for (const f of ['human', 'agent']) if (f in r && !(isMainKey(r.dispatch_key) && validIntervals(r[f]))) return `invalid dispatch ${f} intervals`;
@@ -122,6 +124,7 @@ function problem(r) {
   if (!object(r.messages) || !Object.entries(r.messages).every(([id, m]) => id.length > 0 && object(m) && typeof m.model === 'string' && m.model.length > 0 && validUsage(m, true))) return 'invalid dispatch message usage';
   if (!onlyKeys(r.anon, ['records', 'usage']) || !integer(r.anon.records) || !validModelUsage(r.anon.usage)) return 'invalid dispatch anonymous usage';
   if ('prompts' in r && typeof r.prompts !== 'string') return 'invalid dispatch prompts';
+  if ('effort' in r && effortOf(r.effort) === null) return 'invalid dispatch effort';
   return null;
 }
 function check(r) { const p = problem(r); if (p) throw cliError('SCHEMA-INVALID', p); }
@@ -310,7 +313,7 @@ export function reduce(input) {
     // Appended one by one: a spread of a very long interval list overflows the call stack.
     const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of one.intervals(s, field)) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
-      dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars,
+      dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars, effort: all.find((s) => s.effort)?.effort ?? null,
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,
       complete: all.every((s) => s.complete && !s.torn && s.last_uuid === best.last_uuid && s.records === best.records),
       torn: all.some((s) => s.torn), last_uuid: best.last_uuid,

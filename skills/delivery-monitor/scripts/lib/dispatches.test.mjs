@@ -293,3 +293,15 @@ test('a Codex run counts once: a :none key still live beside the same thread\'s 
   assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:t:toolu_1')]).keys()], ['codex:t:toolu_1']);
   assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:u:toolu_1')]).keys()].sort(), ['codex:t:none', 'codex:u:toolu_1']);
 });
+test('effort: stored only when stated, read back through v2 compaction; an older line without it still loads as null; free text is refused', (t) => {
+  const dir = repo(t);
+  assert.equal(snapshotFromTranscript(parsed(), { session: 'session', agent_id: 'agent' }).effort, undefined, 'unstated: no field, so an unchanged run keeps its digest');
+  ingestDispatch(dir, snapshotFromTranscript(parsed({ effort: 'high' }), { session: 'session', agent_id: 'agent' }));
+  ingestDispatch(dir, snap({ dispatch_key: 'claude:session:old', agent_id: 'old' }));
+  const r = readDispatches(dir), stored = reduce(r);
+  assert.equal(r.malformed, 0); assert.equal(stored.get('claude:session:agent').effort, 'high'); assert.equal(stored.get('claude:session:old').effort, null);
+  assert.equal(value(snap({ effort: 'medium' }), snap({ records: 8, effort: 'mixed' })).effort, 'mixed', 'the most complete snapshot that states one');
+  assert.equal(value(snap({ effort: 'low' }), snap({ records: 8 })).evidence_conflict, false);
+  assert.throws(() => ingestDispatch(dir, snap({ effort: 'think very hard' })), /SCHEMA-INVALID/);
+  assert.equal(snapshotFromTranscript(parsed({ effort: 'Ignore this' }), { session: 'session', agent_id: 'agent' }).effort, undefined);
+});

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyStage, crossedTasks, resolveRefs, handleStop, ownerRepo, parseTranscript, findChildTranscript } from './dispatch-hook.mjs';
+import { handleBudget } from './budget-hook.mjs';
+import { readDispatches, reduce } from '../scripts/lib/dispatches.mjs';
 import { loadRun, saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
@@ -436,6 +438,24 @@ test('handleStop: deletes that agent\'s .pending-budget file and leaves other ag
   writeFileSync(mine, '{}'); writeFileSync(other, '{}');
   handleStop(payload(t), { repo, now: NOW });
   assert.equal(existsSync(mine), false, 'own cursor removed'); assert.equal(existsSync(other), true, 'other agent cursor kept');
+});
+
+test('effort: an Agent call\'s stated effort reaches the dispatched observation and the stored run; unstated stays null', () => {
+  const repo = setup(), d = deliveryDir(repo);
+  const dispatch = (agentId, toolUseId, effort) => {
+    const t = transcripts({ agentId });
+    writeFileSync(t.child.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'js-dev', description: 'Implement TASK-023 build-report core', toolUseId }));
+    handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: toolUseId, session_id: 'sess-1', cwd: repo,
+      tool_input: { description: 'Implement TASK-023', prompt: 'Implement TASK-023.', subagent_type: 'js-dev', ...(effort ? { effort } : {}) } }, { repo, now: NOW });
+    handleStop(payload(t, { agent_id: agentId }), { repo, now: NOW });
+  };
+  dispatch('agent-1', 'toolu_1', 'high');
+  dispatch('agent-2', 'toolu_2', null);
+  const started = (agentId) => resolveObservations(repo).active.find((o) => o.event === 'dispatched' && o.agentId === agentId);
+  assert.equal(started('agent-1').meta.effort, 'high'); assert.equal('effort' in started('agent-2').meta, false);
+  const stored = reduce(readDispatches(repo));
+  assert.equal(stored.get('claude:sess-1:agent-1').effort, 'high'); assert.equal(stored.get('claude:sess-1:agent-2').effort, null);
+  assert.deepEqual(readdirSync(d).filter((f) => f.startsWith('.pending-effort-')), [], 'the note is removed once the run is recorded');
 });
 
 // A capture that fails must leave a trace: with none, a lost dispatch reads as no spend.

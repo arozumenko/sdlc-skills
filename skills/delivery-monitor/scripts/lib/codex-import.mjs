@@ -4,7 +4,7 @@
 //
 // WHITELIST, the octoshell tokenomics collector's: the only fields read from a rollout are
 //   session_meta        id, timestamp, cwd, git.branch, parent_thread_id
-//   turn_context        turn_id, model
+//   turn_context        turn_id, model, effort (the reasoning effort the turn ran at)
 //   token_usage_record  timestamp, turn_id, response_id, usage counters
 //   token_count         timestamp, info.total_token_usage counters (a rollout with no token_usage_record line)
 // A line is parsed only when it is one of those record types, and only those values are copied out: no prompt, reply,
@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as zlib from 'node:zlib';
 import { appendObservation, makeObservation, resolveObservations } from './events.mjs';
-import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript, tombstone } from './dispatches.mjs';
+import { dispatchIndex, effortOf, ingestDispatch, readDispatches, snapshotFromTranscript, tombstone } from './dispatches.mjs';
 import { git } from './git.mjs';
 import { nowIso, resolveOwnerRepo, sha256 } from './paths.mjs';
 
@@ -107,7 +107,7 @@ function readRollout(file, roots, seen, zstd) {
     if (head?.type === 'session_meta' && object(head.payload)) { const m = sessionMeta(head.payload); if (!m.cwd || !inside(physical(m.cwd), roots)) return null; }
   }
   const buf = readFileSync(file), body = (file.endsWith('.zst') ? zstd(buf) : buf).toString('utf8');
-  let meta = null, model = null, records = 0, lastAt = null, prevTotal = null, perResponse = false;
+  let meta = null, model = null, records = 0, lastAt = null, prevTotal = null, perResponse = false, effort = null;
   const turns = new Map(), messages = {}, anon = { records: 0, usage: {} }, totals = {};
   const stamp = (t) => { if (t && (!lastAt || t > lastAt)) lastAt = t; };
   const lines = body.split('\n'), torn = lines.at(-1).trim().length > 0;
@@ -119,7 +119,10 @@ function readRollout(file, roots, seen, zstd) {
     const p = d?.payload; if (!object(p)) continue;
     const at = date(d.timestamp);
     if (d.type === 'session_meta') { if (!meta) { meta = sessionMeta(p); records++; } continue; } // a later one restates a parent's
-    if (d.type === 'turn_context') { model = text(p.model) ?? model; if (text(p.turn_id)) turns.set(p.turn_id, model); records++; stamp(at); continue; }
+    if (d.type === 'turn_context') {
+      model = text(p.model) ?? model;
+      const e = effortOf(p.effort); if (e) effort = effort && effort !== e ? 'mixed' : e; // turns that differ: `mixed`
+      if (text(p.turn_id)) turns.set(p.turn_id, model); records++; stamp(at); continue; }
     if (d.type === 'token_usage_record' && object(p.usage)) {
       perResponse = true;
       const rid = text(p.response_id), m = (text(p.turn_id) && turns.get(p.turn_id)) || model || '(unknown)';
@@ -139,7 +142,7 @@ function readRollout(file, roots, seen, zstd) {
   if (!meta?.id || !meta.cwd || !inside(physical(meta.cwd), roots)) return null;
   // The per-response records are the run's usage; the cumulative totals only stand in for a rollout that has none.
   const usage = perResponse ? { messages, anon } : { messages: Object.fromEntries(Object.entries(totals).map(([m, u]) => [`total:${m}`, { model: m, ...u }])), anon: { records: 0, usage: {} } };
-  return { meta, records, lastAt, torn, ...usage };
+  return { meta, records, lastAt, torn, effort, ...usage };
 }
 const hasUsage = (r) => [...Object.values(r.messages), ...Object.values(r.anon.usage)].some((u) => ['input', 'output', 'cache_write', 'cache_read'].some((k) => u[k] > 0));
 
@@ -196,7 +199,7 @@ export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now
     // rollout now matches (its launch reached the ledger after the first import): the linked key is written first, then the `none`
     // key is retracted, so a run cut short between the two is finished by the next import and the run never counts twice.
     const link = had?.linked ?? (had?.none === 'retracted' ? 'none' : linkOf(r));
-    const { prompts, ...snapshot } = snapshotFromTranscript({ firstTs: r.meta.timestamp, lastRecordAt: r.lastAt ?? r.meta.timestamp, records: r.records, complete: !r.torn, torn: r.torn,
+    const { prompts, ...snapshot } = snapshotFromTranscript({ firstTs: r.meta.timestamp, lastRecordAt: r.lastAt ?? r.meta.timestamp, records: r.records, effort: r.effort, complete: !r.torn, torn: r.torn,
       last_uuid: null, branch: r.meta.branch, messages: r.messages, anon: r.anon }, { session: r.meta.id, agent_id: link, agent_type: 'codex', capture: 'codex-import', host: 'codex', repo: owner, now });
     if (ingestDispatch(owner, snapshot, { index }).result === 'ingested') out.imported++; else out.skipped++;
     if (link !== 'none' && had?.none === 'live') unlink(r.meta.id);
