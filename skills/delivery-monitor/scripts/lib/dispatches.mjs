@@ -39,6 +39,7 @@ const facts = (snapshot) => {
 };
 export const snapshotDigest = (s) => sha256(facts(s));
 function compact(s) {
+  if (s.effort === null) { const { effort, ...stated } = s; s = stated; } // null and absent are one fact
   if (s.v === 'dispatch.v2' || s.gap || s.retracted) return { ...s, v: 'dispatch.v2' };
   const models = sortedUnique([...Object.values(s.messages).map(m => m.model), ...Object.keys(s.anon.usage)]);
   // A 48-bit digest (12 hex chars) deliberately accepts the small collision risk for message identities.
@@ -124,7 +125,7 @@ function problem(r) {
   if (!object(r.messages) || !Object.entries(r.messages).every(([id, m]) => id.length > 0 && object(m) && typeof m.model === 'string' && m.model.length > 0 && validUsage(m, true))) return 'invalid dispatch message usage';
   if (!onlyKeys(r.anon, ['records', 'usage']) || !integer(r.anon.records) || !validModelUsage(r.anon.usage)) return 'invalid dispatch anonymous usage';
   if ('prompts' in r && typeof r.prompts !== 'string') return 'invalid dispatch prompts';
-  if ('effort' in r && effortOf(r.effort) === null) return 'invalid dispatch effort';
+  if ('effort' in r && r.effort !== null && effortOf(r.effort) === null) return 'invalid dispatch effort';
   return null;
 }
 function check(r) { const p = problem(r); if (p) throw cliError('SCHEMA-INVALID', p); }

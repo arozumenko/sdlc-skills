@@ -305,3 +305,13 @@ test('effort: stored only when stated, read back through v2 compaction; an older
   assert.throws(() => ingestDispatch(dir, snap({ effort: 'think very hard' })), /SCHEMA-INVALID/);
   assert.equal(snapshotFromTranscript(parsed({ effort: 'Ignore this' }), { session: 'session', agent_id: 'agent' }).effort, undefined);
 });
+test('effort: an explicit null loads like an absent field and deduplicates against it', (t) => {
+  const dir = repo(t); mkdirSync(deliveryDir(dir), { recursive: true });
+  writeFileSync(join(deliveryDir(dir), 'dispatches-test.jsonl'), `${JSON.stringify(snap({ effort: null }))}\n`);
+  const r = readDispatches(dir);
+  assert.equal(r.malformed, 0); assert.equal(reduce(r).get('claude:session:agent').effort, null);
+  assert.equal(snapshotDigest(snap({ effort: null })), snapshotDigest(snap()));
+  assert.deepEqual(ingestDispatch(dir, snap(), { index: dispatchIndex(r) }), { result: 'unchanged' });
+  assert.deepEqual(ingestDispatch(dir, snap({ effort: null }), { index: dispatchIndex(readDispatches(dir)) }), { result: 'unchanged' });
+  assert.equal(readDispatches(dir).snapshots.length, 1);
+});
