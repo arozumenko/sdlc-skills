@@ -83,9 +83,12 @@ export function whoAmI(repo) {
   return { name, email, slug };
 }
 
-/** Advisory mkdir lock, 60 s stale rule. Serialises only this skill's own writes; no cross-process promise (spec §6.1). */
+const held = new Set();
+/** Advisory mkdir lock, 60 s stale rule. Serialises only this skill's own writes; no cross-process promise (spec §6.1). Re-entrant:
+ * a write inside `fn` runs under the hold it is in. */
 export function withLock(repo, fn, { staleMs = 60000, now = Date.now() } = {}) {
   const dir = join(deliveryDir(repo), '.lock');
+  if (held.has(dir)) return fn();
   mkdirSync(deliveryDir(repo), { recursive: true });
   try { mkdirSync(dir); } catch (e) {
     if (e.code !== 'EEXIST') throw e;
@@ -93,7 +96,8 @@ export function withLock(repo, fn, { staleMs = 60000, now = Date.now() } = {}) {
     if (age <= staleMs) throw cliError('LOCK-BUSY', `another delivery-monitor write holds ${dir} (advisory; stale after ${staleMs / 1000}s)`);
     rmSync(dir, { recursive: true, force: true }); mkdirSync(dir);
   }
-  try { return fn(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  held.add(dir);
+  try { return fn(); } finally { held.delete(dir); rmSync(dir, { recursive: true, force: true }); }
 }
 
 const WAIT = new Int32Array(new SharedArrayBuffer(4));

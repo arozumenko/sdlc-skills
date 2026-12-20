@@ -17,15 +17,16 @@ const nullableString = (v) => v === null || typeof v === 'string';
 const validRef = (v) => typeof v === 'string' && v.length >= 2 && v.length <= 24 && IDENTIFIER.test(v);
 const validRefs = (v) => Array.isArray(v) && v.length <= 32 && v.every(validRef);
 /** `claude:<session>:<agent>` for Claude's sub-agents and main session; `codex:<codex session>:<launch tool_use_id | none>` for a
- * Codex run that `codex-import.mjs` read from Codex's own rollout files. */
+ * Codex run that `codex-import.mjs` read from Codex's own rollout files; `agy:<claude session>:<launch tool_use_id>` for an agy run
+ * that `agy-import.mjs` read from its output file. */
 /** A run's reasoning effort as its host names it (`low`, `xhigh`, `mixed`), else null: no other text reaches the store. */
 export const effortOf = (v) => (typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v) ? v : null);
-const validKey = (v) => typeof v === 'string' && /^(?:claude|codex):[^\s:/\\]+:[^\s:/\\]+$/.test(v);
+const validKey = (v) => typeof v === 'string' && /^(?:claude|codex|agy):[^\s:/\\]+:[^\s:/\\]+$/.test(v);
 const hostOf = (key) => key.slice(0, key.indexOf(':'));
 /** The orchestrating session's keys (`main-session.mjs`): a step, never a task's dispatch. */
 export const isMainKey = (key) => /^claude:[^\s:/\\]+:main\./.test(key);
-/** Steps outside the sub-agent dispatch set: the orchestrating session (`main.*`) and Codex runs (`codex:*`). */
-export const isOrchestratorOrExternalKey = (key) => isMainKey(key) || String(key).startsWith('codex:');
+/** Steps outside the sub-agent dispatch set: the orchestrating session (`main.*`), Codex runs (`codex:*`) and agy runs (`agy:*`). */
+export const isOrchestratorOrExternalKey = (key) => isMainKey(key) || /^(?:codex|agy):/.test(String(key));
 const validIntervals = (v) => Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2 && date(p[0]) && date(p[1]) && Date.parse(p[0]) <= Date.parse(p[1]));
 const onlyKeys = (v, keys) => object(v) && Object.keys(v).every((k) => keys.includes(k));
 const zero = () => Object.fromEntries(COUNTERS.map((k) => [k, 0]));
@@ -112,20 +113,23 @@ function problem(r) {
   if (!object(r) || ![VERSION,'dispatch.v2'].includes(r.v) || !validKey(r.dispatch_key)) return 'invalid dispatch version or key';
   if (r.retracted === true) return onlyKeys(r, ['v', 'dispatch_key', 'retracted', 'reason', 'at']) && typeof r.reason === 'string' && r.reason.trim() && date(r.at) ? null : 'invalid dispatch tombstone';
   if (r.gap === true) return onlyKeys(r, ['v', 'dispatch_key', 'gap', 'at']) && date(r.at) ? null : 'invalid dispatch gap';
-  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'effort', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent'])) return 'undeclared dispatch field';
+  if (!onlyKeys(r, ['v', 'dispatch_key', 'session', 'agent_id', 'agent_type', 'started_at', 'last_at', 'complete', 'torn', 'last_uuid', 'stage', 'branch', 'refs', 'follow_ups', 'messages', 'anon', 'records', 'effort', 'capture', 'captured_at', 'writer', 'prompts', 'human', 'agent', 'agy'])) return 'undeclared dispatch field';
   if (typeof r.session !== 'string' || typeof r.agent_id !== 'string' || r.dispatch_key !== `${hostOf(r.dispatch_key)}:${r.session}:${r.agent_id}`) return 'dispatch key must match string session and agent_id';
   // Human and agent time: [start, end] intervals on the main session's keys only, never a person's name or account.
   for (const f of ['human', 'agent']) if (f in r && !(isMainKey(r.dispatch_key) && validIntervals(r[f]))) return `invalid dispatch ${f} intervals`;
   if (![r.agent_type, r.branch, r.stage, r.last_uuid].every(nullableString)) return 'invalid dispatch evidence scalar';
   if (!nullableDate(r.started_at) || !nullableDate(r.last_at) || !date(r.captured_at)) return 'invalid dispatch timestamp';
   if (!integer(r.records) || typeof r.complete !== 'boolean' || typeof r.torn !== 'boolean') return 'invalid dispatch completion evidence';
-  if (!['hook', 'transcript-backfill', 'codex-import'].includes(r.capture) || (hostOf(r.dispatch_key) === 'codex') !== (r.capture === 'codex-import') || !onlyKeys(r.writer, ['kind', 'pid']) || !['hook', 'cli'].includes(r.writer.kind) || !integer(r.writer.pid)) return 'invalid dispatch writer';
+  if (!['hook', 'transcript-backfill', 'codex-import', 'agy-import'].includes(r.capture) || (hostOf(r.dispatch_key) === 'codex') !== (r.capture === 'codex-import') || (hostOf(r.dispatch_key) === 'agy') !== (r.capture === 'agy-import') || !onlyKeys(r.writer, ['kind', 'pid']) || !['hook', 'cli'].includes(r.writer.kind) || !integer(r.writer.pid)) return 'invalid dispatch writer';
   if (!onlyKeys(r.refs, ['desc', 'msg', 'truncated']) || !validRefs(r.refs.desc) || !validRefs(r.refs.msg) || typeof r.refs.truncated !== 'boolean') return 'invalid dispatch refs';
   if (!Array.isArray(r.follow_ups) || r.follow_ups.length > 32 || !r.follow_ups.every((f) => onlyKeys(f, ['at', 'refs']) && nullableDate(f.at) && validRefs(f.refs))) return 'invalid dispatch follow-ups';
   if (!object(r.messages) || !Object.entries(r.messages).every(([id, m]) => id.length > 0 && object(m) && typeof m.model === 'string' && m.model.length > 0 && validUsage(m, true))) return 'invalid dispatch message usage';
   if (!onlyKeys(r.anon, ['records', 'usage']) || !integer(r.anon.records) || !validModelUsage(r.anon.usage)) return 'invalid dispatch anonymous usage';
   if ('prompts' in r && typeof r.prompts !== 'string') return 'invalid dispatch prompts';
   if ('effort' in r && r.effort !== null && effortOf(r.effort) === null) return 'invalid dispatch effort';
+  // An agy run's own facts: the hash of its output file, its thinking-token count and turns, and the launch's model; never its reply.
+  if ('agy' in r && !(hostOf(r.dispatch_key) === 'agy' && onlyKeys(r.agy, ['content_sha256', 'thinking_tokens', 'num_turns', 'model']) && /^[a-f0-9]{64}$/.test(r.agy.content_sha256)
+    && integer(r.agy.thinking_tokens) && integer(r.agy.num_turns) && nullableString(r.agy.model))) return 'invalid dispatch agy facts';
   return null;
 }
 function check(r) { const p = problem(r); if (p) throw cliError('SCHEMA-INVALID', p); }
@@ -180,7 +184,9 @@ function append(repo, record, slug = whoAmI(repo).slug) {
   appendFileSync(path, `${separator}${JSON.stringify(record)}\n`);
 }
 
-export function ingestDispatch(repo, snapshot, { index = null, dryRun = false } = {}) {
+/** `expectHash` (agy): the store is read again under the lock; a stored snapshot of the key with that `agy.content_sha256` is
+ * `unchanged`, one with another hash is a `conflict` (the first import stands), a retracted key stays `tombstoned`. */
+export function ingestDispatch(repo, snapshot, { index = null, dryRun = false, expectHash = null } = {}) {
   check(snapshot);
   if (snapshot.retracted || snapshot.gap) throw cliError('SCHEMA-INVALID', 'ingestDispatch requires a snapshot');
   const digest = index ? snapshotDigest(snapshot) : null;
@@ -188,7 +194,18 @@ export function ingestDispatch(repo, snapshot, { index = null, dryRun = false } 
   const known = index?.keys.get(snapshot.dispatch_key);
   if (known?.has(digest)) return { result:'unchanged' };
   // Who the user is costs two git processes: resolved before the lock, so the lock is held only for the append.
-  if (!dryRun) { const slug = whoAmI(repo).slug; withLock(repo, () => append(repo, compact(snapshot), slug)); }
+  if (!dryRun) {
+    const slug = whoAmI(repo).slug;
+    const held = withLock(repo, () => {
+      if (expectHash != null) {
+        const store = readDispatches(repo), prior = store.snapshots.find((s) => s.dispatch_key === snapshot.dispatch_key);
+        if (store.tombstones.has(snapshot.dispatch_key)) return { result: 'tombstoned' };
+        if (prior) return prior.agy?.content_sha256 === expectHash ? { result: 'unchanged' } : { result: 'conflict', stored: prior.agy?.content_sha256 ?? null };
+      }
+      append(repo, compact(snapshot), slug); return null;
+    });
+    if (held) return held;
+  }
   if (index) { if (!known) index.keys.set(snapshot.dispatch_key,new Set()); index.keys.get(snapshot.dispatch_key).add(digest); }
   return {result:'ingested'};
 }
