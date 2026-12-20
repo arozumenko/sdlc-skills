@@ -52,13 +52,14 @@ export function placeOf(owner, dir) {
 }
 
 /** The launch of a Codex run, from Claude's PreToolUse: a `dispatched` observation on `item` (a task, or the plan's campaign
- * item), with the folder it was launched from (see `placeOf`) and when. The command text is not stored. */
-export function recordLaunch(repo, { run, item, session, toolUseId, agentId = null, cwd = null, now = Date.now() }) {
+ * item), with the folder it was launched from (see `placeOf`), when, and the stage its command names (`build`, `review`, …).
+ * The command text is not stored. */
+export function recordLaunch(repo, { run, item, session, toolUseId, agentId = null, cwd = null, stage = null, now = Date.now() }) {
   if (typeof toolUseId !== 'string' || !PART.test(toolUseId) || !PART.test(String(session))) throw new Error('codex launch without a usable session or tool_use_id');
   const id = launchId(session, toolUseId), at = nowIso(now);
   const rec = makeObservation({ host: 'claude', plan: run.run, item_id: item?.item_id ?? null, ref: item?.ref ?? null, level: item?.level ?? null, event: 'dispatched',
     source: 'hook', source_record_id: id, session, agentId, label: 'codex', at, transition_id: `${item?.item_id ?? 'unattributed'}/dispatched/${id}`,
-    meta: { version: run.version, launch: { cwd: typeof cwd === 'string' && isAbsolute(cwd) ? placeOf(resolveOwnerRepo(repo), cwd) : null, at }, ...(item ? {} : { unattributed: true }) } }, { now });
+    meta: { version: run.version, launch: { cwd: typeof cwd === 'string' && isAbsolute(cwd) ? placeOf(resolveOwnerRepo(repo), cwd) : null, at, ...(stage ? { stage } : {}) }, ...(item ? {} : { unattributed: true }) } }, { now });
   return { id, ...appendObservation(repo, rec, { now }) };
 }
 const inside = (dir, roots) => roots.some((r) => dir === r || dir.startsWith(r.endsWith(sep) ? r : r + sep));

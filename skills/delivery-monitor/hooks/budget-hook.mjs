@@ -10,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 // loaded after that is known.
 // Run as the hook, the entry reads the payload first and loads the engine only for such a call. Imported as a module, the
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
-let bindByBranch, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
+let bindByBranch, classifyStage, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
   deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage;
 async function loadEngine() {
-  ({ bindByBranch, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
+  ({ bindByBranch, classifyStage, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
   ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
@@ -120,7 +120,7 @@ export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}
     if (isCodexLaunch(payload)) {
       const match = resolveRefs(run, { description: payload.tool_input.command, firstUserText: '' });
       const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null;
-      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload), now }), lockRetry);
+      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload), stage: classifyStage(payload.tool_input.command), now }), lockRetry);
       if (budgetedItem(task)) {
         const launchCost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
         if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');

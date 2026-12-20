@@ -316,6 +316,7 @@ test('Bash "codex exec -m gpt-6.1-sol …" in a bound session records dispatched
  assert.equal(o.item_id,`${R}/task-T`);assert.equal(o.level,'task');assert.equal(o.session,'s');
  assert.equal(o.meta.launch.cwd,'','the repo root, stored relative to the repo');assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
  assert.doesNotMatch(JSON.stringify(o),/report/,'the command text is not stored');
+ assert.equal(o.meta.launch.stage,'build','the stage the command names, for report --runs');
  // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no task is
  // recorded at plan level; a task in hours is still the launch's task.
  assert.deepEqual(hook(f,launch(f,'cd x\nOPENAI_LOG=1 codex exec "tidy the docs"','toolu_2')),{});

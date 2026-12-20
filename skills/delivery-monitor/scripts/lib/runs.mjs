@@ -1,0 +1,55 @@
+// STDLIB ONLY. `report --runs`: one row per sub-agent dispatch or Codex run, with the model it was served, its effort, wall time,
+// tokens, cost and its task's fix rounds. Ownership, cost and fix rounds come from the same code as `report --assess` and `report`.
+import { attributeSpend, loadRunsChecked } from './attribution.mjs';
+import { checkedPeriod, modelsOf, stepKind, stepOwnership, tokensOf, within } from './assess.mjs';
+import { readDispatches, reduce } from './dispatches.mjs';
+import { resolveObservations } from './events.mjs';
+import { nowIso } from './paths.mjs';
+import { spendReport } from './spend.mjs';
+import { mappedOccurrences, taskCosts } from './task-costs.mjs';
+import { costTimeline, selectOccurrences } from './timeline.mjs';
+
+/** `{ generated_at, since, runs }`: each stored run started at or after `since` (any start when null), oldest first. The orchestrating
+ * session is a step, not a run, and is left out. A run's `cost_usd` is `spend`'s, null when a model it used is unpriced (`unpriced`),
+ * never 0. `effort` is null when the run stated none. `tasks`: its task owners, each with its fix rounds at report time (the
+ * timeline's rework count). Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does. */
+export function runsReport(repo, { since = null, now = Date.now() } = {}) {
+  const period = checkedPeriod(since, null);
+  const resolved = resolveObservations(repo), stored = reduce(readDispatches(repo));
+  const doc = attributeSpend(repo, spendReport(repo)), tc = taskCosts(repo, { resolved, enriched: doc });
+  const own = stepOwnership({ runs: loadRunsChecked(repo).runs, resolved, doc, tc });
+  const { occurrences } = selectOccurrences(resolved.active, resolved.conflicts), timelines = new Map();
+  const fixRounds = (plan, itemId) => {
+    const run = own.byRun.get(plan);
+    if (run && !timelines.has(plan)) timelines.set(plan, costTimeline({ occurrences: mappedOccurrences(run, occurrences).occ, plan: run }));
+    return timelines.get(plan)?.get(itemId)?.rework_count ?? null;
+  };
+  const runs = [];
+  for (const [key, s] of stored) {
+    const kind = stepKind(key);
+    if (kind === 'main' || !within(period, s.started_at)) continue;
+    const owner = own.owner(key, s), sp = own.spendKey.get(key), unpriced = !sp || sp.unpriced;
+    const launch = kind === 'codex' ? own.launches.get(s.agent_id) : null, wall = Date.parse(s.last_at) - Date.parse(s.started_at);
+    runs.push({ host: kind === 'codex' ? 'codex' : 'claude', key, role: s.agent_type ?? null, stage: launch?.meta.launch.stage ?? s.stage ?? null, plan: owner.plan,
+      tasks: owner.items.map((i) => ({ ...i, fix_rounds: fixRounds(i.plan, i.item_id) })), models: modelsOf(s.usage), effort: s.effort ?? null,
+      started_at: s.started_at, last_at: s.last_at, wall_s: Number.isFinite(wall) ? wall / 1000 : null, tokens: tokensOf(s.usage), cost_usd: unpriced ? null : sp.usd, unpriced });
+  }
+  const startOf = (r) => (r.started_at ? Date.parse(r.started_at) : -Infinity);
+  runs.sort((a, b) => startOf(a) - startOf(b) || (a.key < b.key ? -1 : 1));
+  return { generated_at: nowIso(now), since: period.since, runs };
+}
+
+const wallText = (s) => (s == null ? '—' : s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.round(s / 360) / 10} h`);
+const cell = (s) => String(s).replace(/\|/g, '\\|');
+/** Markdown table. A Claude run that stated no effort ran at its session's default; a Codex run with none stated shows `—`. */
+export function renderRuns(doc) {
+  const L = [`# Runs started ${doc.since ? `since ${doc.since}` : 'at any time'}`, '', `${doc.runs.length} run${doc.runs.length === 1 ? '' : 's'}; cost at current prices, fix rounds per task at ${doc.generated_at}.`, ''];
+  if (!doc.runs.length) return `${L.join('\n')}\n`;
+  L.push('| started | host | role | stage | task | model | effort | wall | tokens | cost | fix rounds |', '|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const r of doc.runs) {
+    L.push(`| ${[r.started_at ?? '—', r.host, r.role ?? '—', r.stage ?? '—', r.tasks.map((t) => t.ref ?? t.item_id).join(', ') || '—', r.models.join(', ') || '—',
+      r.effort ?? (r.host === 'claude' ? 'default' : '—'), wallText(r.wall_s), r.tokens.toLocaleString('en-US'), r.unpriced ? 'unpriced' : `$${Number(r.cost_usd.toPrecision(4))}`,
+      r.tasks.map((t) => t.fix_rounds ?? '—').join(', ') || '—'].map(cell).join(' | ')} |`);
+  }
+  return `${L.join('\n')}\n`;
+}

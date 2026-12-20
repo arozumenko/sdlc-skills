@@ -64,9 +64,9 @@ export function checkedPeriod(since, until) {
   return { since: since ? new Date(since).toISOString() : null, until: until ? new Date(until).toISOString() : null };
 }
 /** A start inside [since, until); a step with no start counts only when there is no window (the `spend` rule). */
-const within = (p, at) => (at ? (!p.since || Date.parse(at) >= Date.parse(p.since)) && (!p.until || Date.parse(at) < Date.parse(p.until)) : !p.since && !p.until);
-const tokensOf = (usage) => Object.values(usage ?? {}).reduce((n, u) => n + COUNTERS.reduce((m, k) => m + (u?.[k] ?? 0), 0), 0);
-const modelsOf = (usage) => Object.entries(usage ?? {}).filter(([, u]) => COUNTERS.some((k) => (u?.[k] ?? 0) > 0)).map(([m]) => m).sort();
+export const within = (p, at) => (at ? (!p.since || Date.parse(at) >= Date.parse(p.since)) && (!p.until || Date.parse(at) < Date.parse(p.until)) : !p.since && !p.until);
+export const tokensOf = (usage) => Object.values(usage ?? {}).reduce((n, u) => n + COUNTERS.reduce((m, k) => m + (u?.[k] ?? 0), 0), 0);
+export const modelsOf = (usage) => Object.entries(usage ?? {}).filter(([, u]) => COUNTERS.some((k) => (u?.[k] ?? 0) > 0)).map(([m]) => m).sort();
 const rosterOf = (run) => new Set(validRoster(run?.roster) ? run.roster.agents : []);
 function profile(repo) {
   try { return JSON.parse(readFileSync(profilePath(repo), 'utf8')) ?? {}; } catch (e) { if (e.code === 'ENOENT') return {}; throw cliError('USAGE', `profile.json unreadable (${e.code ?? e.message})`); }
