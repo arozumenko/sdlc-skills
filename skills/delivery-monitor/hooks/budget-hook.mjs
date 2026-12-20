@@ -93,13 +93,20 @@ function unlinkedVerdict(repo, payload, runs, slug, now, lockRetry) {
   }
 }
 const decision = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}) {
+/** The verdict; then an allowed Agent call's stated effort is kept for the stop hook (a denied call starts no run). */
+export function handleBudget(payload, options = {}) {
+  const result = budgetVerdict(payload, options);
+  if (result.hookSpecificOutput?.permissionDecision !== 'deny' && payload?.tool_input?.effort != null && concernsBudget(payload)) {
+    try { noteEffort(options.repo ?? ownerRepo(payload, process.env), payload); } catch { /* the run is recorded without its effort */ }
+  }
+  return result;
+}
+function budgetVerdict(payload, { repo, now = Date.now(), lockRetry } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
   if (!concernsBudget(payload)) return {};
   let slug;
   try {
     repo ??= ownerRepo(payload, process.env);
-    try { noteEffort(repo, payload); } catch { /* the run is recorded without its effort */ }
     const runs = budgetRuns(repo);
     if (!runs.some(r => r.status === 'open')) return {};
     // Who the user is costs two git processes. Only binding by branch and a diagnostic need it.
@@ -188,7 +195,7 @@ export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}
       writeCache(state);
     }
     if (result.stopped || state?.stopped) return decision(state?.reason ?? result.reason);
-    if (state && ['Agent', 'Task'].includes(payload.tool_name)) return handleBudget({ ...payload, agent_id: null, agent_type: null }, { repo, now });
+    if (state && ['Agent', 'Task'].includes(payload.tool_name)) return budgetVerdict({ ...payload, agent_id: null, agent_type: null }, { repo, now });
     return {};
   } catch (e) {
     try { repo ??= ownerRepo(payload, process.env); slug ??= whoAmI(repo).slug; diagnose(repo, slug, 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); } catch { /* diagnostics are best effort */ }

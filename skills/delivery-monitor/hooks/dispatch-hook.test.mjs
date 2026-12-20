@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, rmSync, utimesSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -440,22 +440,50 @@ test('handleStop: deletes that agent\'s .pending-budget file and leaves other ag
   assert.equal(existsSync(mine), false, 'own cursor removed'); assert.equal(existsSync(other), true, 'other agent cursor kept');
 });
 
+/** An Agent call with `effort` (or none) allowed by PreToolUse; its transcript and metadata are written, the stop is left to the test. */
+const started = (repo, agentId, toolUseId, effort) => {
+  const t = transcripts({ agentId });
+  writeFileSync(t.child.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'js-dev', description: 'Implement TASK-023 build-report core', toolUseId }));
+  handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: toolUseId, session_id: 'sess-1', cwd: repo,
+    tool_input: { description: 'Implement TASK-023', prompt: 'Implement TASK-023.', subagent_type: 'js-dev', ...(effort ? { effort } : {}) } }, { repo, now: NOW });
+  return t;
+};
+const effortNotes = (repo) => readdirSync(deliveryDir(repo)).filter((f) => f.startsWith('.pending-effort-'));
+
 test('effort: an Agent call\'s stated effort reaches the dispatched observation and the stored run; unstated stays null', () => {
-  const repo = setup(), d = deliveryDir(repo);
-  const dispatch = (agentId, toolUseId, effort) => {
-    const t = transcripts({ agentId });
-    writeFileSync(t.child.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'js-dev', description: 'Implement TASK-023 build-report core', toolUseId }));
-    handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: toolUseId, session_id: 'sess-1', cwd: repo,
-      tool_input: { description: 'Implement TASK-023', prompt: 'Implement TASK-023.', subagent_type: 'js-dev', ...(effort ? { effort } : {}) } }, { repo, now: NOW });
-    handleStop(payload(t, { agent_id: agentId }), { repo, now: NOW });
-  };
-  dispatch('agent-1', 'toolu_1', 'high');
-  dispatch('agent-2', 'toolu_2', null);
-  const started = (agentId) => resolveObservations(repo).active.find((o) => o.event === 'dispatched' && o.agentId === agentId);
-  assert.equal(started('agent-1').meta.effort, 'high'); assert.equal('effort' in started('agent-2').meta, false);
+  const repo = setup();
+  handleStop(payload(started(repo, 'agent-1', 'toolu_1', 'high'), { agent_id: 'agent-1' }), { repo, now: NOW });
+  handleStop(payload(started(repo, 'agent-2', 'toolu_2', null), { agent_id: 'agent-2' }), { repo, now: NOW });
+  const dispatched = (agentId) => resolveObservations(repo).active.find((o) => o.event === 'dispatched' && o.agentId === agentId);
+  assert.equal(dispatched('agent-1').meta.effort, 'high'); assert.equal('effort' in dispatched('agent-2').meta, false);
   const stored = reduce(readDispatches(repo));
   assert.equal(stored.get('claude:sess-1:agent-1').effort, 'high'); assert.equal(stored.get('claude:sess-1:agent-2').effort, null);
-  assert.deepEqual(readdirSync(d).filter((f) => f.startsWith('.pending-effort-')), [], 'the note is removed once the run is recorded');
+  assert.deepEqual(effortNotes(repo), [], 'the note is removed once the run is recorded');
+});
+
+test('effort: two outstanding dispatches stopped in reverse order under a busy lock each keep their own; a failed capture keeps its note', () => {
+  const repo = setup(), lock = join(deliveryDir(repo), '.lock');
+  const t1 = started(repo, 'agent-1', 'toolu_1', 'high'), t2 = started(repo, 'agent-2', 'toolu_2', 'low');
+  assert.equal(effortNotes(repo).length, 2);
+  mkdirSync(lock); let waits = 0;
+  handleStop(payload(t2, { agent_id: 'agent-2' }), { repo, now: NOW, lockRetry: { sleep: () => { if (++waits === 2) rmSync(lock, { recursive: true }); } } });
+  assert.equal(reduce(readDispatches(repo)).get('claude:sess-1:agent-2').effort, 'low', 'captured on a retry');
+  mkdirSync(lock);
+  handleStop(payload(t1, { agent_id: 'agent-1' }), { repo, now: NOW, lockRetry: { sleep: () => {} } });
+  assert.equal(reduce(readDispatches(repo)).has('claude:sess-1:agent-1'), false);
+  assert.equal(effortNotes(repo).length, 1, 'the lock never freed: the note is kept for the next stop');
+  rmSync(lock, { recursive: true });
+  handleStop(payload(t1, { agent_id: 'agent-1' }), { repo, now: NOW });
+  assert.equal(reduce(readDispatches(repo)).get('claude:sess-1:agent-1').effort, 'high');
+  assert.deepEqual(effortNotes(repo), []);
+});
+
+test('effort: a stop sweeps notes older than a day (calls that never started a run) and keeps newer ones', () => {
+  const repo = setup(), d = deliveryDir(repo), old = join(d, '.pending-effort-old'), fresh = join(d, '.pending-effort-fresh');
+  writeFileSync(old, 'high'); writeFileSync(fresh, 'low');
+  utimesSync(old, new Date(NOW - 25 * 3600_000), new Date(NOW - 25 * 3600_000)); utimesSync(fresh, new Date(NOW - 3600_000), new Date(NOW - 3600_000));
+  handleStop(payload(transcripts()), { repo, now: NOW });
+  assert.deepEqual(effortNotes(repo), ['.pending-effort-fresh']);
 });
 
 // A capture that fails must leave a trace: with none, a lost dispatch reads as no spend.

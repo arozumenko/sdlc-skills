@@ -496,6 +496,12 @@ for (const [mode, linked, unlinked] of [['off', 'allowed', 'allowed'], ['warn', 
     assert.deepEqual(hook(f, viaBranch), {}); assert.equal(JSON.parse(readFileSync(sessionPath(f.repo, 'claude', 'b'), 'utf8')).plan, R);
   });
 }
+test('effort: an Agent call refused by the plan link leaves no effort note; an allowed one leaves one', () => {
+  const f = linkFixture('require'), notes = () => readdirSync(f.d).filter((n) => n.startsWith('.pending-effort-')).length;
+  const call = (session, id) => dispatchOf(session, { tool_use_id: id, tool_input: { ...pre().tool_input, effort: 'high' } });
+  assert.equal(denied(hook(f, call('u', 'toolu_denied'))), true); assert.equal(notes(), 0);
+  assert.deepEqual(hook(f, call('s', 'toolu_allowed')), {}); assert.equal(notes(), 1);
+});
 test('planLink: with no profile the default is warn; the default is one constant and the template carries it', () => {
   const f = linkFixture(); assert.equal(PLAN_LINK_DEFAULT, 'warn');
   assert.match(context(hook(f, dispatchOf('u'))), /linked to no open delivery plan/);
