@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { handleStop } from './dispatch-hook.mjs';
-import { codexLaunch, launchCwd } from './budget-hook.mjs';
+import { codexLaunch, launchCwd, launchStage } from './budget-hook.mjs';
 import { main } from '../scripts/delivery.mjs';
 import { doctorReport } from '../scripts/install-hooks.mjs';
 import { PLAN_LINK_DEFAULT } from '../scripts/lib/plan-link.mjs';
@@ -501,6 +501,15 @@ test('effort: an Agent call refused by the plan link leaves no effort note; an a
   const call = (session, id) => dispatchOf(session, { tool_use_id: id, tool_input: { ...pre().tool_input, effort: 'high' } });
   assert.equal(denied(hook(f, call('u', 'toolu_denied'))), true); assert.equal(notes(), 0);
   assert.deepEqual(hook(f, call('s', 'toolu_allowed')), {}); assert.equal(notes(), 1);
+});
+test('launchStage: only the Codex prompt names the stage; a prompt not on the command line is unknown', () => {
+  assert.equal(launchStage('cd review && codex exec "Build T1"'), 'build', 'a folder named review is not the request');
+  assert.equal(launchStage('codex exec -m gpt-6.3-astra -C review "Review T1, then report"'), 'review');
+  assert.equal(launchStage('codex exec --model review --sandbox read-only "fix round 2 for T1"'), 'fix', 'an option value is not the prompt');
+  assert.equal(launchStage("codex exec - <<'EOF'\nReview T1\nEOF"), 'unknown');
+  assert.equal(launchStage('cat brief.md | codex exec -m x'), 'unknown');
+  assert.equal(launchStage('codex exec > review.log 2>&1 "Build T1"'), 'build', 'a redirect target is not the prompt');
+  assert.equal(launchStage('codex exec "tidy the docs"'), 'other');
 });
 test('planLink: with no profile the default is warn; the default is one constant and the template carries it', () => {
   const f = linkFixture(); assert.equal(PLAN_LINK_DEFAULT, 'warn');

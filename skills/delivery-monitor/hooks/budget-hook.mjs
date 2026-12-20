@@ -26,6 +26,8 @@ async function loadEngine() {
  * each `cd` before it that is still in effect (not in a pipeline or a closed subshell), then its own `-C`/`--cd`; `$NAME` comes from the
  * command's `NAME=value` words, and a folder that starts with `$PWD` is kept for `launchCwd`. Any other `$` leaves it unknown (null). */
 const ASSIGN = /(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g, PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/;
+/** `codex exec` options that take a value: the word after one is not the prompt. */
+const VALUE_FLAGS = new Set(['-m', '--model', '-c', '--config', '-p', '--profile', '-s', '--sandbox', '-i', '--image', '-o', '--output-last-message', '--output-schema', '--color', '--add-dir', '-a', '--ask-for-approval']);
 const blank = (s) => s.replace(/"[^"]*"|'[^']*'/g, (q) => '_'.repeat(q.length));
 const unquote = (w) => (/^(["']).*\1$/s.test(w) ? w.slice(1, -1) : w);
 function withoutHeredocs(command) {
@@ -49,12 +51,15 @@ function codexLaunch(command) {
     const piped = prev === '|' || sep?.[0] === '|';
     if (words[i] === 'cd' && words[i + 1]) { if (!piped) scopes.at(-1).push(fold(words[i + 1])); }
     else if (words[i] === 'codex' && words[i + 1] === 'exec') {
-      const dirs = scopes.flat();
+      const dirs = scopes.flat(); let prompt = null;
       for (let j = i + 2; j < words.length; j++) {
         if ((words[j] === '-C' || words[j] === '--cd') && words[j + 1]) dirs.push(fold(words[++j]));
         else if (words[j].startsWith('--cd=')) dirs.push(fold(words[j].slice(5)));
+        else if (VALUE_FLAGS.has(words[j]) || /^(?:\d*|&)[<>]+-?$/.test(words[j])) j++; // an option's value or a redirect's target
+        else if (/^(?:\d*|&)[<>]/.test(words[j])) continue;
+        else if (prompt === null && !words[j].startsWith('-')) prompt = unquote(words[j]);
       }
-      return { dirs };
+      return { dirs, prompt };
     }
     if (!sep) return null;
     if (sep[0] === '(') scopes.push([]); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
@@ -72,7 +77,10 @@ function launchCwd(payload) {
   }
   return at;
 }
-export { codexLaunch, launchCwd };
+/** The stage the Codex request itself names (its prompt argument), never the rest of the shell command; `unknown` when the
+ * prompt is not on the command line (stdin, a heredoc, `-`). */
+const launchStage = (command) => { const prompt = codexLaunch(command).prompt; return prompt && prompt !== '-' ? classifyStage(prompt) : 'unknown'; };
+export { codexLaunch, launchCwd, launchStage };
 /** The fast guard, from the payload alone: an Agent/Task dispatch, a Codex launch or a subagent's call, on Claude, with a session. A
  * subagent's SubagentHandback is exempt: it ends the run and is the only way its report reaches the caller, so refusing
  * it after a stop loses the report and makes the caller retry, which costs more than the stop saved. */
@@ -127,7 +135,7 @@ function budgetVerdict(payload, { repo, now = Date.now(), lockRetry } = {}) {
     if (isCodexLaunch(payload)) {
       const match = resolveRefs(run, { description: payload.tool_input.command, firstUserText: '' });
       const task = match.items.length === 1 && match.items[0].level === 'task' ? match.items[0] : null;
-      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload), stage: classifyStage(payload.tool_input.command), now }), lockRetry);
+      const { id } = retryBusy(() => recordLaunch(repo, { run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null, cwd: launchCwd(payload), stage: launchStage(payload.tool_input.command), now }), lockRetry);
       if (budgetedItem(task)) {
         const launchCost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
         if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');
