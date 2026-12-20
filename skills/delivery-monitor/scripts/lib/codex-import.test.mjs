@@ -291,3 +291,13 @@ test('importCodex: effort per run is the stated turn effort, null when no turn s
   const lines = readFileSync(join(f.d, readdirSync(f.d).find((n) => n.startsWith('dispatches-'))), 'utf8');
   assert.ok(!lines.includes('Think Hard'), 'only an effort-shaped word is copied');
 });
+
+test('importCodex: a child rollout\'s effort leaves out the parent turns it replays', () => {
+  const f = fixture();
+  rollout(f, { id: 'thread-parent', at: NOW, efforts: ['high'] });
+  rollout(f, { id: 'thread-child', at: NOW + 1000, parent: 'thread-parent', efforts: ['high', 'low'], records: [['resp-c', usage(10, 0, 0, 1)]] });
+  importCodex(f.repo, { codexDir: f.codexDir, now: NOW });
+  const s = store(f);
+  assert.equal(s.get('codex:thread-parent:none').effort, 'high');
+  assert.equal(s.get('codex:thread-child:none').effort, 'low', 'turn-1 is the parent\'s, replayed');
+});
