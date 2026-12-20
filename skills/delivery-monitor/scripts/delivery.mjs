@@ -587,7 +587,7 @@ function cmdReportRuns(repo, f, io, now, write) {
   let codex_import;
   try { codex_import = importCodex(repo, { codexDir, now, since }); } catch (e) { codex_import = { error: String(e.message).split('\n')[0] }; }
   const doc = { ...runsReport(repo, { since, now }), codex_import };
-  write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : `${renderRuns(doc)}${codex_import.error ? `\nCodex import failed: ${codex_import.error}\n` : ''}`);
+  write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : renderRuns(doc));
   return 0;
 }
 /** `report --assess --since <iso> --until <iso> [--declared <file>] [--prs-json <file>] [--default-branch <b>] [--codex-dir <dir>]`:

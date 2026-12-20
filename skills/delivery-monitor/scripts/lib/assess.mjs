@@ -129,7 +129,11 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
     } else {
       const launch = s.agent_id !== 'none' ? launches.get(s.agent_id) ?? null : null, run = launch ? byRun.get(launch.plan) : null;
       out.factory = Boolean(run); out.plan = run?.run ?? null;
-      if (run && launch.level === 'task' && launch.item_id) { out.item = launch.ref; out.items = [{ plan: run.run, item_id: launch.item_id, ref: launch.ref }]; }
+      if (run && launch.level === 'task' && launch.item_id) {
+        // A task renamed since the launch (the run's item_map) is owned under its new id and ref.
+        const map = run.supersedes?.item_map ?? {}, item_id = Object.hasOwn(map, launch.item_id) ? map[launch.item_id] : launch.item_id, ref = itemOf(run.run, item_id)?.ref ?? launch.ref;
+        out.item = ref; out.items = [{ plan: run.run, item_id, ref }];
+      }
     }
     return out;
   };

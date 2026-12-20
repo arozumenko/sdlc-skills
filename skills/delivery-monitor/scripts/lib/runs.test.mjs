@@ -16,16 +16,16 @@ const NOW = Date.parse('2026-12-20T12:00:00Z'), R = 'sec/run-1', T1 = `${R}/t1`;
 const at = (hms) => `2026-12-18T${hms}.000Z`;
 const tok = (usd) => Math.round(usd * 1e6); // model m: $1 per million input tokens
 
-function fixture(t) {
+function fixture(t, { supersedes = null } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'dm-runs-')), codexHome = mkdtempSync(join(tmpdir(), 'dm-runs-codex-'));
   t.after(() => { for (const d of [repo, codexHome]) rmSync(d, { recursive: true, force: true }); });
   mkdirSync(join(repo, '.claude/agents/js-dev'), { recursive: true }); writeFileSync(join(repo, '.claude/agents/js-dev/AGENT.md'), 'role');
   mkdirSync(deliveryDir(repo), { recursive: true });
   writeFileSync(join(deliveryDir(repo), 'prices.json'), JSON.stringify({ models: { m: { input: 1, output: 2, cache_write: 3, cache_read: 0.1 } } }));
   const run = { run: R, campaign_id: 'sec', run_id: 'run-1', status: 'open', version: 1, observation_start: '2026-12-01T00:00:00Z', roster: makeRoster(repo, ['feature-development']),
-    items: [{ item_id: `${R}/campaign`, ref: 'sec', level: 'campaign' }, { item_id: T1, ref: 'T1', level: 'task', parent_item_id: `${R}/campaign` }] };
+    items: [{ item_id: `${R}/campaign`, ref: 'sec', level: 'campaign' }, { item_id: T1, ref: 'T1', level: 'task', parent_item_id: `${R}/campaign` }], ...(supersedes ? { supersedes } : {}) };
   saveRun(repo, run);
-  const f = { repo, run, snaps: [] };
+  const f = { repo, run, snaps: [], codexHome };
   f.cli = async (args) => {
     writeFileSync(join(deliveryDir(repo), 'dispatches-t.jsonl'), f.snaps.map((s) => JSON.stringify(s)).join('\n') + '\n');
     let stdout = '', stderr = '';
@@ -80,4 +80,34 @@ test('unstated effort: a Claude run shows its session default, a Codex run a das
   const json = JSON.parse((await f.cli(['--since', '2026-12-18', '--json'])).stdout);
   assert.deepEqual(json.runs.map((r) => [r.effort, r.cost_usd, r.unpriced]), [[null, 2, false], [null, null, true]]);
   for (const args of [['--html'], ['--plan', R], ['--since']]) assert.equal((await f.cli(args)).code, 2, args.join(' '));
+});
+
+test('a Claude dispatch known only from its hook allocation is a run too, with null for what the store does not hold', async (t) => {
+  const f = fixture(t), key = 'claude:s:legacy', usage = { m: { input: tok(3), output: 0, cache_write: 0, cache_write_1h: 0, cache_read: 0 } };
+  const obs = (event, when, meta) => appendObservation(f.repo, makeObservation({ host: 'claude', plan: R, item_id: T1, ref: 'T1', level: 'task', event, source: 'hook', source_record_id: key,
+    transition_id: `${T1}/${event}/legacy`, at: when, session: 's', agentId: 'legacy', role: 'js-dev', meta: { stage: 'build', version: 1, ...meta } }, { now: NOW }), { slug: 't', now: NOW });
+  obs('dispatched', at('09:00:00'), {}); obs('dispatch_ended', at('09:10:00'), { agent: { usage, cost_usd: 3, split: 1 } });
+  const { code, stdout, stderr } = await f.cli([]);
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(rows(stdout), [`| ${at('09:00:00')} | claude | — | — | T1 | — | default | — | — | $3 | 0 |`]);
+  const [run] = JSON.parse((await f.cli(['--json'])).stdout).runs;
+  assert.deepEqual([run.key, run.tokens, run.wall_s, run.cost_usd], [key, null, null, 3]);
+});
+
+test('a Codex launch on a task renamed since shows the new ref and that task\'s fix rounds', async (t) => {
+  const f = fixture(t, { supersedes: { item_map: { [`${R}/t0`]: T1 } } });
+  recordLaunch(f.repo, { run: f.run, item: { item_id: `${R}/t0`, ref: 'T0', level: 'task' }, session: 's', toolUseId: 'toolu_r', cwd: f.repo, stage: 'review', now: Date.parse(at('10:59:30')) });
+  codex(f, { thread: 'thr', tool: 'toolu_r', from: at('11:00:00'), to: at('11:05:00') });
+  fixRound(f, 'r1', at('11:30:00'));
+  const { code, stdout, stderr } = await f.cli([]);
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(rows(stdout), [`| ${at('11:00:00')} | codex | codex | review | T1 | m | — | 5 min | 1,000,000 | $1 | 1 |`]);
+});
+
+test('the Markdown shows the Codex import counts, with unreadable files when there are any', async (t) => {
+  const f = fixture(t), day = join(f.codexHome, 'sessions', '2026', '12', '18'); mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, 'rollout-bad.jsonl'), `${JSON.stringify({ timestamp: at('10:00:00'), type: 'session_meta', payload: { id: 'not a usable id', timestamp: at('10:00:00'), cwd: f.repo } })}\n`);
+  const { code, stdout, stderr } = await f.cli([]);
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /^Codex import: imported=0 skipped=0 unreadable=1$/m);
 });
