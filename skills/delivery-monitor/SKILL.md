@@ -80,9 +80,11 @@ separately and marked `identity-uncertain`. Store capture leaves existing task o
 **Runs and effort.** `report --runs` lists each sub-agent dispatch and Codex run (not the main session): host, role, stage,
 task, served model, effort, wall time (last record minus first), tokens, cost and the task's fix rounds at report time. Cost
 is the `spend` cost; a run with an unpriced model shows `unpriced`, never $0. Effort is the reasoning effort the run asked
-for. A Codex run takes it from its turns (`mixed` when they differ). A Claude sub-agent takes the Agent call's `effort`, kept by
-the PreToolUse hook until the stop hook records the run; a call that sets none ran at the session default, shown `default`.
-Older records have no effort.
+for. A Codex run takes it from its own turns (`mixed` when they differ; a child leaves out the parent turns it replays). A
+Claude sub-agent takes the Agent call's `effort`: an allowed call leaves a `.pending-effort-*` note that the stop hook removes
+once the run is stored (notes older than a day are swept); a call that sets none ran at the session default, shown `default`.
+Older records have no effort. A Codex run's stage comes from its `codex exec` prompt (`unknown` when the prompt is not on the
+command line).
 
 **Write history.** Every session binding write and run file write also appends one line to
 `.agents/telemetry/delivery/history-<user>.jsonl` (`history.v1`). A line holds the file's kind and key, what wrote it, the time,
