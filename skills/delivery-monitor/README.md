@@ -60,22 +60,27 @@ write its JSON to a file the hook can name in advance. One agy run per Bash call
 umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-format json > /Users/<you>/.cache/delivery-monitor/agy/<16 to 64 random hex>.json
 ```
 
-- The file is a literal absolute path in `$DELIVERY_AGY_DIR`, else
-  `~/.cache/delivery-monitor/agy/` (outside every repo, mode 0700, kept like
-  Codex and Claude session files). The name is 16 to 64 random hex characters.
-  The launch record reserves it for good; a taken name or an existing file is
-  refused in every `planLink` mode.
+- Only that shape is tracked: optional `umask 077;`, `agy` with flags, flag
+  values and one quoted prompt, and one `> /absolute/path.json` as the last
+  word, nothing else. Any other agy print command is refused (`planLink:
+  require`), warned (`warn`) or run untracked (`off`).
+- The file is in `$DELIVERY_AGY_DIR`, else `~/.cache/delivery-monitor/agy/`
+  (outside every git work tree, mode 0700, kept like Codex and Claude session
+  files). The name is 16 to 64 random hex characters. The launch record
+  reserves it for good; a taken name or an existing file is refused in every
+  `planLink` mode.
+- Folder guard: any other Bash call naming that folder (`cat`, `ls` included)
+  is refused in every mode; read replies with the Read tool.
 - Counted: input, output and cache-read tokens and turns, under
   `agy:<session>:<tool_use_id>`, in spend totals, `status` coverage and
   `report --runs`, on the launch's plan and task; never in a task's cost.
   Effort comes from the `--model` suffix. The reply is never stored.
-- Untracked: a launch whose output the hook cannot verify (unknown redirect,
-  unusable folder, or a breach `planLink` lets through) is recorded with no
-  file and counted `untracked`.
+- Untracked: a launch not in the shape, into an unusable folder, or a breach
+  `planLink` lets through is recorded with no file and counted `untracked`.
 - Unpriced until verified: the price table carries no Gemini entry until
   Google's billing confirms what each agy model id bills at.
-- Not prevented: a launch the hook cannot read, and a process outside the hook
-  writing into a reserved file (a later change shows as `agy-output-conflict`).
+- Not prevented: a process outside the hook writing into a reserved file (a
+  later change shows as `agy-output-conflict`).
 
 ## Telemetry mode
 

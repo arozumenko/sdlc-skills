@@ -96,23 +96,28 @@ per Bash call, in this shape:
 umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-format json > /Users/<you>/.cache/delivery-monitor/agy/<16 to 64 random hex>.json
 ```
 
-- The output file is a literal absolute path (no `$`, no `~`, no relative path) in the agy output folder: `$DELIVERY_AGY_DIR`,
-  else `~/.cache/delivery-monitor/agy/`. It must be outside every git work tree (checked on its real path, also for
-  `--agy-dir`). The hook makes it with mode 0700; an existing folder must be a real directory owned by you with no group or
-  other permissions. The name is opaque: 16 to 64 hex characters you make up, then
-  `.json`. Files are kept; nothing deletes them. They hold the whole reply, hence `umask 077`.
-- Redirects: `>F`, `> F`, `1>F` or `1> F`; the last one is the file imported. `>>` and `| tee` break the rule (the reply would come
-  back into the coordinator's context). `&>`, `>&`, `>|`, `$( )` in the path, a variable set after `||`, `eval`, a launch in a
-  subshell and flags after `--` are unknown. A `#` comment is not part of the command.
-- The launch record reserves the name, for good: a call that writes (any redirect, not only the last) to a name an earlier launch
-  used (also a retracted one, also after the file is deleted), or to a file that already exists, is refused in every `planLink`
-  mode, bound session or not. The launch is recorded only when every check allows the call, a subagent's own budget check
-  included. When the ledger stays locked so the name cannot be reserved, the call is refused: run it again. The hook never creates the
-  file, so `set -C` shells work.
-- A proven breach (no `--output-format json`, no file, a descriptive name, another folder): `planLink: "require"` refuses with
-  the shape above, `"warn"` adds one line of context, `"off"` says nothing. A field the hook cannot read, or a folder that fails
-  its check, writes one `agy-output-unchecked` diagnostic and the call proceeds. Such runs are recorded with no file and counted
-  `untracked`, never priced. Two launches in one Bash call (any mix of Codex and agy) record nothing and write
+- Only this shape is tracked: optional `umask 077;` (or `umask 077 &&`), then `agy` with words that are flags, flag values or one
+  quoted prompt (`"$(cat <file>)"` allowed), and exactly one redirect, `> /literal/absolute/path.json`, as the last word. No other
+  redirect (not even `2>`), no `#`, `$`, `~`, `;`, `&&` or `|` after it, no newline outside the quoted prompt. Any other command
+  that starts agy with a print flag is not trackable and nothing is read from it: `planLink: "require"` refuses it with the
+  shape, `"warn"` adds one line of context, `"off"` lets it run, recorded untracked.
+- The output file is in the agy output folder: `$DELIVERY_AGY_DIR`, else `~/.cache/delivery-monitor/agy/`. A folder inside a
+  git work tree (checked on its real path, also for `--agy-dir`) is refused in every mode. The hook makes the folder with mode
+  0700; an existing folder must be a real directory owned by you with no group or other permissions. The name is opaque: 16 to
+  64 hex characters you make up, then `.json`. Files are kept; nothing deletes them. They hold the whole reply, hence
+  `umask 077`.
+- Folder guard: any other Bash call whose text contains the folder's path (as configured or as its real path) is refused in
+  every mode, bound session or not, `cat` and `ls` included. Read a reply with the Read tool, which the hook does not gate.
+- The launch record reserves the name, for good: a launch into a name an earlier launch used (also a retracted one, also after
+  the file is deleted), or into a file that already exists, is refused in every `planLink` mode, bound session or not. The
+  launch is recorded only when every check allows the call, a subagent's own budget check included; when that budget evidence
+  cannot be read, the check fails open on record (`budget-check-unavailable`) and the name is still reserved first. When the
+  ledger stays locked so the name cannot be reserved, the call is refused: run it again. The hook never creates the file, so
+  `set -C` shells work.
+- A proven breach of a trackable launch (no `--output-format json`, a descriptive name, another folder): `"require"` refuses
+  with the shape, `"warn"` adds one line of context, `"off"` says nothing. A folder that fails its check (not a real directory,
+  wrong owner or mode) writes one `agy-output-unchecked` diagnostic and the call proceeds. Such runs are recorded with no file
+  and counted `untracked`, never priced. Two launches in one Bash call (any mix of Codex and agy) record nothing and write
   `builder-launch-ambiguous`; `"require"` refuses them. A budget refusal records no launch and reserves no name.
 - `backfill --agy [--agy-dir <dir>]`, `report --assess` and `report --runs` import each launch's file: usage counters and turns
   only, never the reply. input = `input_tokens` (excludes cache reads), cache read = `cache_read_tokens`, output =
@@ -127,8 +132,7 @@ umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-for
   launch's plan and task, and the per-run default (`budgetDefaultUsd`) applies to each.
 - Unpriced until verified: the price table has no Gemini entry until Google's billing confirms what each agy model id bills at;
   until then agy runs show `unpriced`. A project can add exact entries (`gemini-helium-high`, …) in its own `prices.json`.
-- Not prevented: a launch whose output the hook cannot read (it proceeds untracked), and a process outside the hook writing into a
-  reserved file. A later change shows as `agy-output-conflict`; a write before the first import does not.
+- Not prevented: a process outside the hook (or a tool other than Bash) writing into a reserved file. A later change shows as `agy-output-conflict`; a write before the first import does not.
 
 **Write history.** Every session binding write and run file write also appends one line to
 `.agents/telemetry/delivery/history-<user>.jsonl` (`history.v1`). A line holds the file's kind and key, what wrote it, the time,
