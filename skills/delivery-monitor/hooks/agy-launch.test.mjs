@@ -11,6 +11,7 @@ import { builderLaunches, codexLaunch, handleBudget } from './budget-hook.mjs';
 import { handleStop } from './dispatch-hook.mjs';
 import { importAgy } from '../scripts/lib/agy-import.mjs';
 import { appendObservation, resolveObservations } from '../scripts/lib/events.mjs';
+import { reservedAgyNames } from '../scripts/lib/agy-import.mjs';
 import { deliveryDir, sessionPath } from '../scripts/lib/paths.mjs';
 import { saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
@@ -42,15 +43,21 @@ function fixture(t, mode = null) {
 const denied = (r) => r.hookSpecificOutput?.permissionDecision === 'deny';
 const reason = (r) => r.hookSpecificOutput?.permissionDecisionReason ?? '';
 const context = (r) => r.hookSpecificOutput?.additionalContext;
+/** A sub-agent `aid` on task `ref` that has used `tokens` output tokens (model test: $1 per million). */
+function child(f, aid, ref, tokens) {
+  const parent = join(f.repo, 'transcripts', 's.jsonl'), dir = join(f.repo, 'transcripts', 's', 'subagents'); mkdirSync(dir, { recursive: true });
+  appendFileSync(parent, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `tool-${aid}`, name: 'Agent', input: { description: `Build ${ref}`, subagent_type: 'js-dev' } }] } }) + '\n');
+  const path = join(dir, `agent-${aid}.jsonl`);
+  writeFileSync(path, JSON.stringify({ type: 'user', timestamp: '2026-12-20T10:00:00Z', message: { content: `Build ${ref}` } }) + '\n');
+  writeFileSync(path.replace('.jsonl', '.meta.json'), JSON.stringify({ description: `Build ${ref}`, agentType: 'js-dev', toolUseId: `tool-${aid}` }));
+  appendFileSync(path, JSON.stringify({ type: 'assistant', timestamp: '2026-12-20T11:00:00Z', message: { id: aid, model: 'test', content: 'x', usage: { output_tokens: tokens } } }) + '\n');
+  return { parent, path, extra: { agent_id: aid, agent_type: 'js-dev', transcript_path: parent } };
+}
 /** Task T at USD 9.01, over its guard threshold (high 3 × 3), through a finished sub-agent. */
 function overBudget(f) {
-  const parent = join(f.repo, 'transcripts', 's.jsonl'), dir = join(f.repo, 'transcripts', 's', 'subagents'); mkdirSync(dir, { recursive: true });
-  appendFileSync(parent, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool-a', name: 'Agent', input: { description: 'Build T', subagent_type: 'js-dev' } }] } }) + '\n');
-  const path = join(dir, 'agent-a.jsonl');
-  writeFileSync(path, JSON.stringify({ type: 'user', timestamp: '2026-12-20T10:00:00Z', message: { content: 'Build T' } }) + '\n');
-  writeFileSync(path.replace('.jsonl', '.meta.json'), JSON.stringify({ description: 'Build T', agentType: 'js-dev', toolUseId: 'tool-a' }));
-  appendFileSync(path, JSON.stringify({ type: 'assistant', timestamp: '2026-12-20T11:00:00Z', message: { id: 'a', model: 'test', content: 'x', usage: { output_tokens: 9.01e6 } } }) + '\n');
-  handleStop({ hook_event_name: 'SubagentStop', tool_name: 'Bash', session_id: 's', agent_id: 'a', agent_type: 'js-dev', transcript_path: parent, agent_transcript_path: path, cwd: f.repo }, { repo: f.repo, now: NOW });
+  const c = child(f, 'a', 'T', 9.01e6);
+  handleStop({ hook_event_name: 'SubagentStop', tool_name: 'Bash', session_id: 's', agent_id: 'a', agent_type: 'js-dev', transcript_path: c.parent, agent_transcript_path: c.path, cwd: f.repo }, { repo: f.repo, now: NOW });
+  return c;
 }
 
 // ---------- parser ----------
@@ -204,4 +211,60 @@ test('two parallel hook processes naming one file: one passes, one is refused, o
   const results = await Promise.all([run('toolu_p1'), run('toolu_p2')]);
   assert.deepEqual(results.map(denied).sort(), [false, true]);
   assert.equal(f.launches().length, 1);
+});
+
+// ---------- review fixes ----------
+test('a subagent\'s launch: every verdict first; its own in-run stop records nothing and reserves nothing; an allowed one keeps the warning', (t) => {
+  const f = fixture(t, 'warn'), a = overBudget(f);
+  const r = f.call(f.ok(HEX, 'Build U'), 'toolu_sub', a.extra);
+  assert.equal(denied(r), true); assert.match(reason(r), /T: task cost USD 9\.01/);
+  assert.equal(f.launches().length, 0); assert.equal(reservedAgyNames(f.repo).size, 0);
+  const c = child(f, 'c', 'U', 1e5);
+  const w = f.call(`agy -p "Build U" > ${f.out(HEX2)}`, 'toolu_c', c.extra);
+  assert.equal(denied(w), false); assert.match(context(w), /no --output-format json/);
+  assert.deepEqual(f.launches().map((o) => [o.source_record_id, o.meta.launch.out]), [['agy-launch:s:toolu_c', null]]);
+});
+test('every write target is checked: a reserved first target, a reserved 2> target, and dir/./name are refused in require mode', (t) => {
+  const f = fixture(t, 'require'); assert.deepEqual(f.call(f.ok()), {});
+  assert.match(reason(f.call(`agy -p x --output-format json > ${f.out()} > ${f.out(HEX2)}`, 'toolu_2')), /0123456789abcdef\.json is taken/);
+  assert.match(reason(f.call(`agy -p x --output-format json > ${f.out(HEX2)} 2> ${f.out()}`, 'toolu_3')), /is taken/);
+  assert.match(reason(f.call(`agy -p x --output-format json > ${join(f.agy, '.', `${HEX}.json`)}`, 'toolu_4')), /is taken/);
+  assert.deepEqual(f.call(`agy -p x --output-format json > ${join(f.agy, '..', 'agy', `${HEX2}.json`)}`, 'toolu_5'), {});
+  assert.equal(f.launches().find((o) => o.source_record_id.endsWith('toolu_5')).meta.launch.out, `${HEX2}.json`, 'the last stdout target is the import target');
+});
+test('parser: a comment hides its redirects; a redirect glued to a word is still a redirect', () => {
+  assert.equal(one('agy -p x --output-format json > /a/x.json # > /a/y.json').out, '/a/x.json');
+  assert.equal(one('agy -p x --output-format json # > /a/x.json').out, false);
+  const g = one('agy -p x --output-format json>/a/x.json');
+  assert.deepEqual([g.outputJson, g.out, g.writes], [true, '/a/x.json', ['/a/x.json']]);
+  assert.deepEqual(one('agy -p x>/a/1.json 2>/a/e.json').writes, ['/a/1.json', '/a/e.json']);
+});
+test('parser: an assignment after || is unknown; options end at --', () => {
+  assert.equal(one('false || OUT=/a/x.json; agy -p x > $OUT').out, null);
+  assert.equal(one('OUT=/a/x.json; agy -p x > $OUT').out, false);
+  assert.deepEqual(builderLaunches('agy -- -p x'), []);
+  assert.deepEqual(codexLaunch('codex exec -- -C /p/wt').dirs, [], 'no option after --');
+  assert.equal(codexLaunch('codex exec -- -C /p/wt').prompt, '-C');
+});
+test('a busy ledger: a launch with a name to reserve is refused with "run the command again"; one without fails open', (t) => {
+  const f = fixture(t), lock = join(f.d, '.lock'); mkdirSync(lock);
+  const busy = { tries: 1, sleep: () => {} };
+  const call = (command, id) => handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command }, session_id: 's', cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: f.agy, lockRetry: busy });
+  assert.match(reason(call(f.ok(), 'toolu_1')), /could not be reserved.*Run the command again/);
+  assert.deepEqual(call('agy -p "Build T" --output-format json > $(mktemp)', 'toolu_2'), {});
+  rmSync(lock, { recursive: true }); assert.equal(f.launches().length, 0);
+});
+test('an output folder path that is a regular file: unchecked, recorded untracked, and the budget check still runs', (t) => {
+  const f = fixture(t); mkdirSync(join(f.agy, '..'), { recursive: true }); writeFileSync(f.agy, 'not a folder');
+  assert.deepEqual(f.call(f.ok(HEX, 'Build U')), {});
+  assert.equal(f.diags('agy-output-unchecked').length, 1); assert.equal(f.launches()[0].meta.launch.out, null);
+  overBudget(f);
+  assert.match(reason(f.call(f.ok(), 'toolu_2')), /T: task cost USD 9\.01/);
+});
+test('an output folder inside a git work tree is unchecked: the hook records the run untracked and never makes the folder', (t) => {
+  const f = fixture(t), tree = join(f.agy, '..', 'tree'); mkdirSync(join(tree, '.git'), { recursive: true });
+  const inside = join(tree, 'deep', 'agy');
+  const r = handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: `agy -p "Build T" --output-format json > ${join(inside, `${HEX}.json`)}` }, session_id: 's', cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: inside });
+  assert.deepEqual(r, {}); assert.equal(existsSync(inside), false);
+  assert.match(f.diags('agy-output-unchecked')[0].detail, /git work tree/); assert.equal(f.launches()[0].meta.launch.out, null);
 });
