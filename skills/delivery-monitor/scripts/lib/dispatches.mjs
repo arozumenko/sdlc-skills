@@ -267,6 +267,11 @@ function subtract(iv, covered) {
   return parts.map(([x, y]) => [new Date(x).toISOString(), new Date(y).toISOString()]);
 }
 
+/** A Claude run: the most complete snapshot that states an effort (a backfill without the note states none). A Codex run: the
+ * importer recomputes it from the whole rollout, so the latest capture of the most complete snapshots wins, a corrected null too. */
+const effortOfRun = (key, all) => (key.startsWith('codex:')
+  ? [...all].sort((a, b) => b.records - a.records || Date.parse(b.captured_at) - Date.parse(a.captured_at))[0].effort ?? null
+  : all.find((s) => s.effort)?.effort ?? null);
 /** Union stable identities and maximize anonymous counters. No later partial capture can erase earlier spend or evidence. */
 export function reduce(input) {
   const admitted = Array.isArray(input) ? input.filter((s) => !problem(s)).map(expand) : null;
@@ -314,7 +319,7 @@ export function reduce(input) {
     // Appended one by one: a spread of a very long interval list overflows the call stack.
     const joined = (field) => { const seen = new Set(), list = []; for (const s of all) if (Array.isArray(s[field]) && !seen.has(hash(s))) { seen.add(hash(s)); for (const iv of one.intervals(s, field)) list.push(iv); } return list.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]) || Date.parse(a[1]) - Date.parse(b[1])); };
     out.set(key, {
-      dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars, effort: all.find((s) => s.effort)?.effort ?? null,
+      dispatch_key: key, session: best.session, agent_id: best.agent_id, ...scalars, effort: effortOfRun(key, all),
       started_at: starts[0] ?? null, last_at: ends.at(-1) ?? null, records: best.records,
       complete: all.every((s) => s.complete && !s.torn && s.last_uuid === best.last_uuid && s.records === best.records),
       torn: all.some((s) => s.torn), last_uuid: best.last_uuid,

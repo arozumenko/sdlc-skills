@@ -315,3 +315,12 @@ test('effort: an explicit null loads like an absent field and deduplicates again
   assert.deepEqual(ingestDispatch(dir, snap({ effort: null }), { index: dispatchIndex(readDispatches(dir)) }), { result: 'unchanged' });
   assert.equal(readDispatches(dir).snapshots.length, 1);
 });
+test('effort: a Codex re-import that corrects it wins over the stale snapshot already stored, a corrected null too', () => {
+  const codex = (effort, captured_at) => snap({ dispatch_key: 'codex:thread:none', session: 'thread', agent_id: 'none', capture: 'codex-import', writer: { kind: 'cli', pid: 1 }, captured_at, ...(effort ? { effort } : {}) });
+  const run = (...xs) => reduce(xs).get('codex:thread:none').effort, early = '2026-11-18T12:00:00.000Z', late = '2026-11-19T12:00:00.000Z';
+  assert.equal(run(codex('mixed', early), codex('low', late)), 'low');
+  assert.equal(run(codex('low', late), codex('mixed', early)), 'low', 'whatever the order read');
+  assert.equal(run(codex('low', early), codex('mixed', late)), 'mixed');
+  assert.equal(run(codex('mixed', early), codex(null, late)), null);
+  assert.equal(run(codex('high', late), snap({ ...codex(null, early), records: 9 })), null, 'a grown rollout is the most complete');
+});
