@@ -33,7 +33,7 @@ export function runsReport(repo, { since = null, now = Date.now() } = {}) {
     h.role ??= o.role ?? null; h.stage ??= o.meta?.stage ?? null; h.effort ??= o.meta?.effort ?? null;
     const u = o.event === 'dispatch_ended' ? o.meta?.agent?.usage : null;
     if (o.event === 'dispatch_ended' && (!h.last_at || o.at > h.last_at)) h.last_at = o.at;
-    if (u && typeof u === 'object' && tokensOf(u) > tokensOf(h.usage)) h.usage = u;
+    if (u && typeof u === 'object' && (h.usage == null || tokensOf(u) > tokensOf(h.usage))) h.usage = u; // a recorded zero is 0, not unknown
   }
   const runs = [];
   // Every run `spend` charges: a stored snapshot, or a Claude dispatch known only from its hook allocations (what neither holds is null).

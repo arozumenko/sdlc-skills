@@ -95,6 +95,16 @@ test('a Claude dispatch known only from its hook events is a run too: role, stag
   assert.deepEqual([run.key, run.tokens, run.wall_s, run.cost_usd, run.last_at], [key, tok(3), 600, 3, at('09:10:00')]);
 });
 
+test('a run known only from hook events whose recorded usage is zero shows 0 tokens, not unknown', async (t) => {
+  const f = fixture(t), key = 'claude:s:empty', zero = { m: { input: 0, output: 0, cache_write: 0, cache_write_1h: 0, cache_read: 0 } };
+  const obs = (event, when, meta) => appendObservation(f.repo, makeObservation({ host: 'claude', plan: R, item_id: T1, ref: 'T1', level: 'task', event, source: 'hook', source_record_id: key,
+    transition_id: `${T1}/${event}/empty`, at: when, session: 's', agentId: 'empty', role: 'js-dev', meta: { stage: 'build', version: 1, ...meta } }, { now: NOW }), { slug: 't', now: NOW });
+  obs('dispatched', at('09:00:00'), {}); obs('dispatch_ended', at('09:01:00'), { agent: { usage: zero, cost_usd: 0, split: 1 } });
+  const [run] = JSON.parse((await f.cli(['--json'])).stdout).runs;
+  assert.equal(run.tokens, 0);
+  assert.match(rows((await f.cli([])).stdout)[0], /\| 1 min \| 0 \|/);
+});
+
 test('a Codex launch on a task renamed since shows the new ref and that task\'s fix rounds', async (t) => {
   const f = fixture(t, { supersedes: { item_map: { [`${R}/t0`]: T1 } } });
   recordLaunch(f.repo, { run: f.run, item: { item_id: `${R}/t0`, ref: 'T0', level: 'task' }, session: 's', toolUseId: 'toolu_r', cwd: f.repo, stage: 'review', now: Date.parse(at('10:59:30')) });
