@@ -82,16 +82,17 @@ test('unstated effort: a Claude run shows its session default, a Codex run a das
   for (const args of [['--html'], ['--plan', R], ['--since']]) assert.equal((await f.cli(args)).code, 2, args.join(' '));
 });
 
-test('a Claude dispatch known only from its hook allocation is a run too, with null for what the store does not hold', async (t) => {
+test('a Claude dispatch known only from its hook events is a run too: role, stage, effort, model, end and tokens from them, a split counted once', async (t) => {
   const f = fixture(t), key = 'claude:s:legacy', usage = { m: { input: tok(3), output: 0, cache_write: 0, cache_write_1h: 0, cache_read: 0 } };
-  const obs = (event, when, meta) => appendObservation(f.repo, makeObservation({ host: 'claude', plan: R, item_id: T1, ref: 'T1', level: 'task', event, source: 'hook', source_record_id: key,
-    transition_id: `${T1}/${event}/legacy`, at: when, session: 's', agentId: 'legacy', role: 'js-dev', meta: { stage: 'build', version: 1, ...meta } }, { now: NOW }), { slug: 't', now: NOW });
-  obs('dispatched', at('09:00:00'), {}); obs('dispatch_ended', at('09:10:00'), { agent: { usage, cost_usd: 3, split: 1 } });
+  const U2 = `${R}/t2`; f.run.items.push({ item_id: U2, ref: 'T2', level: 'task', parent_item_id: `${R}/campaign` }); saveRun(f.repo, f.run);
+  const obs = (item_id, ref, event, when, meta) => appendObservation(f.repo, makeObservation({ host: 'claude', plan: R, item_id, ref, level: 'task', event, source: 'hook', source_record_id: key,
+    transition_id: `${item_id}/${event}/legacy`, at: when, session: 's', agentId: 'legacy', role: 'js-dev', meta: { stage: 'build', version: 1, ...meta } }, { now: NOW }), { slug: 't', now: NOW });
+  for (const [id, ref] of [[T1, 'T1'], [U2, 'T2']]) { obs(id, ref, 'dispatched', at('09:00:00'), { effort: 'high' }); obs(id, ref, 'dispatch_ended', at('09:10:00'), { agent: { usage, cost_usd: 3, split: 2 } }); }
   const { code, stdout, stderr } = await f.cli([]);
   assert.equal(code, 0, stderr);
-  assert.deepEqual(rows(stdout), [`| ${at('09:00:00')} | claude | — | — | T1 | — | default | — | — | $3 | 0 |`]);
+  assert.deepEqual(rows(stdout), [`| ${at('09:00:00')} | claude | js-dev | build | T1, T2 | m | high | 10 min | 3,000,000 | $3 | 0, 0 |`]);
   const [run] = JSON.parse((await f.cli(['--json'])).stdout).runs;
-  assert.deepEqual([run.key, run.tokens, run.wall_s, run.cost_usd], [key, null, null, 3]);
+  assert.deepEqual([run.key, run.tokens, run.wall_s, run.cost_usd, run.last_at], [key, tok(3), 600, 3, at('09:10:00')]);
 });
 
 test('a Codex launch on a task renamed since shows the new ref and that task\'s fix rounds', async (t) => {

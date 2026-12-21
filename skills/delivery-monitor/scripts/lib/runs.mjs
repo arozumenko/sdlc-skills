@@ -24,16 +24,28 @@ export function runsReport(repo, { since = null, now = Date.now() } = {}) {
     if (run && !timelines.has(plan)) timelines.set(plan, costTimeline({ occurrences: mappedOccurrences(run, occurrences).occ, plan: run }));
     return timelines.get(plan)?.get(itemId)?.rework_count ?? null;
   };
+  // A Claude dispatch with no stored snapshot is known from its hook events: role, stage and effort from them, its end from the latest
+  // `dispatch_ended`, and its usage from one allocation (a dispatch split over several items carries the same usage on each).
+  const hooked = new Map();
+  for (const o of resolved.active) {
+    if (o.source !== 'hook' || !['dispatched', 'dispatch_ended'].includes(o.event) || !/^claude:[^:]+:[^:]+$/.test(o.source_record_id)) continue;
+    const h = hooked.get(o.source_record_id) ?? hooked.set(o.source_record_id, { role: null, stage: null, effort: null, last_at: null, usage: null }).get(o.source_record_id);
+    h.role ??= o.role ?? null; h.stage ??= o.meta?.stage ?? null; h.effort ??= o.meta?.effort ?? null;
+    const u = o.event === 'dispatch_ended' ? o.meta?.agent?.usage : null;
+    if (o.event === 'dispatch_ended' && (!h.last_at || o.at > h.last_at)) h.last_at = o.at;
+    if (u && typeof u === 'object' && tokensOf(u) > tokensOf(h.usage)) h.usage = u;
+  }
   const runs = [];
-  // Every run `spend` charges: a stored snapshot, or a Claude dispatch known only from its hook allocations (fields it lacks are null).
+  // Every run `spend` charges: a stored snapshot, or a Claude dispatch known only from its hook allocations (what neither holds is null).
   for (const key of new Set([...stored.keys(), ...doc.keys.map((k) => k.dispatch_key)])) {
     const kind = stepKind(key), s = stored.get(key), sp = own.spendKey.get(key), started_at = s?.started_at ?? sp?.started_at ?? null;
     if (kind === 'main' || !within(period, started_at)) continue;
-    const owner = own.owner(key, s ?? {}), unpriced = !sp || sp.unpriced;
-    const launch = kind === 'codex' ? own.launches.get(s?.agent_id) : null, wall = Date.parse(s?.last_at) - Date.parse(started_at);
-    runs.push({ host: kind === 'codex' ? 'codex' : 'claude', key, role: s?.agent_type ?? null, stage: launch?.meta.launch.stage ?? s?.stage ?? null, plan: owner.plan,
-      tasks: owner.items.map((i) => ({ ...i, fix_rounds: fixRounds(i.plan, i.item_id) })), models: s ? modelsOf(s.usage) : [], effort: s?.effort ?? null,
-      started_at, last_at: s?.last_at ?? null, wall_s: Number.isFinite(wall) ? wall / 1000 : null, tokens: s ? tokensOf(s.usage) : null, cost_usd: unpriced ? null : sp.usd, unpriced });
+    const h = s ? null : hooked.get(key), usage = s?.usage ?? h?.usage ?? null, last_at = s?.last_at ?? h?.last_at ?? null;
+    const owner = own.owner(key, s ?? { agent_type: h?.role ?? null }), unpriced = !sp || sp.unpriced;
+    const launch = kind === 'codex' ? own.launches.get(s?.agent_id) : null, wall = Date.parse(last_at) - Date.parse(started_at);
+    runs.push({ host: kind === 'codex' ? 'codex' : 'claude', key, role: s?.agent_type ?? h?.role ?? null, stage: launch?.meta.launch.stage ?? s?.stage ?? h?.stage ?? null, plan: owner.plan,
+      tasks: owner.items.map((i) => ({ ...i, fix_rounds: fixRounds(i.plan, i.item_id) })), models: usage ? modelsOf(usage) : [], effort: s?.effort ?? h?.effort ?? null,
+      started_at, last_at, wall_s: Number.isFinite(wall) ? wall / 1000 : null, tokens: usage ? tokensOf(usage) : null, cost_usd: unpriced ? null : sp.usd, unpriced });
   }
   const startOf = (r) => (r.started_at ? Date.parse(r.started_at) : -Infinity);
   runs.sort((a, b) => startOf(a) - startOf(b) || (a.key < b.key ? -1 : 1));
