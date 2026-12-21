@@ -97,13 +97,17 @@ umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-for
 ```
 
 - The output file is a literal absolute path (no `$`, no `~`, no relative path) in the agy output folder: `$DELIVERY_AGY_DIR`,
-  else `~/.cache/delivery-monitor/agy/`, outside every repo. The hook makes it with mode 0700; an existing folder must be a real
-  directory owned by you with no group or other permissions. The name is opaque: 16 to 64 hex characters you make up, then
+  else `~/.cache/delivery-monitor/agy/`. It must be outside every git work tree (checked on its real path, also for
+  `--agy-dir`). The hook makes it with mode 0700; an existing folder must be a real directory owned by you with no group or
+  other permissions. The name is opaque: 16 to 64 hex characters you make up, then
   `.json`. Files are kept; nothing deletes them. They hold the whole reply, hence `umask 077`.
-- Redirects: `>F`, `> F`, `1>F` or `1> F`; the last one wins. `>>` and `| tee` break the rule (the reply would come back into the
-  coordinator's context). `&>`, `>&`, `>|`, `$( )` in the path, `eval`, a launch in a subshell and flags after `--` are unknown.
-- The launch record reserves the name, for good: a name an earlier launch used (also a retracted one, also after the file is
-  deleted), or a file that already exists, is refused in every `planLink` mode, bound session or not. The hook never creates the
+- Redirects: `>F`, `> F`, `1>F` or `1> F`; the last one is the file imported. `>>` and `| tee` break the rule (the reply would come
+  back into the coordinator's context). `&>`, `>&`, `>|`, `$( )` in the path, a variable set after `||`, `eval`, a launch in a
+  subshell and flags after `--` are unknown. A `#` comment is not part of the command.
+- The launch record reserves the name, for good: a call that writes (any redirect, not only the last) to a name an earlier launch
+  used (also a retracted one, also after the file is deleted), or to a file that already exists, is refused in every `planLink`
+  mode, bound session or not. The launch is recorded only when every check allows the call, a subagent's own budget check
+  included. When the ledger stays locked so the name cannot be reserved, the call is refused: run it again. The hook never creates the
   file, so `set -C` shells work.
 - A proven breach (no `--output-format json`, no file, a descriptive name, another folder): `planLink: "require"` refuses with
   the shape above, `"warn"` adds one line of context, `"off"` says nothing. A field the hook cannot read, or a folder that fails
@@ -113,10 +117,13 @@ umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-for
 - `backfill --agy [--agy-dir <dir>]`, `report --assess` and `report --runs` import each launch's file: usage counters and turns
   only, never the reply. input = `input_tokens` (excludes cache reads), cache read = `cache_read_tokens`, output =
   `output_tokens`; thinking tokens are kept as a count, not priced. The run starts at its launch and takes its effort from the
-  `--model` suffix (`-low`, `-medium`, `-high`). Counts: `missing` (no file or empty), `unreadable` (not exactly one JSON
-  object, a bad counter, over 8 MiB, not a regular file in the folder), `conflict` (the file changed after its first import; the
-  first import stands, diagnostic `agy-output-conflict`), `untracked`.
-- agy runs are in spend totals, `status` coverage (`agy unbudgeted=`) and `report --runs`, never in a task's cost. They join their
+  `--model` suffix (`-low`, `-medium`, `-high`), and its stage from the `--print` prompt (`unknown` when the prompt is read from
+  a file). A file larger than 8 MiB is never read. Counts, each with its `agy-output-<count>` diagnostic once per launch:
+  `missing` (no file or empty), `unreadable` (not exactly one JSON object, a bad counter, over 8 MiB, not a regular file in the
+  folder, a folder that fails its check), `conflict` (the file changed after its first import; the first import stands),
+  `untracked`.
+- agy runs are in spend totals, `status` coverage (`agy unbudgeted=`, also per plan, by the launch's plan) and `report --runs`,
+  never in a task's cost. They join their
   launch's plan and task, and the per-run default (`budgetDefaultUsd`) applies to each.
 - Unpriced until verified: the price table has no Gemini entry until Google's billing confirms what each agy model id bills at;
   until then agy runs show `unpriced`. A project can add exact entries (`gemini-helium-high`, …) in its own `prices.json`.
