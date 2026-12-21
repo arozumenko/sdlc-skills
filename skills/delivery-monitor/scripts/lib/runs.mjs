@@ -1,4 +1,4 @@
-// STDLIB ONLY. `report --runs`: one row per sub-agent dispatch or Codex run, with the model it was served, its effort, wall time,
+// STDLIB ONLY. `report --runs`: one row per sub-agent dispatch, Codex run or agy run, with the model it was served, its effort, wall time,
 // tokens, cost and its task's fix rounds. Ownership, cost and fix rounds come from the same code as `report --assess` and `report`.
 import { attributeSpend, loadRunsChecked } from './attribution.mjs';
 import { checkedPeriod, modelsOf, stepKind, stepOwnership, tokensOf, within } from './assess.mjs';
@@ -42,8 +42,8 @@ export function runsReport(repo, { since = null, now = Date.now() } = {}) {
     if (kind === 'main' || !within(period, started_at)) continue;
     const h = s ? null : hooked.get(key), usage = s?.usage ?? h?.usage ?? null, last_at = s?.last_at ?? h?.last_at ?? null;
     const owner = own.owner(key, s ?? { agent_type: h?.role ?? null }), unpriced = !sp || sp.unpriced;
-    const launch = kind === 'codex' ? own.launches.get(s?.agent_id) : null, wall = Date.parse(last_at) - Date.parse(started_at);
-    runs.push({ host: kind === 'codex' ? 'codex' : 'claude', key, role: s?.agent_type ?? h?.role ?? null, stage: launch?.meta.launch.stage ?? s?.stage ?? h?.stage ?? null, plan: owner.plan,
+    const launch = s ? own.launchOf(key, s) : null, wall = Date.parse(last_at) - Date.parse(started_at);
+    runs.push({ host: kind === 'sub-agent' ? 'claude' : kind, key, role: s?.agent_type ?? h?.role ?? null, stage: launch?.meta.launch.stage ?? s?.stage ?? h?.stage ?? null, plan: owner.plan,
       tasks: owner.items.map((i) => ({ ...i, fix_rounds: fixRounds(i.plan, i.item_id) })), models: usage ? modelsOf(usage) : [], effort: s?.effort ?? h?.effort ?? null,
       started_at, last_at, wall_s: Number.isFinite(wall) ? wall / 1000 : null, tokens: usage ? tokensOf(usage) : null, cost_usd: unpriced ? null : sp.usd, unpriced });
   }
@@ -54,12 +54,16 @@ export function runsReport(repo, { since = null, now = Date.now() } = {}) {
 
 const wallText = (s) => (s == null ? '—' : s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.round(s / 360) / 10} h`);
 const cell = (s) => String(s).replace(/\|/g, '\\|');
-/** Markdown table. A Claude run that stated no effort ran at its session's default; a Codex run with none stated shows `—`. */
+/** Markdown table. A Claude run that stated no effort ran at its session's default; a Codex or agy run with none stated shows `—`. */
 export function renderRuns(doc) {
   const L = [`# Runs started ${doc.since ? `since ${doc.since}` : 'at any time'}`, '', `${doc.runs.length} run${doc.runs.length === 1 ? '' : 's'}; cost at current prices, fix rounds per task at ${doc.generated_at}.`, ''];
   const ci = doc.codex_import;
   if (ci) L.push(ci.error ? `Codex import failed (${ci.error}); the table uses the runs already in the store.`
     : `Codex import: imported=${ci.imported ?? 0} skipped=${ci.skipped ?? 0}${['unreadable', 'unsupported'].map((k) => (ci[k] ? ` ${k}=${ci[k]}` : '')).join('')}`, '');
+  // Shown once there is something to say, so a project with no agy launch keeps its table as it was.
+  const ai = doc.agy_import ?? {}, agyCounts = ['missing', 'unreadable', 'conflict', 'untracked'].map((k) => (ai[k] ? ` ${k}=${ai[k]}` : '')).join('');
+  if (ai.error) L.push(`agy import failed (${ai.error}); the table uses the runs already in the store.`, '');
+  else if (ai.imported || ai.skipped || agyCounts) L.push(`agy import: imported=${ai.imported ?? 0} skipped=${ai.skipped ?? 0}${agyCounts}`, '');
   if (!doc.runs.length) return `${L.join('\n')}\n`;
   L.push('| started | host | role | stage | task | model | effort | wall | tokens | cost | fix rounds |', '|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of doc.runs) {

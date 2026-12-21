@@ -7,6 +7,7 @@ import { loadPricesChecked } from './cost.mjs';
 import { deliveryDir, nowIso, profilePath } from './paths.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { selectOccurrences } from './timeline.mjs';
+import { isAgyLaunch } from './agy-import.mjs';
 
 export const BUDGET_EVENTS = ['budget_exceeded', 'budget_stopped'];
 export const BUDGET_DEFAULTS = { budgetSoftMultiplier: 1, budgetHardMultiplier: 3 };
@@ -101,7 +102,8 @@ const empty = () => ({ count: 0, usd: 0 });
 const coverage = () => ({ budgeted: empty(), all: empty(), unbudgeted: empty(), codex: empty() });
 const add = (bucket, usd) => { bucket.count++; bucket.usd += usd; };
 /** Additive report/status data. Coverage is current lifetime spend, independent of report window and item filters.
- * A dispatch is budgeted only when every owner is an open-plan USD task on Claude. Codex always stays unbudgeted. */
+ * A dispatch is budgeted only when every owner is an open-plan USD task on Claude. Codex and agy runs always stay unbudgeted; `agy`
+ * is present once an agy run is. */
 export function budgetSummary(repo, { tc = null, runs = null, resolved = null } = {}) {
   runs ??= loadRunsChecked(repo).runs; resolved ??= resolveObservations(repo); tc ??= taskCosts(repo, { resolved });
   const open = runs.filter(r => r.status === 'open'), plans = Object.fromEntries(open.map(r => [r.run, { budget_exceeded: 0, budget_stopped: 0, coverage: coverage() }]));
@@ -116,14 +118,16 @@ export function budgetSummary(repo, { tc = null, runs = null, resolved = null } 
     }
   }
   const total = coverage();
+  // An agy run has no task owner; its launch names its plan, so the plan's coverage counts it (never its task cost or shares).
+  const agyPlan = new Map(resolved.active.filter(isAgyLaunch).map((o) => [`agy:${o.source_record_id.slice('agy-launch:'.length)}`, o.plan]));
   for (const k of tc.keys) {
-    const codex = k.dispatch_key.startsWith('codex:'), budgeted = k.budget_eligible !== false && !codex && k.dispatch_key.startsWith('claude:') && k.owners.length > 0 && k.owners.every(o => known.has(o));
-    const count = (c, usd) => { add(c.all, usd); add(c[budgeted ? 'budgeted' : 'unbudgeted'], usd); if (codex) add(c.codex, usd); };
+    const codex = k.dispatch_key.startsWith('codex:'), agy = k.dispatch_key.startsWith('agy:'), budgeted = k.budget_eligible !== false && k.dispatch_key.startsWith('claude:') && k.owners.length > 0 && k.owners.every(o => known.has(o));
+    const count = (c, usd) => { add(c.all, usd); add(c[budgeted ? 'budgeted' : 'unbudgeted'], usd); if (codex) add(c.codex, usd); if (agy) add(c.agy ??= empty(), usd); };
     count(total, k.usd);
     // Per-plan totals include keys with a task owner there; ownerless work remains in the project total.
-    for (const r of open) if (k.owners.some(o => o.startsWith(`${r.run}\u0000`)) || k.plans?.includes(r.run)) {
+    for (const r of open) if (k.owners.some(o => o.startsWith(`${r.run}\u0000`)) || k.plans?.includes(r.run) || agyPlan.get(k.dispatch_key) === r.run) {
       const n = k.owners.filter(o => o.startsWith(`${r.run}\u0000`)).length;
-      count(plans[r.run].coverage, k.usd * (k.owners.length ? n / k.owners.length : 1 / k.plans.length));
+      count(plans[r.run].coverage, k.usd * (k.owners.length ? n / k.owners.length : k.plans?.length ? 1 / k.plans.length : 1));
     }
   }
   for (const c of [total, ...Object.values(plans).map(p => p.coverage)]) for (const b of Object.values(c)) b.usd = Math.round(b.usd * 1e6) / 1e6;

@@ -67,9 +67,9 @@ function readAllRunFiles(repo) {
   });
 }
 
-const DIAG_KINDS = ['unbound-session', 'unknown-role', 'no-transcript', 'incomplete-transcript', 'invalid-roster', 'task-crossing', 'budget-check-unavailable', 'plan-link-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'main-session-capture-failed', 'malformed'];
+const DIAG_KINDS = ['unbound-session', 'unknown-role', 'no-transcript', 'incomplete-transcript', 'invalid-roster', 'task-crossing', 'budget-check-unavailable', 'plan-link-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'main-session-capture-failed', 'builder-launch-ambiguous', 'agy-output-unchecked', 'agy-output-missing', 'agy-output-unreadable', 'agy-output-conflict', 'agy-output-untracked', 'malformed'];
 // Kinds added after the first report format: the Markdown line shows them only when counted, so older output keeps its bytes.
-const DIAG_WHEN_COUNTED = new Set(['budget-check-unavailable', 'plan-link-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'main-session-capture-failed']);
+const DIAG_WHEN_COUNTED = new Set(['budget-check-unavailable', 'plan-link-unavailable', 'stop-hook-failed', 'stop-without-transcript', 'main-session-capture-failed', 'builder-launch-ambiguous', 'agy-output-unchecked', 'agy-output-missing', 'agy-output-unreadable', 'agy-output-conflict', 'agy-output-untracked']);
 /** F19: hook capture-loss diagnostics — `.agents/telemetry/delivery/diagnostics-*.jsonl`, one JSON
  * object per line, `{at, kind, session, agent_id, detail}`. Never landed as a writer in this task; this
  * is a read-only, best-effort reader — a missing directory/file is zero counts, not an error, and any
@@ -742,7 +742,7 @@ export function renderHtml(doc) {
 export function renderBudgetCoverage(budget) {
   if (budget?.coverage) {
     const c = budget.coverage;
-    return `BUDGET coverage: budgeted=${c.budgeted.count}/${c.all.count} USD=${c.budgeted.usd}/${c.all.usd} unbudgeted=${c.unbudgeted.count} USD=${c.unbudgeted.usd} Codex unbudgeted=${c.codex.count} USD=${c.codex.usd}`;
+    return `BUDGET coverage: budgeted=${c.budgeted.count}/${c.all.count} USD=${c.budgeted.usd}/${c.all.usd} unbudgeted=${c.unbudgeted.count} USD=${c.unbudgeted.usd} Codex unbudgeted=${c.codex.count} USD=${c.codex.usd}${c.agy ? ` agy unbudgeted=${c.agy.count} USD=${c.agy.usd}` : ''}`;
   }
   return `BUDGET unavailable: ${budget?.unavailable ?? 'unknown'}`;
 }
@@ -973,7 +973,8 @@ export function scrubPaths(text, { roots = [], builtinPrices = null, builtinAsOf
 }
 
 /** `doc`: `{ generated_at, assessed (assess()), effort (effortRollup()), declared (parseDeclared() or {}), declaredSource, diagnostics
- * (readDiagnosticRecords()), codexImport ({ imported, skipped, unreadable?, unsupported?, before_since? } or { error }), paths ({ roots, builtinPrices,
+ * (readDiagnosticRecords()), codexImport ({ imported, skipped, unreadable?, unsupported?, before_since? } or { error }), agyImport
+ * (importAgy() or { error }; shown only when it counted something), paths ({ roots, builtinPrices,
  * builtinAsOf } for `scrubPaths`) }`. */
 export function renderAssessMarkdown(doc) {
   const a = doc.assessed, { since, until } = a.period, declared = doc.declared ?? {};
@@ -984,6 +985,10 @@ export function renderAssessMarkdown(doc) {
   const ci = doc.codexImport ?? {};
   const codexLine = ci.error ? `Codex import failed (${clean(ci.error)}); this report uses the runs already in the store`
     : `Codex import: imported=${ci.imported ?? 0} skipped=${ci.skipped ?? 0}${['unreadable', 'unsupported'].map((k) => (ci[k] ? ` ${k}=${ci[k]}` : '')).join('')}${ci.before_since != null ? `; ${ci.before_since} rollout file(s) last written before the period start not read` : ''}`;
+  // Shown once there is something to say, so a project with no agy launch keeps its report as it was.
+  const ai = doc.agyImport ?? {}, agyCounts = ['missing', 'unreadable', 'conflict', 'untracked'].map((k) => (ai[k] ? ` ${k}=${ai[k]}` : '')).join('');
+  const agyLine = ai.error ? `agy import failed (${clean(ai.error)}); this report uses the runs already in the store`
+    : ai.imported || ai.skipped || agyCounts ? `agy import: imported=${ai.imported ?? 0} skipped=${ai.skipped ?? 0}${agyCounts}` : null;
   const L = ['# Level 4 evidence', '',
     `- period: ${since} to ${until} (end excluded; ${days} days; EPAM: the period must not exceed one month)`,
     `- generated: ${doc.generated_at}`,
@@ -993,6 +998,7 @@ export function renderAssessMarkdown(doc) {
     '## Sources and method', '',
     `- ledger: ${sourceList(a.rows.R2.sources)}`,
     `- ${codexLine}`,
+    ...(agyLine ? [`- ${agyLine}`] : []),
     `- ${BUDGET_METHOD}`,
     `- declared: ${declaredName ? `${declaredName} (${Object.keys(declared).join(', ') || 'no entries'})` : `none; ${DECLARABLE.join(', ')} print "no data" without it`}`, ''];
   for (const r of rows) {

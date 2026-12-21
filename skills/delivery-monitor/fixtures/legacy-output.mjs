@@ -12,6 +12,7 @@ export function legacyCommand(command) {
       delete doc.envelope.coverage?.diagnostics?.['stop-hook-failed'];
       delete doc.envelope.coverage?.diagnostics?.['stop-without-transcript'];
       delete doc.envelope.coverage?.diagnostics?.['main-session-capture-failed'];
+      for (const k of ['builder-launch-ambiguous', 'agy-output-unchecked', 'agy-output-missing', 'agy-output-unreadable', 'agy-output-conflict', 'agy-output-untracked']) delete doc.envelope.coverage?.diagnostics?.[k];
       stdout = `${JSON.stringify(doc, null, 2)}\n`;
     }
   } catch { /* text output */ }

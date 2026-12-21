@@ -38,15 +38,49 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs status
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --html --out delivery.html
 # EPAM Level 4 evidence (R1–R10, A1–A7) in Markdown, period at most one month; R4–R6, A1, A3–A7 come from --declared;
-# imports Codex runs first
+# imports Codex and agy runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
-# One row per sub-agent dispatch or Codex run: model, effort, wall time, tokens, cost, the task's fix rounds;
-# imports Codex runs first
+# One row per sub-agent dispatch, Codex or agy run: model, effort, wall time, tokens, cost, the task's fix rounds;
+# imports Codex and agy runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --runs [--since <iso>] [--json]
 ```
 
 Contracts: `references/event-model.md`, `references/plan-block.md`, `references/metrics.md`, `references/spike-1.md`.
 Design (in the sdlc-skills repo): `docs/superpowers/specs/2026-09-16-delivery-monitor-design.md`.
+
+## agy runs
+
+A Claude coordinator that starts agy gets the tracking `codex exec` gets: the
+PreToolUse hook records the launch and checks the plan link and the task budget
+before the run, and `backfill --agy`, `report --assess` and `report --runs`
+import its tokens after it. agy keeps no token counts on disk, so the run must
+write its JSON to a file the hook can name in advance. One agy run per Bash call:
+
+```bash
+umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-format json > /Users/<you>/.cache/delivery-monitor/agy/<16 to 64 random hex>.json
+```
+
+- Only that shape is tracked: optional `umask 077;`, `agy` with flags, flag
+  values and one quoted prompt, and one `> /absolute/path.json` as the last
+  word, nothing else. Any other agy print command is refused (`planLink:
+  require`), warned (`warn`) or run untracked (`off`).
+- The file is in `$DELIVERY_AGY_DIR`, else `~/.cache/delivery-monitor/agy/`
+  (outside every git work tree, mode 0700, kept like Codex and Claude session
+  files). The name is 16 to 64 random hex characters. The launch record
+  reserves it for good; a taken name or an existing file is refused in every
+  `planLink` mode.
+- Folder guard: any other Bash call naming that folder (`cat`, `ls` included)
+  is refused in every mode; read replies with the Read tool.
+- Counted: input, output and cache-read tokens and turns, under
+  `agy:<session>:<tool_use_id>`, in spend totals, `status` coverage and
+  `report --runs`, on the launch's plan and task; never in a task's cost.
+  Effort comes from the `--model` suffix. The reply is never stored.
+- Untracked: a launch not in the shape, into an unusable folder, or a breach
+  `planLink` lets through is recorded with no file and counted `untracked`.
+- Unpriced until verified: the price table carries no Gemini entry until
+  Google's billing confirms what each agy model id bills at.
+- Not prevented: a process outside the hook writing into a reserved file (a
+  later change shows as `agy-output-conflict`).
 
 ## Telemetry mode
 
@@ -116,8 +150,8 @@ the report/status output where it applies, never silently dropped.
   for its subagent dispatches only, never the orchestrating session. Two subagents working on the
   same task at the same time do not see each other's live spend. A refused tool
   call is not verified on a real host to end all spending.
-- No task cost for the orchestrating session or a Codex run. Both are in spend
-  totals (`main.*`, `codex:*` keys); task costs cover subagent dispatches only. Flow
+- No task cost for the orchestrating session, a Codex run or an agy run. All are in spend
+  totals (`main.*`, `codex:*`, `agy:*` keys); task costs cover subagent dispatches only. Flow
   efficiency (agent time ÷ cycle time) is a lower bound; time blocked counts
   only recorded blocks.
 - Out of scope entirely: benefit ROI,

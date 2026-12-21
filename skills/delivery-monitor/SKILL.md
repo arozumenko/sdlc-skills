@@ -60,9 +60,9 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs status
 node .claude/skills/delivery-monitor/scripts/delivery.mjs spend [--since <iso>] [--until <iso>] [--by plan] [--json]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs doctor
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--out <f>] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
-#    EPAM Level 4 evidence (R1–R10, A1–A7), period ≤ one month; imports Codex runs first
+#    EPAM Level 4 evidence (R1–R10, A1–A7), period ≤ one month; imports Codex and agy runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
-#    One row per sub-agent dispatch or Codex run; imports Codex runs first
+#    One row per sub-agent dispatch, Codex or agy run; imports Codex and agy runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --runs [--since <iso>] [--json] [--out <f>]
 # 6. Optional: manually rebuild or inspect calibration (plan register rebuilds it automatically)
 node .claude/skills/delivery-monitor/scripts/delivery.mjs calibrate [--dry-run] [--json] [--half-life 42]
@@ -77,14 +77,65 @@ binding, an open plan or the role roster. The separate append-only store,
 so repeats and partial transcripts keep captured usage without counting a message twice. Anonymous usage is estimated
 separately and marked `identity-uncertain`. Store capture leaves existing task observations, reports and calibration unchanged.
 
-**Runs and effort.** `report --runs` lists each sub-agent dispatch and Codex run (not the main session): host, role, stage,
+**Runs and effort.** `report --runs` lists each sub-agent dispatch, Codex run and agy run (not the main session): host, role, stage,
 task, served model, effort, wall time (last record minus first), tokens, cost and the task's fix rounds at report time. Cost
 is the `spend` cost; a run with an unpriced model shows `unpriced`, never $0. Effort is the reasoning effort the run asked
-for. A Codex run takes it from its own turns (`mixed` when they differ; a child leaves out the parent turns it replays). A
+for. A Codex run takes it from its own turns (`mixed` when they differ; a child leaves out the parent turns it replays); an agy run from its
+`--model` suffix. A
 Claude sub-agent takes the Agent call's `effort`: an allowed call leaves a `.pending-effort-*` note that the stop hook removes
 once the run is stored (notes older than a day are swept); a call that sets none ran at the session default, shown `default`.
 Older records have no effort. A Codex run's stage comes from its `codex exec` prompt (`unknown` when the prompt is not on the
 command line).
+
+**agy runs (Claude Code).** A coordinator that starts a builder or reviewer with `agy --print` gets what `codex exec` gets: the
+launch is recorded, plan-checked and budget-checked before the run, and the run's tokens are imported after it under an
+`agy:<session>:<tool_use_id>` key. agy keeps no token counts on disk; the only source is the JSON it prints. So start one agy run
+per Bash call, in this shape:
+
+```bash
+umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-format json > /Users/<you>/.cache/delivery-monitor/agy/<16 to 64 random hex>.json
+```
+
+- Only this shape is tracked: optional `umask 077;` (or `umask 077 &&`), then `agy` with words that are flags, flag values or one
+  quoted prompt (`"$(cat <file>)"` allowed), and exactly one redirect, ` > /literal/absolute/path.json` (a space before `>`, no
+  `.` or `..` segment in the path), as the last word. No other redirect (not even `2>`), no `#`, `$`, `~`, `;`, `&&` or `|` after
+  it, no newline outside the quoted prompt. Any other command
+  that starts agy with a print flag is not trackable and nothing is read from it: `planLink: "require"` refuses it with the
+  shape, `"warn"` adds one line of context, `"off"` lets it run, recorded untracked.
+- The output file is in the agy output folder: `$DELIVERY_AGY_DIR`, else `~/.cache/delivery-monitor/agy/`. A folder inside a
+  git work tree (checked on its real path, also for `--agy-dir`) is refused in every mode. The hook makes the folder with mode
+  0700; an existing folder must be a real directory owned by you with no group or other permissions. The name is opaque: 16 to
+  64 hex characters you make up, then `.json`. Files are kept; nothing deletes them. They hold the whole reply, hence
+  `umask 077`.
+- Folder guard: any other Bash call whose text names the folder as a whole path (as configured, as its real path, or as `~/…`,
+  `$HOME/…` or `${HOME}/…` under the home folder) is refused in every mode, bound session or not, `cat` and `ls` included. Read
+  a reply with the Read tool, which the hook does not gate. The guard catches mistakes by a cooperating agent, not a deliberate
+  attempt to get around it.
+- The launch record reserves the name, for good: a launch into a name an earlier launch used (also a retracted one, also after
+  the file is deleted), or into a file that already exists, is refused in every `planLink` mode, bound session or not. The
+  launch is recorded only when every check allows the call, a subagent's own budget check included; when that budget evidence
+  cannot be read, the check fails open on record (`budget-check-unavailable`) and the name is still reserved first. When the
+  ledger stays locked or cannot be read, so the name cannot be reserved, the call is refused: run it again. The hook never creates the file, so
+  `set -C` shells work.
+- A proven breach of a trackable launch (no `--output-format json`, a descriptive name, another folder): `"require"` refuses
+  with the shape, `"warn"` adds one line of context, `"off"` says nothing. A folder that fails its check (not a real directory,
+  wrong owner or mode) writes one `agy-output-unchecked` diagnostic and the call proceeds. Such runs are recorded with no file
+  and counted `untracked`, never priced. Two launches in one Bash call (any mix of Codex and agy) record nothing and write
+  `builder-launch-ambiguous`; `"require"` refuses them. A budget refusal records no launch and reserves no name.
+- `backfill --agy [--agy-dir <dir>]`, `report --assess` and `report --runs` import each launch's file: usage counters and turns
+  only, never the reply. input = `input_tokens` (excludes cache reads), cache read = `cache_read_tokens`, output =
+  `output_tokens`; thinking tokens are kept as a count, not priced. The run starts at its launch and takes its effort from the
+  `--model` suffix (`-low`, `-medium`, `-high`), and its stage from the `--print` prompt (`unknown` when the prompt is read from
+  a file). A file larger than 8 MiB is never read. Counts, each with its `agy-output-<count>` diagnostic once per launch:
+  `missing` (no file or empty), `unreadable` (not exactly one JSON object, a bad counter, over 8 MiB, not a regular file in the
+  folder, a folder that fails its check), `conflict` (the file changed after its first import; the first import stands),
+  `untracked`.
+- agy runs are in spend totals, `status` coverage (`agy unbudgeted=`, also per plan, by the launch's plan) and `report --runs`,
+  never in a task's cost. They join their
+  launch's plan and task, and the per-run default (`budgetDefaultUsd`) applies to each.
+- Unpriced until verified: the price table has no Gemini entry until Google's billing confirms what each agy model id bills at;
+  until then agy runs show `unpriced`. A project can add exact entries (`gemini-helium-high`, …) in its own `prices.json`.
+- Not prevented: a process outside the hook (or a tool other than Bash) writing into a reserved file. A later change shows as `agy-output-conflict`; a write before the first import does not.
 
 **Write history.** Every session binding write and run file write also appends one line to
 `.agents/telemetry/delivery/history-<user>.jsonl` (`history.v1`). A line holds the file's kind and key, what wrote it, the time,
@@ -93,8 +144,8 @@ record: a crash, two writers at the same time, or an older installed copy can le
 changes what a command or hook does. A command prints one `WARN history not recorded: <reason>` line on stderr. Nothing reads
 the file yet. After upgrading, run `history snapshot` once to log the files as they are now.
 
-`spend` works without a plan. Totals cover sub-agents, the main session (`main.*`) and Codex runs (`codex:*`); task costs,
-budgets and calibration omit both, as `spend`, `status` and the report say. It counts each dispatch once, using
+`spend` works without a plan. Totals cover sub-agents, the main session (`main.*`), Codex runs (`codex:*`) and agy runs (`agy:*`); task costs,
+budgets and calibration omit all three, as `spend`, `status` and the report say. It counts each dispatch once, using
 the greater of captured usage cost and active legacy `dispatch_ended` usage cost, repriced with the current price table. Its classes are `item` (allocated to a task or other item),
 `plan` (allocated without an item), and `not-in-ledger` (captured with no active allocation). Withdrawing an observation
 removes that allocation; captured spend remains visible as unattributed. Output includes unpriced dispatches (including partly
@@ -131,7 +182,7 @@ selects children whose last record is at or after that time; `--dry-run` counts 
 interrupted calls, unreadable children, oldest transcript date. Missing transcripts remain unresolved gaps until captured.
 
 To exclude a dispatch from all spend totals permanently, run
-`delivery.mjs retract --dispatch claude|codex:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
+`delivery.mjs retract --dispatch claude|codex|agy:<session>:<id> --reason "<why>" [--dry-run]`. It appends a tombstone; later
 captures of the key are ignored. Use the existing `--agent` or `--observation` mode to withdraw task allocations instead.
 The profile (`.agents/telemetry/delivery/profile.json`) lives in the main checkout and is shared by every worktree, like the
 ledger: `profile set` changes the live settings at once, even when it runs from a branch's worktree. To review a change first,
@@ -142,7 +193,7 @@ Both default to true. The capped identifier grammar can still capture sensitive 
 Description text is stored only with the existing `capturePrompts: true` switch (default false).
 
 **Plan link (Claude Code).** An unlinked session leaves its dispatches out of the cycle-time and cost reports. The budget hook
-(the same PreToolUse hook, nothing more to install) checks every top-level Agent/Task dispatch and every Codex launch through
+(the same PreToolUse hook, nothing more to install) checks every top-level Agent/Task dispatch and every Codex or agy launch through
 Bash when the project has at least one open plan. The session is linked if it is bound to an open run, or if its branch maps to
 exactly one item of exactly one open run (the rule `associate()` applies, and the hook binds the session by it). A subagent's own
 tool calls are never checked: they inherit the binding. Profile setting `planLink` (default `"warn"`, written once as
