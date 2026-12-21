@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, classifyStage, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
   deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, withLock, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage,
-  AGY_NAME, agyDirProblem, agyModel, defaultAgyDir, reservedAgyNames;
+  AGY_NAME, IN_WORK_TREE, agyDirProblem, agyModel, reservedAgyNames;
 async function loadEngine() {
   ({ bindByBranch, classifyStage, diagnose, findChildTranscript, noteEffort, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
@@ -21,19 +21,16 @@ async function loadEngine() {
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
   ({ planLinkMode, deliberatelyUnlinked, planLinkMessage } = await import('../scripts/lib/plan-link.mjs'));
-  ({ AGY_NAME, agyDirProblem, agyModel, defaultAgyDir, reservedAgyNames } = await import('../scripts/lib/agy-import.mjs'));
+  ({ AGY_NAME, IN_WORK_TREE, agyDirProblem, agyModel, reservedAgyNames } = await import('../scripts/lib/agy-import.mjs'));
 }
 /** The builder launches in one Bash command, in order: `{ cli, dirs, ... }`. The command is split at `;`, `&&`, `||`, `|`, newlines and
- * parentheses, with quoted text, `#` comments and heredoc bodies left out, and each part read as words and redirection operators
- * (`json>f` is the word `json` and the redirect `>f`). A launch is a simple command whose first word after any `NAME=value` words is
- * `codex exec`, or `agy` with `--print`, `-p` or `--prompt` before any `--` (also after `eval`). Options end at `--`. Its folders,
- * from the command text alone: each `cd` before it that is still in effect (not in a pipeline or a closed subshell; null when joined
- * by `||`), then Codex's own `-C`/`--cd`. `$NAME` resolves only from a bare `NAME=value` command earlier in the chain that is not
- * joined by `||` (that one makes it unknown), not from a prefix of another command; a folder that starts with `$PWD` is kept for
- * `launchCwd`; any other `$` leaves it unknown (null). Codex: `prompt`. agy: `prompt`, `model` (`--model X`, `--model=X`; null when
- * absent or unknown), `outputJson` (`--output-format json`: true, absent or other: false, unknown: null), `out` (the file of the
- * last stdout redirect `>F`, `> F`, `1>F`, `1> F`: a literal absolute path; false for a proven breach, null when unknown) with
- * `outWhy`, and `writes`: every absolute file any redirect of the launch writes (Bash opens and truncates each one). */
+ * parentheses, with quoted text, `#` comments and heredoc bodies left out, and each part read as words and redirection operators.
+ * A launch is a simple command whose first word after any `NAME=value` words is `codex exec`, or `agy` with `--print`, `-p` or
+ * `--prompt` before any `--` (also after `eval`). Its folders, from the command text alone: each `cd` before it that is still in
+ * effect (not in a pipeline or a closed subshell; null when joined by `||`), then Codex's own `-C`/`--cd`. `$NAME` resolves only
+ * from a bare `NAME=value` command earlier in the chain that is not joined by `||`; a folder that starts with `$PWD` is kept for
+ * `launchCwd`; any other `$` leaves it unknown (null). Codex: `prompt`. An agy launch is `trackable` only in the strict shape
+ * (`strictAgy`), which then gives its fields; nothing is read from any other agy command. */
 const PWD = /^\$(?:\{PWD\}|PWD)(?=\/|$)/, ASSIGN = /^([A-Za-z_]\w*)=(.*)$/s;
 const TOKENS = /\d*(?:>>|>&|>\||>|<<<|<<-?|<&|<>|<)|&>>?|(?:"[^"]*"|'[^']*'|[^\s"'<>])+/g, OP = /^(?:\d*(?:>>|>&|>\||>|<<<|<<-?|<&|<>|<)|&>>?)$/;
 /** `codex exec` options that take a value: the word after one is not the prompt. */
@@ -53,48 +50,41 @@ function withoutHeredocs(command) {
   return kept.join('\n');
 }
 const PRINT = /^(?:--print|-p|--prompt)(?:=|$)/;
-/** A redirect's target: `{ abs, literal }` (`abs` the absolute file it names, when known), or `{ unknown }`. */
-function target(t, vars, next) {
-  if (/\$\(|`/.test(t) || (t === '$' && next === '(')) return { unknown: '$( ) in the path' };
-  let p = unquote(t), literal = true;
-  if (p.includes('$')) { p = p.replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => vars[a ?? b] ?? x); literal = false; if (p.includes('$')) return { unknown: 'a variable this command does not set for sure' }; }
-  if (p === '~' || p.startsWith('~/')) { p = join(homedir(), p.slice(1)); literal = false; }
-  return { abs: p.startsWith('/') ? p : null, literal, why: literal ? (p.startsWith('/') ? null : 'the path must be absolute') : 'the path must be literal: no $ or ~' };
-}
-function agyFields(args, vars, fold, next, nested, evaled) {
-  const f = { prompt: null, model: null, outputJson: false, out: false, outWhy: 'stdout goes to the caller: no > file', writes: [] };
-  if (evaled) return { ...f, outputJson: null, out: null, outWhy: 'eval' };
-  let flags = true, modelSeen = false, jsonSeen = false, unknownOut = null, append = false;
-  const value = (w) => { const v = fold(w); return v === null || v.replace(PWD, '').includes('$') ? null : v; };
-  for (let k = 0; k < args.length; k++) {
-    const w = args[k];
-    if (OP.test(w)) {
-      if (w.includes('<')) { k++; continue; }
-      const t = args[++k], fd = /^\d+/.exec(w)?.[0] ?? (w.startsWith('&') ? '&' : '1'), kind = w.replace(/^\d+/, '');
-      if (t === undefined) { if (fd === '1' || fd === '&') unknownOut = next === '|' ? 'unsupported redirect >|' : 'redirect without a file'; continue; }
-      if (kind === '>&' && /^(?:\d+|-)$/.test(t)) { if (fd === '1') unknownOut = 'stdout sent to another descriptor'; continue; }
-      const to = target(t, vars, next);
-      if (to.abs) f.writes.push(to.abs);
-      if (fd !== '1' && fd !== '&') continue;
-      if (kind === '>>' || kind === '&>>') { append = true; continue; }
-      if (kind !== '>') { unknownOut = `unsupported redirect ${kind}`; continue; }
-      if (to.unknown) { f.out = null; f.outWhy = to.unknown; } else if (to.why) { f.out = false; f.outWhy = to.why; } else { f.out = to.abs; f.outWhy = null; }
-      continue;
-    }
-    if (!flags || /^["']/.test(w)) continue;
-    if (w === '--') { flags = false; continue; }
-    if (PRINT.test(w)) { const v = w.includes('=') ? w.slice(w.indexOf('=') + 1) : args[++k]; if (f.prompt === null && v !== undefined) f.prompt = unquote(v); continue; }
-    if (w === '--model' || w.startsWith('--model=')) { const v = w.includes('=') ? w.slice(8) : args[++k]; modelSeen = true; f.model = v === undefined ? null : value(v); continue; }
-    if (w === '--output-format' || w.startsWith('--output-format=')) { const v = w.includes('=') ? w.slice(16) : args[++k]; jsonSeen = true; const x = v === undefined ? null : value(v); f.outputJson = x === null ? null : x === 'json'; continue; }
+const SAFE = '[A-Za-z0-9_./:=@+,%-]+';
+const STRICT_WORD = new RegExp(String.raw`"\$\(cat ([A-Za-z0-9_./-]+)\)"|"([^"$\`\\]*)"|'([^']*)'|(${SAFE})`, 'y');
+const STRICT = /^(?:umask 077[ \t]*(?:;|&&)[ \t]*)?agy[ \t]+([\s\S]*?)[ \t]*>[ \t]*(\/[A-Za-z0-9_./-]+\.json)$/;
+/** The one agy launch shape the hook tracks: optional `umask 077;` (or `&&`), then `agy` with words that are flags, flag values or one
+ * quoted prompt (`"$(cat <literal path>)"` allowed), and exactly one redirect, `> /literal/absolute/path.json`, as the last word.
+ * No other redirect, `#`, `$`, separator or newline outside the quoted prompt. `{ prompt, model, outputJson, out }` (`prompt` null
+ * when it is read from a file), else null. */
+function strictAgy(command) {
+  const m = STRICT.exec(command.trim());
+  if (!m) return null;
+  const body = m[1], words = [];
+  for (let i = 0; i < body.length;) {
+    STRICT_WORD.lastIndex = i;
+    const w = STRICT_WORD.exec(body);
+    if (!w) return null;
+    words.push({ text: w[0], quoted: w[4] === undefined, value: w[1] !== undefined ? null : w[2] ?? w[3] ?? w[4] });
+    i = STRICT_WORD.lastIndex;
+    const gap = /^[ \t]*/.exec(body.slice(i))[0];
+    if (i < body.length && !gap) return null;
+    i += gap.length;
   }
-  if (!flags) { if (!modelSeen) f.model = null; if (!jsonSeen) f.outputJson = null; }
-  if (append) { f.out = false; f.outWhy = 'append (>>) is not supported'; }
-  else if (unknownOut) { f.out = null; f.outWhy = unknownOut; }
-  else if (next === '|') { f.out = false; f.outWhy = 'stdout is piped (tee or another command)'; }
-  else if (nested) { f.out = null; f.outWhy = 'a launch inside a subshell'; }
-  return f;
+  if (words.filter((w) => w.quoted).length > 1 || words.some((w) => w.text === '--')) return null;
+  const f = { prompt: null, model: null, outputJson: false, out: m[2] }; let print = false;
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k].text, eq = w.indexOf('='), name = eq < 0 ? w : w.slice(0, eq), v = () => (eq < 0 ? words[++k] : { value: w.slice(eq + 1) });
+    if (words[k].quoted) f.prompt = words[k].value;
+    else if (PRINT.test(w)) { print = true; const x = v(); if (x) f.prompt = x.value; }
+    else if (name === '--model') f.model = v()?.value ?? null;
+    else if (name === '--output-format') f.outputJson = v()?.value === 'json';
+  }
+  return print ? f : null;
 }
 function builderLaunches(command) {
+  const strict = strictAgy(command);
+  if (strict) return [{ cli: 'agy', dirs: [], trackable: true, ...strict }];
   const text = withoutHeredocs(withoutComments(command)), flat = blank(text), scopes = [{ dirs: [], vars: {} }], found = [];
   const vars = () => Object.assign({}, ...scopes.map((s) => s.vars));
   const fold = (w, v = vars()) => { let d = unquote(w).replace(/\$\{(\w+)\}|\$(\w+)/g, (x, a, b) => v[a ?? b] ?? x); if (d === '~' || d.startsWith('~/')) d = join(homedir(), d.slice(1)); return d.replace(PWD, '').includes('$') ? null : d; };
@@ -121,7 +111,7 @@ function builderLaunches(command) {
       if (args[0] === 'resume') args.splice(0, words.includes('--last') ? 1 : 2);
       found.push({ cli: 'codex', dirs, prompt: args[0] ?? null });
     } else if (words[at] === 'agy' && words.slice(at + 1, (words.indexOf('--', at + 1) + 1 || words.length + 1) - 1).some((w) => PRINT.test(w))) {
-      found.push({ cli: 'agy', dirs: scopes.flatMap((s) => s.dirs), ...agyFields(words.slice(at + 1), vars(), fold, next, scopes.length > 1, evaled) });
+      found.push({ cli: 'agy', dirs: scopes.flatMap((s) => s.dirs), trackable: false, prompt: null, model: null });
     }
     if (!sep) return found;
     if (sep[0] === '(') scopes.push({ dirs: [], vars: {} }); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();
@@ -148,7 +138,18 @@ export { builderLaunches, codexLaunch, launchCwd, launchStage };
 /** The fast guard, from the payload alone: an Agent/Task dispatch, a builder launch (Codex or agy) or a subagent's call, on Claude, with a session. A
  * subagent's SubagentHandback is exempt: it ends the run and is the only way its report reaches the caller, so refusing
  * it after a stop loses the report and makes the caller retry, which costs more than the stop saved. */
-const concernsBudget = (payload) => Boolean((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || launchesOf(payload).length) && payload?.tool_name !== 'SubagentHandback' && (!payload.host || payload.host === 'claude') && payload.session_id);
+const concernsBudget = (payload, dir = null) => Boolean((!payload?.host || payload.host === 'claude') && payload?.tool_name !== 'SubagentHandback'
+  && (((payload?.agent_id || ['Agent', 'Task'].includes(payload?.tool_name) || launchesOf(payload).length) && payload.session_id) || (dir && namesFolder(payload, dir))));
+/** The agy output folder as `DELIVERY_AGY_DIR` or the default names it; `defaultAgyDir`, repeated here: importing it would load the
+ * engine before the guard. */
+const agyFolder = (env = process.env) => (env.DELIVERY_AGY_DIR ? resolve(env.DELIVERY_AGY_DIR) : join(homedir(), '.cache', 'delivery-monitor', 'agy'));
+/** Whether a Bash call's raw text names the agy output folder, as configured or as its real path. No parsing. */
+function namesFolder(payload, dir) {
+  if (payload?.tool_name !== 'Bash' || typeof payload.tool_input?.command !== 'string') return false;
+  const names = [resolve(dir)]; try { names.push(realpathSync(dir)); } catch { /* not there yet */ }
+  return names.some((n) => payload.tool_input.command.includes(n));
+}
+const GUARD_TEXT = 'This command names the agy output folder but is not a trackable agy launch. Only `umask 077; agy --print "…" --model <id> --output-format json > <folder>/<hex>.json` may name it; read an agy reply with the Read tool, not through Bash.';
 
 /** A top-level dispatch or Codex launch from a session linked to no open plan, by the profile's `planLink`: "off" nothing, "warn" one
  * line of context for the agent, "require" a refusal. A session told to dispatch outside any plan (`session set --none`) is left
@@ -172,29 +173,26 @@ const dirId = (p) => { try { return realpathSync(p); } catch { return resolve(p)
 const present = (dir, name) => { try { lstatSync(join(dir, name)); return true; } catch (e) { return e.code === 'ENOENT' ? false : e.code ?? 'unreadable'; } };
 const agyShape = (dir) => `start agy as: umask 077; agy --print "$(cat brief.md)" --model <id> --output-format json > ${join(resolve(dir), '<16 to 64 random hex characters>.json')}`;
 const clashText = (name) => `agy output ${name} is taken: an earlier launch reserved it or the file exists. Pick a new random name (16 to 64 hex characters).`;
-/** The names a launch writes into the agy folder: every redirect target whose folder is the agy folder (by identity). */
-const namesIn = (l, dir) => { const id = dirId(dir); return (l.writes ?? []).map(normalize).filter((w) => dirId(dirname(w)) === id).map((w) => basename(w)); };
-/** A known clash of agy output names in the call: any file a launch writes into the agy folder that an earlier launch reserved
- * (active or retracted), that exists, or that the call names twice. Checked before anything that could allow the call, for bound
- * and unbound sessions in every planLink mode. A name the file system cannot check is no clash: the output rule finds it. */
-function agyClash(repo, launches, dir) {
-  const names = launches.filter((l) => l.cli === 'agy').flatMap((l) => namesIn(l, dir));
-  if (!names.length) return null;
-  const reserved = reservedAgyNames(repo), hit = names.find((n, i) => names.indexOf(n) !== i || reserved.has(n) || present(dir, n) === true);
-  return hit ? clashText(hit) : null;
+const inFolder = (out, dir) => dirId(dirname(normalize(out))) === dirId(dir);
+/** A known clash, for a trackable agy launch into the agy folder: a name an earlier launch reserved (active or retracted) or a file
+ * that exists; or a folder inside a git work tree. Checked before anything that could allow the call, for bound and unbound
+ * sessions in every planLink mode. A name the file system cannot check is no clash: the output rule finds it. */
+function agyClash(repo, launch, dir) {
+  if (!launch?.trackable || !inFolder(launch.out, dir)) return null;
+  if (agyDirProblem(dir) === IN_WORK_TREE) return `agy output folder ${resolve(dir)} is inside a git work tree: set DELIVERY_AGY_DIR to a folder outside every repo.`;
+  const name = basename(normalize(launch.out));
+  return reservedAgyNames(repo).has(name) || present(dir, name) === true ? clashText(name) : null;
 }
 /** The agy output rule: `{ name }` (a proven JSON output into an opaque file name in the agy folder, the import target), `{ breach }`
  * or `{ unknown }` (a field the parser cannot read, or a folder or file the file system cannot check). */
 function agyOutputCheck(l, dir) {
-  if (l.outputJson === false) return { breach: 'no --output-format json' };
-  if (l.out === false) return { breach: l.outWhy };
-  if (l.outputJson === null) return { unknown: 'output format unknown' };
-  if (l.out === null) return { unknown: `output file unknown: ${l.outWhy}` };
+  if (!l.trackable) return { breach: 'not the one agy launch shape the hook can track' };
+  if (!l.outputJson) return { breach: 'no --output-format json' };
   const out = normalize(l.out);
-  if (dirId(dirname(out)) !== dirId(dir)) return { breach: 'the output file must be in the agy output folder' };
+  if (!inFolder(out, dir)) return { breach: 'the output file must be in the agy output folder' };
   if (!AGY_NAME.test(basename(out))) return { breach: 'the output file name must be 16 to 64 random hex characters and .json' };
   let problem; try { problem = agyDirProblem(dir, { create: true }); } catch (e) { problem = `folder unusable (${e.code ?? e.message})`; }
-  return problem ? { unknown: problem } : { name: basename(out) };
+  return problem === IN_WORK_TREE ? { breach: problem, always: true } : problem ? { unknown: problem } : { name: basename(out) };
 }
 const denies = (r) => r?.hookSpecificOutput?.permissionDecision === 'deny';
 /** An agy launch in a bound session. A proven breach of the output rule: `require` refuses, `warn` adds one line of context, `off`
@@ -205,7 +203,7 @@ const denies = (r) => r?.hookSpecificOutput?.permissionDecision === 'deny';
  * run the command again. */
 function agyLaunch(repo, payload, run, launch, { dir, now, lockRetry, inputs, slug, after }) {
   const command = payload.tool_input.command, mode = modeOf(repo), check = agyOutputCheck(launch, dir);
-  if (check.breach && mode === 'require') return decision(`agy output: ${check.breach}; ${agyShape(dir)}`);
+  if (check.breach && (mode === 'require' || check.always)) return decision(`agy output: ${check.breach}; ${agyShape(dir)}`);
   if (check.unknown || (check.breach && mode === null)) diagnose(repo, slug(), 'agy-output-unchecked', payload, check.unknown ?? check.breach, now);
   const warn = check.breach && mode === 'warn' ? { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `agy output: ${check.breach}, so this run is not counted; ${agyShape(dir)}` } } : {};
   const match = resolveRefs(run, { description: command, firstUserText: '' });
@@ -219,13 +217,16 @@ function agyLaunch(repo, payload, run, launch, { dir, now, lockRetry, inputs, sl
       if (there === true) return decision(clashText(name));
       if (there) { diagnose(repo, slug(), 'agy-output-unchecked', payload, `output file unreadable (${there})`, now); name = null; }
     }
-    if (budgetedItem(task)) {
-      const cost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
-      if (!Number.isFinite(cost) || cost < 0) throw new Error('invalid task cost');
-      const result = recordBudget(repo, { run, item: task, cost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
-      if (result.stopped) return decision(result.reason);
-    }
-    if (after) { const r = after(); if (denies(r)) return r; }
+    // The budget fails open, on record, when its evidence cannot be read; the name is still reserved before the call is allowed.
+    try {
+      if (budgetedItem(task)) {
+        const cost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
+        if (!Number.isFinite(cost) || cost < 0) throw new Error('invalid task cost');
+        const result = recordBudget(repo, { run, item: task, cost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
+        if (result.stopped) return decision(result.reason);
+      }
+      if (after) { const r = after(); if (denies(r)) return r; }
+    } catch (e) { if (e?.code === 'LOCK-BUSY') throw e; diagnose(repo, slug(), 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); }
     recordLaunch(repo, { cli: 'agy', run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null,
       cwd: launchCwd(payload, launch), stage, model: agyModel(launch.model), out: name, now });
     return warn;
@@ -246,12 +247,15 @@ export function handleBudget(payload, options = {}) {
 }
 function budgetVerdict(payload, { repo, now = Date.now(), lockRetry, agyDir } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
-  if (!concernsBudget(payload)) return {};
+  const dir = agyDir ?? agyFolder(process.env);
+  if (!concernsBudget(payload, dir)) return {};
+  // Only a trackable launch may name the agy output folder, in every mode, bound or not: no other command can touch a reserved file.
+  const launches = launchesOf(payload), launch = launches.length === 1 ? launches[0] : null;
+  if (!launch?.trackable && namesFolder(payload, dir)) return decision(GUARD_TEXT);
   let slug;
   try {
     repo ??= ownerRepo(payload, process.env);
-    const launches = launchesOf(payload), launch = launches.length === 1 ? launches[0] : null, dir = agyDir ?? defaultAgyDir(process.env);
-    const clash = agyClash(repo, launches, dir);
+    const clash = agyClash(repo, launch, dir);
     if (clash) return decision(clash);
     const runs = budgetRuns(repo);
     if (!runs.some(r => r.status === 'open')) return {};
@@ -368,7 +372,7 @@ function readStdinBounded(ms = 2000, max = 65536) {
 async function main() {
   try {
     const payload = JSON.parse(await readStdinBounded());
-    if (!concernsBudget(payload)) return;
+    if (!concernsBudget(payload, agyFolder(process.env))) return;
     await loadEngine();
     const result = handleBudget(payload); if (result.hookSpecificOutput) process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch { /* malformed payload or an engine that cannot load: no decision */ }

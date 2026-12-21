@@ -2,10 +2,10 @@
 // agy output folder is a temp dir; the hook is told the folder (option `agyDir`, or DELIVERY_AGY_DIR for the script).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { builderLaunches, codexLaunch, handleBudget } from './budget-hook.mjs';
 import { handleStop } from './dispatch-hook.mjs';
@@ -60,53 +60,30 @@ function overBudget(f) {
   return c;
 }
 
-// ---------- parser ----------
+// ---------- the strict shape ----------
 const one = (c) => { const l = builderLaunches(c); assert.equal(l.length, 1, c); return l[0]; };
-test('parser: --print, -p and --prompt make a launch; interactive agy and quoted mentions do not', () => {
-  for (const c of ['agy --print "x"', 'agy -p x', 'agy --prompt "x"', 'agy --print="x"', 'A=1 agy -p x', 'cd /w && agy -p x']) assert.equal(one(c).cli, 'agy', c);
-  for (const c of ['agy', 'agy --model m', 'echo agy -p x', 'grep "agy -p" f', 'agy "-p"', "cat > b.md <<'EOF'\nagy -p x > /a/0123456789abcdef.json\nEOF"]) assert.deepEqual(builderLaunches(c), [], c);
+const tracked = (c) => one(c).trackable === true;
+test('shape: the documented example and its variants are trackable, with their fields', () => {
+  const l = one(`umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-format json > /a/${HEX}.json`);
+  assert.deepEqual([l.trackable, l.prompt, l.model, l.outputJson, l.out], [true, null, 'gemini-helium-high', true, `/a/${HEX}.json`]);
+  for (const c of [`umask 077 && agy -p "Build T" --model=m --output-format=json > /a/x.json`, `agy --prompt 'Review T' --output-format json >/a/x.json`, `agy -p "line one\n# not a comment > /b/y.json" --output-format json > /a/x.json`])
+    assert.equal(tracked(c), true, c);
+  const m = one('agy -p "line one\n# x" --output-format json > /a/x.json'); assert.deepEqual([m.prompt, m.out], ['line one\n# x', '/a/x.json']);
 });
-test('parser: --model both forms; --output-format json both forms; quoted flag text does not count', () => {
-  assert.equal(one('agy -p x --model gemini-helium-high').model, 'gemini-helium-high');
-  assert.equal(one('agy -p x --model=gemini-helium-low').model, 'gemini-helium-low');
-  assert.equal(one('agy -p x --output-format json').outputJson, true);
-  assert.equal(one('agy -p x --output-format=json').outputJson, true);
-  assert.equal(one('agy -p x --output-format text').outputJson, false);
-  const q = one('agy -p "use --model m --output-format json > /a/0123456789abcdef.json"');
-  assert.deepEqual([q.model, q.outputJson, q.out], [null, false, false]);
+test('shape: anything else is an agy launch that is not trackable, and nothing is read from it', () => {
+  for (const c of ['agy -p > /a/A.json > /a/B.json', 'agy -p "x\n#" --output-format json > /a/A.json > /a/B.json', 'agy -p x > /a/A.json 2> /a/B.json',
+    'agy -p x >> /a/x.json', 'agy -p x > /a/x.json | tee /a/y.json', 'agy -p x > /a/x.json # c', 'agy -p x > $OUT', 'agy -p x > ~/x.json', 'agy -p x > out/x.json',
+    'agy -p x > /a/x.json; echo done', 'agy -p x -- > /a/x.json', 'agy -p "a" "b" > /a/x.json', 'cd /w && agy -p x > /a/x.json', 'agy -p x\n> /a/x.json', 'agy -p "$X" > /a/x.json']) {
+    const l = builderLaunches(c).find((x) => x.cli === 'agy'); assert.ok(l, c); assert.equal(l.trackable, false, c); assert.equal(l.out, undefined, c);
+  }
+  assert.deepEqual(builderLaunches('agy -p a > /a/A.json > /a/B.json; agy -p b > /a/A.json').map((l) => l.trackable), [false, false]);
+  assert.deepEqual(builderLaunches('false && DIR=/a; agy -p x --output-format json > $DIR/x.json').map((l) => l.trackable), [false]);
 });
-test('parser: each stdout redirect form, the last one wins; 2> is not stdout', () => {
-  for (const r of ['>/a/x.json', '> /a/x.json', '1>/a/x.json', '1> /a/x.json']) assert.equal(one(`agy -p x ${r}`).out, '/a/x.json', r);
-  assert.equal(one('agy -p x >/a/1.json > /a/2.json').out, '/a/2.json');
-  assert.equal(one('agy -p x 2>/a/e.json').out, false, 'stderr only: stdout still goes to the caller');
-  assert.equal(one('agy -p x > /a/x.json 2>&1').out, '/a/x.json');
-  assert.equal(one('agy -p x 2> /a/e.json > /a/x.json < /dev/null').out, '/a/x.json');
-});
-test('parser: &>, >& and >| are unknown, so >a &>b never trusts a; >> and tee are breaches', () => {
-  for (const c of ['agy -p x &>/a/x.json', 'agy -p x >/a/a.json &>/a/b.json', 'agy -p x >&2', 'agy -p x >| /a/x.json', 'agy -p x >|/a/x.json']) assert.equal(one(c).out, null, c);
-  for (const c of ['agy -p x >> /a/x.json', 'agy -p x >>/a/x.json', 'agy -p x | tee /a/x.json', 'agy -p x > /a/x.json | cat']) assert.equal(one(c).out, false, c);
-});
-test('parser: the path must be literal: a variable from a bare assignment is a breach, from a prefix or after use unknown; $( ) unknown', () => {
-  assert.equal(one('OUT=/a/x.json; agy -p x > $OUT').out, false);
-  assert.equal(one('OUT=/a/x.json cmd; agy -p x >$OUT').out, null, 'a prefix assignment does not persist');
-  assert.equal(one('agy -p x > $OUT; OUT=/a/x.json').out, null, 'assignment after use');
-  assert.equal(one('agy -p x > $(mktemp)').out, null);
-  assert.equal(one('agy -p x > "$(mktemp)"').out, null);
-  assert.equal(one('agy -p x > ~/x.json').out, false);
-  assert.equal(one('agy -p x > out/x.json').out, false);
-  assert.equal(one('eval agy -p x > /a/x.json').out, null, 'eval: unknown');
-  assert.equal(one('(agy -p x --output-format json > /a/x.json)').out, null, 'a launch inside a subshell: unknown');
-});
-test('parser: flags after -- are unknown; the redirect still counts', () => {
-  const l = one('agy -p x -- --model m --output-format json > /a/x.json');
-  assert.deepEqual([l.model, l.outputJson, l.out], [null, null, '/a/x.json']);
-});
-test('parser: folders: a cd joined by || is unknown; one launch per entry, any mix', () => {
-  assert.deepEqual(one('cd /w || agy -p x').dirs, [null]);
-  assert.deepEqual(one('cd /w && agy -p x').dirs, ['/w']);
-  assert.deepEqual(builderLaunches('agy -p a > /a/1.json; agy -p b > /a/2.json').map((l) => l.cli), ['agy', 'agy']);
+test('detection: interactive agy and mentions are not launches; Codex is found as before', () => {
+  for (const c of ['agy', 'agy --model m', 'echo agy -p x', 'grep "agy -p" f', 'agy "-p"', "cat > b.md <<'EOF'\nagy -p x > /a/0123456789abcdef.json\nEOF", 'agy -- -p x']) assert.deepEqual(builderLaunches(c), [], c);
   assert.deepEqual(builderLaunches('codex exec "Build T" && agy -p x').map((l) => l.cli), ['codex', 'agy']);
-  assert.deepEqual(codexLaunch('agy -p x; codex exec -C /p/wt x')?.dirs, ['/p/wt'], 'the Codex wrapper still finds its launch');
+  assert.deepEqual(codexLaunch('agy -p x; codex exec -C /p/wt x')?.dirs, ['/p/wt']);
+  assert.deepEqual(codexLaunch('codex exec -- -C /p/wt').dirs, [], 'no option after --');
 });
 
 // ---------- hook ----------
@@ -122,18 +99,18 @@ test('a compliant launch in a bound session is allowed and recorded with its mod
   assert.equal(readFileSync(f.out(), 'utf8'), '{}');
 });
 for (const mode of ['off', 'warn', 'require']) {
-  test(`planLink ${mode}: compliant allowed and reserved; breach ${mode === 'require' ? 'refused' : mode === 'warn' ? 'warned' : 'silent'}, untracked; unknown proceeds untracked with a diagnostic`, (t) => {
+  test(`planLink ${mode}: compliant allowed and reserved; a breach or an untrackable launch ${mode === 'require' ? 'refused' : mode === 'warn' ? 'warned' : 'silent'}, untracked`, (t) => {
     const f = fixture(t, mode);
     assert.deepEqual(f.call(f.ok(), 'toolu_ok'), {});
-    const breach = f.call(`agy -p "Build U" --model gemini-helium-high > ${f.out(HEX2)}`, 'toolu_b');
-    if (mode === 'require') { assert.equal(denied(breach), true); assert.match(reason(breach), /no --output-format json.*umask 077; agy --print/); }
-    else if (mode === 'warn') { assert.equal(denied(breach), false); assert.match(context(breach), /no --output-format json/); assert.equal(context(breach).includes('\n'), false); }
-    else assert.deepEqual(breach, {});
-    const unknown = f.call('agy -p "Build U" --output-format json > $(mktemp)', 'toolu_u');
-    assert.deepEqual(unknown, {}); assert.equal(f.diags('agy-output-unchecked').length, 1);
+    for (const [id, command, why] of [['toolu_b', `agy -p "Build U" --model gemini-helium-high > ${f.out(HEX2)}`, /no --output-format json/], ['toolu_u', 'agy -p "Build U" --output-format json > $(mktemp)', /not the one agy launch shape/]]) {
+      const r = f.call(command, id);
+      if (mode === 'require') { assert.equal(denied(r), true); assert.match(reason(r), why); assert.match(reason(r), /umask 077; agy --print/); }
+      else if (mode === 'warn') { assert.equal(denied(r), false); assert.match(context(r), why); assert.equal(context(r).includes('\n'), false); }
+      else assert.deepEqual(r, {});
+    }
     const byId = new Map(f.launches().map((o) => [o.source_record_id.split(':')[2], o.meta.launch.out]));
-    assert.equal(byId.get('toolu_ok'), `${HEX}.json`); assert.equal(byId.get('toolu_u'), null);
-    assert.equal(byId.has('toolu_b'), mode !== 'require'); if (mode !== 'require') assert.equal(byId.get('toolu_b'), null);
+    assert.equal(byId.get('toolu_ok'), `${HEX}.json`);
+    for (const id of ['toolu_b', 'toolu_u']) { assert.equal(byId.has(id), mode !== 'require'); if (mode !== 'require') assert.equal(byId.get(id), null); }
     // An existing file and a reserved name are refused in every mode, also once the file is gone.
     writeFileSync(f.out('aaaaaaaaaaaaaaaa'), '{}');
     assert.match(reason(f.call(f.ok('aaaaaaaaaaaaaaaa'), 'toolu_e')), /aaaaaaaaaaaaaaaa\.json is taken/);
@@ -143,16 +120,39 @@ for (const mode of ['off', 'warn', 'require']) {
     assert.equal(f.launches().filter((o) => o.meta.launch.out === `${HEX}.json`).length, 1);
   });
 }
+test('folder guard: any other Bash call naming the agy folder is refused in every mode, bound or not, with the Read-tool hint', (t) => {
+  for (const mode of ['off', 'warn', 'require']) {
+    const f = fixture(t, mode); assert.deepEqual(f.call(f.ok()), {});
+    const cases = [`cat ${f.out()}`, `ls ${f.agy}`, `agy -p > ${f.out(HEX2)} > ${f.out()}`, `agy -p "x\n#" --output-format json > ${f.out(HEX2)} > ${f.out()}`,
+      `agy -p a --output-format json > ${f.out()} > ${f.out(HEX2)}; agy -p b > ${f.out()}`, `agy -p x --output-format json > ${f.out(HEX2)} 2> ${f.out()}`, `codex exec "Build T" > ${f.out(HEX2)}`, `echo hi # ${f.agy}`];
+    for (const c of cases) {
+      for (const session of ['s', 'u']) { const r = f.call(c, 'toolu_g', { session_id: session }); assert.equal(denied(r), true, `${mode} ${session} ${c}`); assert.match(reason(r), /Read tool/); }
+    }
+    const real = realpathSync(join(f.agy, '..'));
+    if (real !== resolve(join(f.agy, '..'))) assert.equal(denied(f.call(`cat ${join(real, 'agy', `${HEX}.json`)}`, 'toolu_rp')), true, 'its real path too');
+    assert.equal(f.launches().length, 1, mode);
+  }
+});
+test('the folder guard applies with no session and no plan, through the script too', (t) => {
+  const f = fixture(t); f.run.status = 'closed'; f.run.updated_at = '2026-12-20T11:00:00Z'; saveRun(f.repo, f.run);
+  assert.equal(denied(handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `cat ${f.out()}` }, cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: f.agy })), true);
+  const p = spawnSync(process.execPath, [SCRIPT], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `head ${f.out()}` }, cwd: f.repo }), encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_PROJECT_DIR: f.repo, DELIVERY_AGY_DIR: f.agy } });
+  assert.equal(denied(JSON.parse(p.stdout)), true);
+});
 test('a retracted launch still reserves its name', (t) => {
   const f = fixture(t); f.call(f.ok());
   const [o] = f.launches(); appendObservation(f.repo, { ...o, revision: 1, status: 'retracted' }, { now: NOW });
   assert.equal(f.launches().length, 0); assert.equal(denied(f.call(f.ok(), 'toolu_2')), true);
 });
-test('a descriptive name, a folder outside the agy folder, and relative, ~ or $ paths are breaches', (t) => {
+test('a descriptive name, another folder, a relative, ~ or $ path, dir/./name: breaches or a clash, never tracked', (t) => {
   const f = fixture(t, 'require');
-  for (const out of [join(f.agy, 'review-T.json'), join(f.agy, '0123.json'), `/elsewhere/${HEX}.json`, `out/${HEX}.json`, `~/${HEX}.json`, `$OUT`])
-    assert.equal(denied(f.call(`OUT=${f.out()}; agy -p "Build T" --output-format json > ${out}`, 'toolu_x')), true, out);
+  for (const out of [join(f.agy, 'review-T.json'), join(f.agy, '0123.json'), `/elsewhere/${HEX}.json`, `out/${HEX}.json`, `~/${HEX}.json`, '$OUT'])
+    assert.equal(denied(f.call(`agy -p "Build T" --output-format json > ${out}`, 'toolu_x')), true, out);
   assert.equal(f.launches().length, 0);
+  assert.deepEqual(f.call(f.ok()), {});
+  assert.match(reason(f.call(`agy -p x --output-format json > ${join(f.agy, '.', `${HEX}.json`)}`, 'toolu_4')), /is taken/);
+  assert.deepEqual(f.call(`agy -p x --output-format json > ${join(f.agy, '..', 'agy', `${HEX2}.json`)}`, 'toolu_5'), {});
+  assert.equal(f.launches().find((o) => o.source_record_id.endsWith('toolu_5')).meta.launch.out, `${HEX2}.json`);
 });
 test('budget denial: not undone by the output rule; records no launch and reserves no name', (t) => {
   const f = fixture(t, 'warn'); overBudget(f);
@@ -164,11 +164,10 @@ test('budget denial: not undone by the output rule; records no launch and reserv
 });
 test('two launches in one call: none recorded, one builder-launch-ambiguous diagnostic; require refuses', (t) => {
   const f = fixture(t, 'warn');
-  assert.deepEqual(f.call(`${f.ok()}; ${f.ok(HEX2)}`), {});
+  assert.deepEqual(f.call('agy -p a > /x/1.json; agy -p b > /x/2.json'), {});
   assert.equal(f.launches().length, 0); assert.equal(f.diags('builder-launch-ambiguous').length, 1);
   const g = fixture(t, 'require');
-  assert.match(reason(g.call(`codex exec "Build T"; ${g.ok()}`)), /start one builder per command/);
-  assert.match(reason(g.call(`${g.ok()}; ${g.ok()}`)), /is taken/, 'one name twice in a call is a clash');
+  assert.match(reason(g.call('codex exec "Build T"; agy -p x > /x/1.json')), /start one builder per command/);
 });
 test('a symlinked or group-readable folder: unchecked, recorded with no target, counted untracked', (t) => {
   const f = fixture(t, 'require'), real = join(f.agy, '..', 'real'); mkdirSync(real, { mode: 0o700 }); symlinkSync(real, f.agy);
@@ -212,8 +211,6 @@ test('two parallel hook processes naming one file: one passes, one is refused, o
   assert.deepEqual(results.map(denied).sort(), [false, true]);
   assert.equal(f.launches().length, 1);
 });
-
-// ---------- review fixes ----------
 test('a subagent\'s launch: every verdict first; its own in-run stop records nothing and reserves nothing; an allowed one keeps the warning', (t) => {
   const f = fixture(t, 'warn'), a = overBudget(f);
   const r = f.call(f.ok(HEX, 'Build U'), 'toolu_sub', a.extra);
@@ -224,34 +221,19 @@ test('a subagent\'s launch: every verdict first; its own in-run stop records not
   assert.equal(denied(w), false); assert.match(context(w), /no --output-format json/);
   assert.deepEqual(f.launches().map((o) => [o.source_record_id, o.meta.launch.out]), [['agy-launch:s:toolu_c', null]]);
 });
-test('every write target is checked: a reserved first target, a reserved 2> target, and dir/./name are refused in require mode', (t) => {
-  const f = fixture(t, 'require'); assert.deepEqual(f.call(f.ok()), {});
-  assert.match(reason(f.call(`agy -p x --output-format json > ${f.out()} > ${f.out(HEX2)}`, 'toolu_2')), /0123456789abcdef\.json is taken/);
-  assert.match(reason(f.call(`agy -p x --output-format json > ${f.out(HEX2)} 2> ${f.out()}`, 'toolu_3')), /is taken/);
-  assert.match(reason(f.call(`agy -p x --output-format json > ${join(f.agy, '.', `${HEX}.json`)}`, 'toolu_4')), /is taken/);
-  assert.deepEqual(f.call(`agy -p x --output-format json > ${join(f.agy, '..', 'agy', `${HEX2}.json`)}`, 'toolu_5'), {});
-  assert.equal(f.launches().find((o) => o.source_record_id.endsWith('toolu_5')).meta.launch.out, `${HEX2}.json`, 'the last stdout target is the import target');
-});
-test('parser: a comment hides its redirects; a redirect glued to a word is still a redirect', () => {
-  assert.equal(one('agy -p x --output-format json > /a/x.json # > /a/y.json').out, '/a/x.json');
-  assert.equal(one('agy -p x --output-format json # > /a/x.json').out, false);
-  const g = one('agy -p x --output-format json>/a/x.json');
-  assert.deepEqual([g.outputJson, g.out, g.writes], [true, '/a/x.json', ['/a/x.json']]);
-  assert.deepEqual(one('agy -p x>/a/1.json 2>/a/e.json').writes, ['/a/1.json', '/a/e.json']);
-});
-test('parser: an assignment after || is unknown; options end at --', () => {
-  assert.equal(one('false || OUT=/a/x.json; agy -p x > $OUT').out, null);
-  assert.equal(one('OUT=/a/x.json; agy -p x > $OUT').out, false);
-  assert.deepEqual(builderLaunches('agy -- -p x'), []);
-  assert.deepEqual(codexLaunch('codex exec -- -C /p/wt').dirs, [], 'no option after --');
-  assert.equal(codexLaunch('codex exec -- -C /p/wt').prompt, '-C');
+test('a subagent whose budget evidence cannot be read: one diagnostic, the call runs, and its name is reserved first', (t) => {
+  const f = fixture(t);
+  const r = f.call(f.ok(), 'toolu_n', { agent_id: 'ghost', agent_type: 'js-dev', transcript_path: join(f.repo, 'missing.jsonl') });
+  assert.deepEqual(r, {}); assert.equal(f.diags('budget-check-unavailable').length, 1);
+  assert.deepEqual(f.launches().map((o) => o.meta.launch.out), [`${HEX}.json`]);
+  assert.equal(denied(f.call(f.ok(), 'toolu_n2')), true);
 });
 test('a busy ledger: a launch with a name to reserve is refused with "run the command again"; one without fails open', (t) => {
   const f = fixture(t), lock = join(f.d, '.lock'); mkdirSync(lock);
   const busy = { tries: 1, sleep: () => {} };
   const call = (command, id) => handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: id, tool_input: { command }, session_id: 's', cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: f.agy, lockRetry: busy });
   assert.match(reason(call(f.ok(), 'toolu_1')), /could not be reserved.*Run the command again/);
-  assert.deepEqual(call('agy -p "Build T" --output-format json > $(mktemp)', 'toolu_2'), {});
+  assert.equal(denied(call('agy -p "Build T" --output-format json > $(mktemp)', 'toolu_2')), false);
   rmSync(lock, { recursive: true }); assert.equal(f.launches().length, 0);
 });
 test('an output folder path that is a regular file: unchecked, recorded untracked, and the budget check still runs', (t) => {
@@ -261,10 +243,14 @@ test('an output folder path that is a regular file: unchecked, recorded untracke
   overBudget(f);
   assert.match(reason(f.call(f.ok(), 'toolu_2')), /T: task cost USD 9\.01/);
 });
-test('an output folder inside a git work tree is unchecked: the hook records the run untracked and never makes the folder', (t) => {
-  const f = fixture(t), tree = join(f.agy, '..', 'tree'); mkdirSync(join(tree, '.git'), { recursive: true });
-  const inside = join(tree, 'deep', 'agy');
-  const r = handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: `agy -p "Build T" --output-format json > ${join(inside, `${HEX}.json`)}` }, session_id: 's', cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: inside });
-  assert.deepEqual(r, {}); assert.equal(existsSync(inside), false);
-  assert.match(f.diags('agy-output-unchecked')[0].detail, /git work tree/); assert.equal(f.launches()[0].meta.launch.out, null);
+test('an output folder inside a git work tree is refused in every mode, bound or not, and never made', (t) => {
+  for (const mode of ['off', 'warn']) {
+    const f = fixture(t, mode), tree = join(f.agy, '..', 'tree'); mkdirSync(join(tree, '.git'), { recursive: true });
+    const inside = join(tree, 'deep', 'agy');
+    for (const session of ['s', 'u']) {
+      const r = handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: `agy -p "Build T" --output-format json > ${join(inside, `${HEX}.json`)}` }, session_id: session, cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: inside });
+      assert.equal(denied(r), true, `${mode} ${session}`); assert.match(reason(r), /inside a git work tree/);
+    }
+    assert.equal(existsSync(inside), false); assert.equal(f.launches().length, 0);
+  }
 });

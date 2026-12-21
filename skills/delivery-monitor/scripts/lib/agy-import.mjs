@@ -42,8 +42,9 @@ const workTreeOf = (p) => { for (let d = physical(p); ; d = dirname(d)) { if (ex
 /** Why the folder cannot hold agy output, or null: it must be outside every git work tree (checked on its physical path, before
  * anything is made), a real directory (not a symlink) owned by the current user with no group or other permissions. `create`: an
  * absent folder is made with mode 0700. */
+export const IN_WORK_TREE = 'folder inside a git work tree';
 export function agyDirProblem(dir, { create = false } = {}) {
-  if (workTreeOf(dir)) return 'folder inside a git work tree';
+  if (workTreeOf(dir)) return IN_WORK_TREE;
   let st;
   try { st = lstatSync(dir); } catch (e) {
     if (e.code !== 'ENOENT') return `folder unreadable (${e.code})`;
