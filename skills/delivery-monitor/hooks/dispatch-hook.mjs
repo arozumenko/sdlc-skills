@@ -260,11 +260,17 @@ export function noteEffort(repo, payload) {
   mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(effortNote(repo, payload.session_id, payload.tool_use_id), effort);
 }
 const readEffort = (path) => { try { return effortOf(readFileSync(path, 'utf8')); } catch { return null; } };
-export const EFFORT_NOTE_MAX_AGE_MS = 24 * 3600_000;
-/** Notes of calls that never started a run (cancelled, or refused by another hook) expire after a day; swept at a stop, not per tool call. */
+/** The note a stop could not yet store (its lock retries ran out), for `backfill --transcripts`: `{ path, effort }` or null. */
+export const keptEffort = (repo, session, toolUseId) => { if (typeof toolUseId !== 'string' || !toolUseId) return null; const path = effortNote(repo, session, toolUseId), effort = readEffort(path); return effort ? { path, effort } : null; };
+export const EFFORT_NOTE_MAX_AGE_MS = 7 * 86400_000, EFFORT_SWEEP_MAX = 50;
+/** Notes of calls that never started a run (cancelled, or refused by another hook) expire after a week; a stop checks at most
+ * `EFFORT_SWEEP_MAX` of them, from a start that moves with the clock, so every note is reached over successive stops. */
 export function sweepEffortNotes(repo, now = Date.now()) {
-  let names = []; try { names = readdirSync(deliveryDir(repo)).filter((n) => n.startsWith('.pending-effort-')); } catch { return; }
-  for (const n of names) { const p = join(deliveryDir(repo), n); try { if (now - statSync(p).mtimeMs > EFFORT_NOTE_MAX_AGE_MS) rmSync(p, { force: true }); } catch { /* gone already */ } }
+  let names = []; try { names = readdirSync(deliveryDir(repo)).filter((n) => n.startsWith('.pending-effort-')).sort(); } catch { return; }
+  const from = names.length ? Math.floor(now / 1000) % names.length : 0;
+  for (const n of [...names.slice(from), ...names.slice(0, from)].slice(0, EFFORT_SWEEP_MAX)) {
+    const p = join(deliveryDir(repo), n); try { if (now - statSync(p).mtimeMs > EFFORT_NOTE_MAX_AGE_MS) rmSync(p, { force: true }); } catch { /* gone already */ }
+  }
 }
 
 function handleStopUnsafe(payload, { repo, now = Date.now(), lockRetry } = {}) {

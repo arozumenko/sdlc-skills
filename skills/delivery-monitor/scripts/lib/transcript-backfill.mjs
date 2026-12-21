@@ -1,8 +1,8 @@
 // STDLIB ONLY. Recover dispatch evidence from local Claude transcripts; never derives ledger observations.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { parseTranscript } from '../../hooks/dispatch-hook.mjs';
+import { keptEffort, parseTranscript } from '../../hooks/dispatch-hook.mjs';
 import { cliError, resolveOwnerRepo } from './paths.mjs';
 import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript } from './dispatches.mjs';
 
@@ -113,9 +113,12 @@ export function backfillTranscripts(repo, { since = null, dryRun = false, env = 
     try {
     const input = inv.results.get(child.key)?.input ?? {};
     const description = [...new Set([child.meta.description, input.description].filter((text) => typeof text === 'string' && text.length))].join('\n');
-    const snapshot = snapshotFromTranscript(child.parsed, { session: child.session, agent_id: child.agent, agent_type: child.meta.agentType || input.subagent_type || null, description, capture: 'transcript-backfill', repo: inv.owner, now });
+    // An effort note the stop hook kept (its capture failed) is stored now, and removed once the snapshot is.
+    const kept = keptEffort(inv.owner, child.session, child.meta.toolUseId);
+    const snapshot = snapshotFromTranscript(kept ? { ...child.parsed, effort: kept.effort } : child.parsed, { session: child.session, agent_id: child.agent, agent_type: child.meta.agentType || input.subagent_type || null, description, capture: 'transcript-backfill', repo: inv.owner, now });
     const outcome = ingestDispatch(inv.owner, snapshot, {index, dryRun}).result;
     counts[outcome]++;
+    if (kept && !dryRun) rmSync(kept.path, { force: true });
     } catch(e) { counts.failed++; stderr.write(`BACKFILL failed ${child.path}: ${e.message}\n`); }
   }
   return counts;

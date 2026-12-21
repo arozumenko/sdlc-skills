@@ -478,12 +478,18 @@ test('effort: two outstanding dispatches stopped in reverse order under a busy l
   assert.deepEqual(effortNotes(repo), []);
 });
 
-test('effort: a stop sweeps notes older than a day (calls that never started a run) and keeps newer ones', () => {
-  const repo = setup(), d = deliveryDir(repo), old = join(d, '.pending-effort-old'), fresh = join(d, '.pending-effort-fresh');
-  writeFileSync(old, 'high'); writeFileSync(fresh, 'low');
-  utimesSync(old, new Date(NOW - 25 * 3600_000), new Date(NOW - 25 * 3600_000)); utimesSync(fresh, new Date(NOW - 3600_000), new Date(NOW - 3600_000));
+test('effort: a stop sweeps notes older than a week, at most 50 per stop, and keeps newer ones', () => {
+  const repo = setup(), d = deliveryDir(repo), age = (path, days) => utimesSync(path, new Date(NOW - days * 86400_000), new Date(NOW - days * 86400_000));
+  const write = (name, days) => { const p = join(d, `.pending-effort-${name}`); writeFileSync(p, 'high'); age(p, days); };
+  write('running', 6); write('stale', 8);
   handleStop(payload(transcripts()), { repo, now: NOW });
-  assert.deepEqual(effortNotes(repo), ['.pending-effort-fresh']);
+  assert.deepEqual(effortNotes(repo), ['.pending-effort-running'], 'an agent may still run after a day');
+  rmSync(join(d, '.pending-effort-running'));
+  for (let i = 0; i < 60; i++) write(`old-${String(i).padStart(2, '0')}`, 8);
+  handleStop(payload(transcripts({ agentId: 'agent-2' }), { agent_id: 'agent-2' }), { repo, now: NOW });
+  assert.equal(effortNotes(repo).length, 10, 'one stop checks 50 notes');
+  handleStop(payload(transcripts({ agentId: 'agent-3' }), { agent_id: 'agent-3' }), { repo, now: NOW });
+  assert.deepEqual(effortNotes(repo), [], 'the next stop reaches the rest');
 });
 
 // A capture that fails must leave a trace: with none, a lost dispatch reads as no spend.

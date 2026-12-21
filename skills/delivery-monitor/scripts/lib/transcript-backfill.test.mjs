@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readDispatches, reduce, gap, tombstone } from './dispatches.mjs';
-import { deliveryDir } from './paths.mjs';
+import { deliveryDir, sha256 } from './paths.mjs';
 import { handleStop } from '../../hooks/dispatch-hook.mjs';
 const recovery = await import('./transcript-backfill.mjs').catch(() => ({}));
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'transcript-backfill-')));
@@ -136,4 +136,11 @@ test('two children claiming one key are both unidentified, never merged or doubl
  const out = backfill(f.repo, { env: f.env });
  assert.equal(out.unidentified, 2);
  assert.deepEqual([...reduce(readDispatches(f.repo)).keys()], []);
+});
+test('an effort note the stop hook kept is stored by backfill and removed after the capture; a dry run keeps it', () => {
+ const backfill = api('backfillTranscripts'), f = fixture(); child(f, 'a1', { meta: { agentType: 'js-dev', toolUseId: 'toolu_k' } });
+ mkdirSync(deliveryDir(f.repo), { recursive: true }); const note = join(deliveryDir(f.repo), `.pending-effort-${sha256('s1:toolu_k')}`); writeFileSync(note, 'high');
+ backfill(f.repo, { env: f.env, dryRun: true }); assert.equal(existsSync(note), true);
+ assert.equal(backfill(f.repo, { env: f.env }).ingested, 1);
+ assert.equal(reduce(readDispatches(f.repo)).get('claude:s1:a1').effort, 'high'); assert.equal(existsSync(note), false);
 });
