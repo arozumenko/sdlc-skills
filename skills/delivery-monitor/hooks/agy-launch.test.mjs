@@ -150,10 +150,59 @@ test('a descriptive name, another folder, a relative, ~ or $ path, dir/./name: b
     assert.equal(denied(f.call(`agy -p "Build T" --output-format json > ${out}`, 'toolu_x')), true, out);
   assert.equal(f.launches().length, 0);
   assert.deepEqual(f.call(f.ok()), {});
-  assert.match(reason(f.call(`agy -p x --output-format json > ${join(f.agy, '.', `${HEX}.json`)}`, 'toolu_4')), /is taken/);
-  assert.deepEqual(f.call(`agy -p x --output-format json > ${join(f.agy, '..', 'agy', `${HEX2}.json`)}`, 'toolu_5'), {});
-  assert.equal(f.launches().find((o) => o.source_record_id.endsWith('toolu_5')).meta.launch.out, `${HEX2}.json`);
+  assert.equal(denied(f.call(`agy -p x --output-format json > ${f.agy}/./${HEX}.json`, 'toolu_4')), true);
+  assert.equal(denied(f.call(`agy -p x --output-format json > ${f.agy}/../agy/${HEX2}.json`, 'toolu_5')), true);
+  assert.equal(f.launches().length, 1);
 });
+
+// ---------- final review round ----------
+test('shape: any redirect operator besides the one final `>` is not the shape, 2> with or without a space included', () => {
+  for (const c of ['agy -p x --output-format json 2> /a/x.json', 'agy -p x --output-format json 2>/a/x.json', 'agy -p x --output-format json &> /a/x.json',
+    'agy -p x --output-format json >> /a/x.json', 'agy -p x --output-format json < /a/in > /a/x.json', 'agy -p x --output-format json 1> /a/x.json', 'agy -p x --output-format json>/a/x.json'])
+    assert.equal(builderLaunches(c)[0]?.trackable ?? false, false, c);
+  assert.equal(one('agy -p x --output-format json 2 > /a/x.json').out, '/a/x.json', 'a word 2 then a spaced > is still stdout');
+});
+test('shape: a . or .. segment anywhere in the output path is not the shape', () => {
+  for (const out of ['/a/./x.json', '/a/../a/x.json', '/./a/x.json', '/a/b/..x/../x.json']) assert.equal(builderLaunches(`agy -p x --output-format json > ${out}`)[0].trackable, false, out);
+  assert.equal(one('agy -p x --output-format json > /a/..x/x.json').trackable, true, 'a name that starts with dots is fine');
+});
+test('a folder reached through a symlinked parent and ..: not the shape, so the guard refuses it and nothing is reserved', (t) => {
+  const f = fixture(t, 'off'), elsewhere = mkdtempSync(join(tmpdir(), 'dm-agy-else-')); t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  mkdirSync(f.agy, { mode: 0o700 }); symlinkSync(elsewhere, join(f.agy, 'link'));
+  assert.equal(denied(f.call(`agy -p x --output-format json > ${f.agy}/link/../${HEX}.json`)), true);
+  assert.equal(f.launches().length, 0);
+});
+test('budget: pre-dispatch costing that throws still runs the subagent\'s own check, and the other way round', (t) => {
+  const f = fixture(t), a = overBudget(f);
+  assert.equal(denied(f.call(f.ok(HEX, 'Build U'), 'toolu_1', a.extra)), true, 'the in-run check stops the subagent and caches that');
+  // Task costing (pre-dispatch) reads the dispatch store; the cached in-run check does not.
+  const store = readdirSync(f.d).filter((n) => n.startsWith('dispatches-')).map((n) => join(f.d, n)); for (const p of store) chmodSync(p, 0o000);
+  const r = f.call(f.ok(HEX, 'Build T'), 'toolu_2', a.extra);
+  for (const p of store) chmodSync(p, 0o600);
+  assert.equal(f.diags('budget-check-unavailable').length, 1, 'pre-dispatch failed open on record');
+  assert.equal(denied(r), true, 'the in-run stop still applies'); assert.equal(f.launches().length, 0);
+  const g = fixture(t), b = overBudget(g);
+  const s = g.call(g.ok(HEX, 'Build U'), 'toolu_1', { ...b.extra, transcript_path: join(g.repo, 'missing.jsonl') });
+  assert.deepEqual(s, {}); assert.equal(g.diags('budget-check-unavailable').length, 1);
+  assert.match(reason(g.call(g.ok(HEX2, 'Build T'), 'toolu_2', { ...b.extra, transcript_path: join(g.repo, 'missing.jsonl') })), /T: task cost USD 9\.01/, 'pre-dispatch still stops when the in-run check cannot run');
+});
+test('an unreadable reservation ledger: an existing file is still refused as taken; otherwise the call is refused with retry', (t) => {
+  const f = fixture(t, 'off'); mkdirSync(f.agy, { mode: 0o700 }); writeFileSync(f.out(), '{}');
+  writeFileSync(join(f.d, 'events-x.jsonl'), ''); chmodSync(join(f.d, 'events-x.jsonl'), 0o000);
+  assert.match(reason(f.call(f.ok())), /is taken/);
+  assert.match(reason(f.call(f.ok(HEX2), 'toolu_2')), /could not be reserved: the delivery ledger could not be read\. Run the command again/);
+  chmodSync(join(f.d, 'events-x.jsonl'), 0o600);
+});
+test('folder guard: whole path segments only; ~/, $HOME/ and ${HOME}/ spellings under home are caught', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dm-agy-home-')), was = process.env.HOME; t.after(() => { process.env.HOME = was; rmSync(home, { recursive: true, force: true }); });
+  process.env.HOME = home;
+  const f = fixture(t), dir = join(home, '.cache', 'delivery-monitor', 'agy'); mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const call = (command) => handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_g', tool_input: { command }, session_id: 'u', cwd: f.repo }, { repo: f.repo, now: NOW, agyDir: dir });
+  for (const c of ['cat ~/.cache/delivery-monitor/agy/x.json', 'ls $HOME/.cache/delivery-monitor/agy', 'cat "${HOME}/.cache/delivery-monitor/agy/x.json"', `ls ${dir}`, `ls '${dir}'`, `ls ${dir} -l`])
+    assert.equal(denied(call(c)), true, c);
+  for (const c of [`ls ${dir}-backup`, 'ls ~/.cache/delivery-monitor/agy-backup/x', `cat ${dir}x.json`]) assert.equal(denied(call(c)), false, c);
+});
+
 test('budget denial: not undone by the output rule; records no launch and reserves no name', (t) => {
   const f = fixture(t, 'warn'); overBudget(f);
   const r = f.call(f.ok());

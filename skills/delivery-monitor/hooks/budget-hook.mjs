@@ -2,7 +2,7 @@
 // Synchronous Claude PreToolUse: pre-dispatch and subagent tool calls. No decision on any unavailable input.
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The hook is wired with matcher `*`: it starts for every tool call of every session. Only an Agent/Task dispatch, a builder
@@ -52,14 +52,15 @@ function withoutHeredocs(command) {
 const PRINT = /^(?:--print|-p|--prompt)(?:=|$)/;
 const SAFE = '[A-Za-z0-9_./:=@+,%-]+';
 const STRICT_WORD = new RegExp(String.raw`"\$\(cat ([A-Za-z0-9_./-]+)\)"|"([^"$\`\\]*)"|'([^']*)'|(${SAFE})`, 'y');
-const STRICT = /^(?:umask 077[ \t]*(?:;|&&)[ \t]*)?agy[ \t]+([\s\S]*?)[ \t]*>[ \t]*(\/[A-Za-z0-9_./-]+\.json)$/;
+const STRICT = /^(?:umask 077[ \t]*(?:;|&&)[ \t]*)?agy[ \t]+([\s\S]*?)[ \t]+>[ \t]*(\/[A-Za-z0-9_./-]+\.json)$/;
 /** The one agy launch shape the hook tracks: optional `umask 077;` (or `&&`), then `agy` with words that are flags, flag values or one
  * quoted prompt (`"$(cat <literal path>)"` allowed), and exactly one redirect, `> /literal/absolute/path.json`, as the last word.
- * No other redirect, `#`, `$`, separator or newline outside the quoted prompt. `{ prompt, model, outputJson, out }` (`prompt` null
+ * The `>` follows a space (so `2>` is no stdout redirect) and the path has no `.` or `..` segment. No other redirect, `#`, `$`,
+ * separator or newline outside the quoted prompt. `{ prompt, model, outputJson, out }` (`prompt` null
  * when it is read from a file), else null. */
 function strictAgy(command) {
   const m = STRICT.exec(command.trim());
-  if (!m) return null;
+  if (!m || m[2].split('/').some((s) => s === '.' || s === '..')) return null;
   const body = m[1], words = [];
   for (let i = 0; i < body.length;) {
     STRICT_WORD.lastIndex = i;
@@ -143,11 +144,17 @@ const concernsBudget = (payload, dir = null) => Boolean((!payload?.host || paylo
 /** The agy output folder as `DELIVERY_AGY_DIR` or the default names it; `defaultAgyDir`, repeated here: importing it would load the
  * engine before the guard. */
 const agyFolder = (env = process.env) => (env.DELIVERY_AGY_DIR ? resolve(env.DELIVERY_AGY_DIR) : join(homedir(), '.cache', 'delivery-monitor', 'agy'));
-/** Whether a Bash call's raw text names the agy output folder, as configured or as its real path. No parsing. */
+const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Whether a Bash call's raw text names the agy output folder as a whole path (followed by `/`, a quote, whitespace or the end): as
+ * configured, as its real path, and as `~/…`, `$HOME/…` or `${HOME}/…` when it is under the home folder. No parsing. */
 function namesFolder(payload, dir) {
   if (payload?.tool_name !== 'Bash' || typeof payload.tool_input?.command !== 'string') return false;
-  const names = [resolve(dir)]; try { names.push(realpathSync(dir)); } catch { /* not there yet */ }
-  return names.some((n) => payload.tool_input.command.includes(n));
+  const paths = [...new Set([resolve(dir), real(dir)].filter(Boolean))], names = [...paths];
+  for (const home of new Set([homedir(), real(homedir())].filter(Boolean))) {
+    for (const p of paths) if (p.startsWith(`${home}/`)) { const rest = p.slice(home.length); names.push(`~${rest}`, `$HOME${rest}`, `\${HOME}${rest}`); }
+  }
+  return names.some((n) => new RegExp(`${escape(n)}(?=[/"'\\s]|$)`).test(payload.tool_input.command));
 }
 const GUARD_TEXT = 'This command names the agy output folder but is not a trackable agy launch. Only `umask 077; agy --print "…" --model <id> --output-format json > <folder>/<hex>.json` may name it; read an agy reply with the Read tool, not through Bash.';
 
@@ -173,22 +180,28 @@ const dirId = (p) => { try { return realpathSync(p); } catch { return resolve(p)
 const present = (dir, name) => { try { lstatSync(join(dir, name)); return true; } catch (e) { return e.code === 'ENOENT' ? false : e.code ?? 'unreadable'; } };
 const agyShape = (dir) => `start agy as: umask 077; agy --print "$(cat brief.md)" --model <id> --output-format json > ${join(resolve(dir), '<16 to 64 random hex characters>.json')}`;
 const clashText = (name) => `agy output ${name} is taken: an earlier launch reserved it or the file exists. Pick a new random name (16 to 64 hex characters).`;
-const inFolder = (out, dir) => dirId(dirname(normalize(out))) === dirId(dir);
+const inFolder = (out, dir) => dirId(dirname(out)) === dirId(dir);
 /** A known clash, for a trackable agy launch into the agy folder: a name an earlier launch reserved (active or retracted) or a file
  * that exists; or a folder inside a git work tree. Checked before anything that could allow the call, for bound and unbound
  * sessions in every planLink mode. A name the file system cannot check is no clash: the output rule finds it. */
 function agyClash(repo, launch, dir) {
   if (!launch?.trackable || !inFolder(launch.out, dir)) return null;
   if (agyDirProblem(dir) === IN_WORK_TREE) return `agy output folder ${resolve(dir)} is inside a git work tree: set DELIVERY_AGY_DIR to a folder outside every repo.`;
-  const name = basename(normalize(launch.out));
-  return reservedAgyNames(repo).has(name) || present(dir, name) === true ? clashText(name) : null;
+  const name = basename(launch.out);
+  if (present(dir, name) === true) return clashText(name);
+  return reserved(repo, name) ? clashText(name) : null;
+}
+const retryText = (name, why) => `agy output ${name} could not be reserved: ${why}. Run the command again.`;
+/** Whether an earlier launch reserved the name; a ledger that cannot be read leaves the name unreservable: the call is refused. */
+function reserved(repo, name) {
+  try { return reservedAgyNames(repo).has(name); } catch (e) { if (e?.code === 'LOCK-BUSY') throw e; const x = new Error(String(e.message)); x.unreservable = retryText(name, 'the delivery ledger could not be read'); throw x; }
 }
 /** The agy output rule: `{ name }` (a proven JSON output into an opaque file name in the agy folder, the import target), `{ breach }`
  * or `{ unknown }` (a field the parser cannot read, or a folder or file the file system cannot check). */
 function agyOutputCheck(l, dir) {
   if (!l.trackable) return { breach: 'not the one agy launch shape the hook can track' };
   if (!l.outputJson) return { breach: 'no --output-format json' };
-  const out = normalize(l.out);
+  const out = l.out;
   if (!inFolder(out, dir)) return { breach: 'the output file must be in the agy output folder' };
   if (!AGY_NAME.test(basename(out))) return { breach: 'the output file name must be 16 to 64 random hex characters and .json' };
   let problem; try { problem = agyDirProblem(dir, { create: true }); } catch (e) { problem = `folder unusable (${e.code ?? e.message})`; }
@@ -212,28 +225,31 @@ function agyLaunch(repo, payload, run, launch, { dir, now, lockRetry, inputs, sl
   const hold = () => withLock(repo, () => {
     let name = check.name ?? null;
     if (name) {
-      if (reservedAgyNames(repo).has(name)) return decision(clashText(name));
       const there = present(dir, name);
       if (there === true) return decision(clashText(name));
+      if (reserved(repo, name)) return decision(clashText(name));
       if (there) { diagnose(repo, slug(), 'agy-output-unchecked', payload, `output file unreadable (${there})`, now); name = null; }
     }
-    // The budget fails open, on record, when its evidence cannot be read; the name is still reserved before the call is allowed.
-    try {
-      if (budgetedItem(task)) {
-        const cost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
-        if (!Number.isFinite(cost) || cost < 0) throw new Error('invalid task cost');
-        const result = recordBudget(repo, { run, item: task, cost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
-        if (result.stopped) return decision(result.reason);
-      }
-      if (after) { const r = after(); if (denies(r)) return r; }
-    } catch (e) { if (e?.code === 'LOCK-BUSY') throw e; diagnose(repo, slug(), 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); }
+    // Each budget check fails open, on record, when its evidence cannot be read, without skipping the other; the name is still
+    // reserved before the call is allowed.
+    const failOpen = (check) => { try { return check(); } catch (e) { if (e?.code === 'LOCK-BUSY') throw e; diagnose(repo, slug(), 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); return {}; } };
+    const pre = failOpen(() => {
+      if (!budgetedItem(task)) return {};
+      const cost = taskCosts(repo, { resolved: inputs().resolved }).tasks.get(taskKey(run.run, task.item_id))?.cost_usd ?? 0;
+      if (!Number.isFinite(cost) || cost < 0) throw new Error('invalid task cost');
+      const result = recordBudget(repo, { run, item: task, cost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now });
+      return result.stopped ? decision(result.reason) : {};
+    });
+    if (denies(pre)) return pre;
+    if (after) { const r = failOpen(after); if (denies(r)) return r; }
     recordLaunch(repo, { cli: 'agy', run, item: task ?? run.items.find((i) => i.level === 'campaign') ?? null, session: payload.session_id, toolUseId: payload.tool_use_id, agentId: payload.agent_id ?? null,
       cwd: launchCwd(payload, launch), stage, model: agyModel(launch.model), out: name, now });
     return warn;
   });
   // A parallel launch holds the lock through its budget check: wait up to 2 s.
   try { return retryBusy(hold, { tries: 50, ...lockRetry }); } catch (e) {
-    if (e?.code === 'LOCK-BUSY' && check.name) return decision(`agy output ${check.name} could not be reserved: the delivery ledger stayed busy. Run the command again.`);
+    if (e?.unreservable) return decision(e.unreservable);
+    if (e?.code === 'LOCK-BUSY' && check.name) return decision(retryText(check.name, 'the delivery ledger stayed busy'));
     throw e;
   }
 }
@@ -255,7 +271,7 @@ function budgetVerdict(payload, { repo, now = Date.now(), lockRetry, agyDir } = 
   let slug;
   try {
     repo ??= ownerRepo(payload, process.env);
-    const clash = agyClash(repo, launch, dir);
+    let clash; try { clash = agyClash(repo, launch, dir); } catch (e) { if (!e?.unreservable) throw e; clash = e.unreservable; }
     if (clash) return decision(clash);
     const runs = budgetRuns(repo);
     if (!runs.some(r => r.status === 'open')) return {};
