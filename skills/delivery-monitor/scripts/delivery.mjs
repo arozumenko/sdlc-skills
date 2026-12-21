@@ -27,6 +27,7 @@ import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
 import { defaultCodexDir, importCodex } from './lib/codex-import.mjs';
+import { renderRuns, runsReport } from './lib/runs.mjs';
 
 export const SKILL_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI_EVENTS = ['dispatched', 'done', 'cancelled', 'blocked', 'unblocked', 'reopened', 'review_requested', 'review_returned', 'review_approved', 'first_commit', 'defect_found', 'defect_fixed'];
@@ -560,6 +561,7 @@ function cmdReport(repo, p, io, now) {
   if (f.json && f.html) throw cliError('USAGE', '--json and --html are exclusive');
   const outFlag = f.out != null ? requireValue(f, 'out') : null;
   const write = (text) => { if (outFlag) { const outPath = resolve(repo, outFlag); writeFileSync(outPath, text); out(io, `REPORT ${outPath}`); } else io.stdout.write(text); };
+  if (f.runs) return cmdReportRuns(repo, f, io, now, write);
   if (f['from-json'] != null) {
     const fromJsonFlag = requireValue(f, 'from-json');
     if (f.json) throw cliError('USAGE', '--from-json re-renders; nothing to do with --json');
@@ -574,6 +576,18 @@ function cmdReport(repo, p, io, now) {
   const planFlag = f.plan != null ? requireValue(f, 'plan') : null;
   const doc = assemble(repo, { plans: planFlag ? String(planFlag).split(',') : null, since: f.since ?? null, until: f.until ?? null, cutoff: f.cutoff ?? null, now, estimateBase: f['latest-estimate'] ? 'latest' : 'original', filters: { level: f.level ?? null, class: f.class ?? null } });
   write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : (f.html ? renderHtml(doc) : renderMarkdown(doc)));
+  return 0;
+}
+/** `report --runs [--since <iso>] [--json] [--out <f>] [--codex-dir <dir>]`: one row per sub-agent dispatch or Codex run. Imports
+ * Codex runs first, as `--assess` does; an import failure is a note, not an error. */
+function cmdReportRuns(repo, f, io, now, write) {
+  for (const k of ['html', 'from-json', 'plan', 'until', 'cutoff', 'level', 'class', 'latest-estimate']) if (f[k] != null) throw cliError('USAGE', `--runs takes --since, --json, --out and --codex-dir; --${k} does not apply`);
+  const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
+  const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
+  let codex_import;
+  try { codex_import = importCodex(repo, { codexDir, now, since }); } catch (e) { codex_import = { error: String(e.message).split('\n')[0] }; }
+  const doc = { ...runsReport(repo, { since, now }), codex_import };
+  write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : renderRuns(doc));
   return 0;
 }
 /** `report --assess --since <iso> --until <iso> [--declared <file>] [--prs-json <file>] [--default-branch <b>] [--codex-dir <dir>]`:

@@ -40,6 +40,9 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs report --html --out de
 # EPAM Level 4 evidence (R1–R10, A1–A7) in Markdown, period at most one month; R4–R6, A1, A3–A7 come from --declared;
 # imports Codex runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
+# One row per sub-agent dispatch or Codex run: model, effort, wall time, tokens, cost, the task's fix rounds;
+# imports Codex runs first
+node .claude/skills/delivery-monitor/scripts/delivery.mjs report --runs [--since <iso>] [--json]
 ```
 
 Contracts: `references/event-model.md`, `references/plan-block.md`, `references/metrics.md`, `references/spike-1.md`.

@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, realpathSync, rmSync, utimesSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyStage, crossedTasks, resolveRefs, handleStop, ownerRepo, parseTranscript, findChildTranscript } from './dispatch-hook.mjs';
+import { handleBudget } from './budget-hook.mjs';
+import { readDispatches, reduce } from '../scripts/lib/dispatches.mjs';
 import { loadRun, saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
@@ -436,6 +438,58 @@ test('handleStop: deletes that agent\'s .pending-budget file and leaves other ag
   writeFileSync(mine, '{}'); writeFileSync(other, '{}');
   handleStop(payload(t), { repo, now: NOW });
   assert.equal(existsSync(mine), false, 'own cursor removed'); assert.equal(existsSync(other), true, 'other agent cursor kept');
+});
+
+/** An Agent call with `effort` (or none) allowed by PreToolUse; its transcript and metadata are written, the stop is left to the test. */
+const started = (repo, agentId, toolUseId, effort) => {
+  const t = transcripts({ agentId });
+  writeFileSync(t.child.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'js-dev', description: 'Implement TASK-023 build-report core', toolUseId }));
+  handleBudget({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: toolUseId, session_id: 'sess-1', cwd: repo,
+    tool_input: { description: 'Implement TASK-023', prompt: 'Implement TASK-023.', subagent_type: 'js-dev', ...(effort ? { effort } : {}) } }, { repo, now: NOW });
+  return t;
+};
+const effortNotes = (repo) => readdirSync(deliveryDir(repo)).filter((f) => f.startsWith('.pending-effort-'));
+
+test('effort: an Agent call\'s stated effort reaches the dispatched observation and the stored run; unstated stays null', () => {
+  const repo = setup();
+  handleStop(payload(started(repo, 'agent-1', 'toolu_1', 'high'), { agent_id: 'agent-1' }), { repo, now: NOW });
+  handleStop(payload(started(repo, 'agent-2', 'toolu_2', null), { agent_id: 'agent-2' }), { repo, now: NOW });
+  const dispatched = (agentId) => resolveObservations(repo).active.find((o) => o.event === 'dispatched' && o.agentId === agentId);
+  assert.equal(dispatched('agent-1').meta.effort, 'high'); assert.equal('effort' in dispatched('agent-2').meta, false);
+  const stored = reduce(readDispatches(repo));
+  assert.equal(stored.get('claude:sess-1:agent-1').effort, 'high'); assert.equal(stored.get('claude:sess-1:agent-2').effort, null);
+  assert.deepEqual(effortNotes(repo), [], 'the note is removed once the run is recorded');
+});
+
+test('effort: two outstanding dispatches stopped in reverse order under a busy lock each keep their own; a failed capture keeps its note', () => {
+  const repo = setup(), lock = join(deliveryDir(repo), '.lock');
+  const t1 = started(repo, 'agent-1', 'toolu_1', 'high'), t2 = started(repo, 'agent-2', 'toolu_2', 'low');
+  assert.equal(effortNotes(repo).length, 2);
+  mkdirSync(lock); let waits = 0;
+  handleStop(payload(t2, { agent_id: 'agent-2' }), { repo, now: NOW, lockRetry: { sleep: () => { if (++waits === 2) rmSync(lock, { recursive: true }); } } });
+  assert.equal(reduce(readDispatches(repo)).get('claude:sess-1:agent-2').effort, 'low', 'captured on a retry');
+  mkdirSync(lock);
+  handleStop(payload(t1, { agent_id: 'agent-1' }), { repo, now: NOW, lockRetry: { sleep: () => {} } });
+  assert.equal(reduce(readDispatches(repo)).has('claude:sess-1:agent-1'), false);
+  assert.equal(effortNotes(repo).length, 1, 'the lock never freed: the note is kept for the next stop');
+  rmSync(lock, { recursive: true });
+  handleStop(payload(t1, { agent_id: 'agent-1' }), { repo, now: NOW });
+  assert.equal(reduce(readDispatches(repo)).get('claude:sess-1:agent-1').effort, 'high');
+  assert.deepEqual(effortNotes(repo), []);
+});
+
+test('effort: a stop sweeps notes older than a week, at most 50 per stop, and keeps newer ones', () => {
+  const repo = setup(), d = deliveryDir(repo), age = (path, days) => utimesSync(path, new Date(NOW - days * 86400_000), new Date(NOW - days * 86400_000));
+  const write = (name, days) => { const p = join(d, `.pending-effort-${name}`); writeFileSync(p, 'high'); age(p, days); };
+  write('running', 6); write('stale', 8);
+  handleStop(payload(transcripts()), { repo, now: NOW });
+  assert.deepEqual(effortNotes(repo), ['.pending-effort-running'], 'an agent may still run after a day');
+  rmSync(join(d, '.pending-effort-running'));
+  for (let i = 0; i < 60; i++) write(`old-${String(i).padStart(2, '0')}`, 8);
+  handleStop(payload(transcripts({ agentId: 'agent-2' }), { agent_id: 'agent-2' }), { repo, now: NOW });
+  assert.equal(effortNotes(repo).length, 10, 'one stop checks 50 notes');
+  handleStop(payload(transcripts({ agentId: 'agent-3' }), { agent_id: 'agent-3' }), { repo, now: NOW });
+  assert.deepEqual(effortNotes(repo), [], 'the next stop reaches the rest');
 });
 
 // A capture that fails must leave a trace: with none, a lost dispatch reads as no spend.

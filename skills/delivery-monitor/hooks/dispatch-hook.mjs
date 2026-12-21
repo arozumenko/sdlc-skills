@@ -2,7 +2,7 @@
 // STDLIB ONLY. Claude SubagentStop → dispatched / dispatch_ended (+ rework_observed) observations (spec §6.6).
 // Claude Stop (--session-stop) → the main session's delta snapshot (main-session.mjs).
 // Never prints to stdout, always exits 0. Admission: open run, session→run association, role in the run's roster snapshot.
-import { realpathSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
+import { realpathSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, openSync, fstatSync, readSync, closeSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deliveryDir, nowIso, retryBusy, sha256, whoAmI, ownerRepo, resolveOwnerRepo, withLock } from '../scripts/lib/paths.mjs';
@@ -13,7 +13,7 @@ import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
 import { listRuns, sessionRun } from '../scripts/lib/plan.mjs';
 import { git } from '../scripts/lib/git.mjs';
 import { validRoster } from '../scripts/lib/roster.mjs';
-import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
+import { effortOf, ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
 import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
@@ -252,16 +252,39 @@ export function bindByBranch(repo, payload, now, slug) {
   } catch { return null; }
 }
 
-function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
+/** An Agent call's `effort` reaches only PreToolUse: kept there under the call's tool_use_id for the stop hook, which records the run. */
+const effortNote = (repo, session, toolUseId) => join(deliveryDir(repo), `.pending-effort-${sha256(`${session}:${toolUseId}`)}`);
+export function noteEffort(repo, payload) {
+  const effort = effortOf(payload?.tool_input?.effort);
+  if (!effort || !['Agent', 'Task'].includes(payload.tool_name) || typeof payload.tool_use_id !== 'string' || !payload.tool_use_id) return;
+  mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(effortNote(repo, payload.session_id, payload.tool_use_id), effort);
+}
+const readEffort = (path) => { try { return effortOf(readFileSync(path, 'utf8')); } catch { return null; } };
+/** The note a stop could not yet store (its lock retries ran out), for `backfill --transcripts`: `{ path, effort }` or null. */
+export const keptEffort = (repo, session, toolUseId) => { if (typeof toolUseId !== 'string' || !toolUseId) return null; const path = effortNote(repo, session, toolUseId), effort = readEffort(path); return effort ? { path, effort } : null; };
+export const EFFORT_NOTE_MAX_AGE_MS = 7 * 86400_000, EFFORT_SWEEP_MAX = 50;
+/** Notes of calls that never started a run (cancelled, or refused by another hook) expire after a week; a stop checks at most
+ * `EFFORT_SWEEP_MAX` of them, from a start that moves with the clock, so every note is reached over successive stops. */
+export function sweepEffortNotes(repo, now = Date.now()) {
+  let names = []; try { names = readdirSync(deliveryDir(repo)).filter((n) => n.startsWith('.pending-effort-')).sort(); } catch { return; }
+  const from = names.length ? Math.floor(now / 1000) % names.length : 0;
+  for (const n of [...names.slice(from), ...names.slice(0, from)].slice(0, EFFORT_SWEEP_MAX)) {
+    const p = join(deliveryDir(repo), n); try { if (now - statSync(p).mtimeMs > EFFORT_NOTE_MAX_AGE_MS) rmSync(p, { force: true }); } catch { /* gone already */ }
+  }
+}
+
+function handleStopUnsafe(payload, { repo, now = Date.now(), lockRetry } = {}) {
   repo = resolveOwnerRepo(repo);
   const none = { wrote: [], diagnostic: null };
   if (!payload?.session_id || !payload?.agent_id) return none;
   const child = findChildTranscript(payload);
   if (!child) { try { diagnose(repo, whoAmI(repo).slug, 'stop-without-transcript', payload, 'no child transcript for this agent id', now); } catch { /* best effort */ } return none; }
   let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')) ?? {}; } catch { /* optional metadata */ }
-  const tr = parseTranscript(child.path);
-  // Evidence is independent of attribution admission. A failed capture must not suppress legacy observations.
-  try { ingestDispatch(repo, snapshotFromTranscript(tr, { session: payload.session_id, agent_id: payload.agent_id, agent_type: meta.agentType || payload.agent_type || null, description: meta.description ?? '', repo, now })); } catch { /* hooks never fail the host */ }
+  const tr = parseTranscript(child.path), note = typeof meta.toolUseId === 'string' && meta.toolUseId ? effortNote(repo, payload.session_id, meta.toolUseId) : null;
+  const stated = note && readEffort(note);
+  // Evidence is independent of attribution admission. A failed capture must not suppress legacy observations. The effort note is
+  // removed only once the snapshot holds it: a busy lock is retried, and a capture that still fails keeps it for the next stop.
+  try { retryBusy(() => ingestDispatch(repo, snapshotFromTranscript({ ...tr, effort: stated }, { session: payload.session_id, agent_id: payload.agent_id, agent_type: meta.agentType || payload.agent_type || null, description: meta.description ?? '', repo, now })), lockRetry); if (stated) rmSync(note, { force: true }); } catch { /* hooks never fail the host */ }
   if (!listRuns(repo).some((r) => r.status === 'open')) return none;
   const { slug } = whoAmI(repo);
   const run = sessionRun(repo, 'claude', payload.session_id) ?? bindByBranch(repo, payload, now, slug);
@@ -306,7 +329,7 @@ function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
     const base = it ? { item_id: it.item_id, ref: it.ref, level: it.level, meta: { stage, version: run.version, ...(it.estimate?.unit === 'usd' && !['description', 'message'].includes(how) ? { budget_eligible: false } : {}) } } : { item_id: null, ref: null, level: null, meta: { stage, version: run.version, unattributed: true } };
     const key = it ? it.item_id : 'unattributed';
     const mk = (event, at, extra = {}) => makeObservation({ ...common, ...base, label, event, at, transition_id: `${key}/${event}/${payload.agent_id}`, meta: { ...base.meta, ...extra } }, { now });
-    wrote.push(appendOrRevise(repo, mk('dispatched', tr.firstTs), { slug, now }));
+    wrote.push(appendOrRevise(repo, mk('dispatched', tr.firstTs, stated ? { effort: stated } : {}), { slug, now }));
     if (tr.complete) wrote.push(appendOrRevise(repo, mk('dispatch_ended', tr.lastTs, { agent: { ...tr.stats, follow_ups: tr.followUps.length, ...effort } }), { slug, now }));
     if (it && stage === 'fix') wrote.push(appendOrRevise(repo, mk('rework_observed', tr.firstTs, { round: null }), { slug, now }));
   }
@@ -343,6 +366,7 @@ export function handleStop(payload, options = {}) {
         }
       }
     } catch (e) { diagnose(repo, whoAmI(repo).slug, 'budget-check-unavailable', payload, String(e.message), now); }
+    try { sweepEffortNotes(repo, now); } catch { /* best effort */ }
     // The PreToolUse cursor is per agent and has no use once the agent has stopped.
     try { rmSync(join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), { force: true }); } catch { /* best effort */ }
   }

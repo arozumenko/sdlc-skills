@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { handleStop } from './dispatch-hook.mjs';
-import { codexLaunch, launchCwd } from './budget-hook.mjs';
+import { codexLaunch, launchCwd, launchStage } from './budget-hook.mjs';
 import { main } from '../scripts/delivery.mjs';
 import { doctorReport } from '../scripts/install-hooks.mjs';
 import { PLAN_LINK_DEFAULT } from '../scripts/lib/plan-link.mjs';
@@ -316,6 +316,7 @@ test('Bash "codex exec -m gpt-6.1-sol …" in a bound session records dispatched
  assert.equal(o.item_id,`${R}/task-T`);assert.equal(o.level,'task');assert.equal(o.session,'s');
  assert.equal(o.meta.launch.cwd,'','the repo root, stored relative to the repo');assert.equal(Date.parse(o.meta.launch.at),Date.parse(o.at));
  assert.doesNotMatch(JSON.stringify(o),/report/,'the command text is not stored');
+ assert.equal(o.meta.launch.stage,'build','the stage the command names, for report --runs');
  // A line of a multi-line command, with environment assignments before it, is a launch too. A command that names no task is
  // recorded at plan level; a task in hours is still the launch's task.
  assert.deepEqual(hook(f,launch(f,'cd x\nOPENAI_LOG=1 codex exec "tidy the docs"','toolu_2')),{});
@@ -495,6 +496,24 @@ for (const [mode, linked, unlinked] of [['off', 'allowed', 'allowed'], ['warn', 
     assert.deepEqual(hook(f, viaBranch), {}); assert.equal(JSON.parse(readFileSync(sessionPath(f.repo, 'claude', 'b'), 'utf8')).plan, R);
   });
 }
+test('effort: an Agent call refused by the plan link leaves no effort note; an allowed one leaves one', () => {
+  const f = linkFixture('require'), notes = () => readdirSync(f.d).filter((n) => n.startsWith('.pending-effort-')).length;
+  const call = (session, id) => dispatchOf(session, { tool_use_id: id, tool_input: { ...pre().tool_input, effort: 'high' } });
+  assert.equal(denied(hook(f, call('u', 'toolu_denied'))), true); assert.equal(notes(), 0);
+  assert.deepEqual(hook(f, call('s', 'toolu_allowed')), {}); assert.equal(notes(), 1);
+});
+test('launchStage: only the Codex prompt names the stage; a prompt not on the command line is unknown', () => {
+  assert.equal(launchStage('cd review && codex exec "Build T1"'), 'build', 'a folder named review is not the request');
+  assert.equal(launchStage('codex exec -m gpt-6.3-astra -C review "Review T1, then report"'), 'review');
+  assert.equal(launchStage('codex exec --model review --sandbox read-only "fix round 2 for T1"'), 'fix', 'an option value is not the prompt');
+  assert.equal(launchStage("codex exec - <<'EOF'\nReview T1\nEOF"), 'unknown');
+  assert.equal(launchStage('cat brief.md | codex exec -m x'), 'unknown');
+  assert.equal(launchStage('codex exec > review.log 2>&1 "Build T1"'), 'build', 'a redirect target is not the prompt');
+  assert.equal(launchStage('codex exec "tidy the docs"'), 'other');
+  assert.equal(launchStage('codex exec resume --last "Review T1"'), 'review', 'resume and --last are not the prompt');
+  assert.equal(launchStage('codex exec resume 01a2-b3c4 "fix round 1 for T1"'), 'fix', 'nor is the session id');
+  assert.equal(launchStage('codex exec resume --last'), 'unknown');
+});
 test('planLink: with no profile the default is warn; the default is one constant and the template carries it', () => {
   const f = linkFixture(); assert.equal(PLAN_LINK_DEFAULT, 'warn');
   assert.match(context(hook(f, dispatchOf('u'))), /linked to no open delivery plan/);

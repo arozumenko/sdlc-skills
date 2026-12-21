@@ -62,6 +62,8 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs doctor
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--out <f>] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
 #    EPAM Level 4 evidence (R1–R10, A1–A7), period ≤ one month; imports Codex runs first
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
+#    One row per sub-agent dispatch or Codex run; imports Codex runs first
+node .claude/skills/delivery-monitor/scripts/delivery.mjs report --runs [--since <iso>] [--json] [--out <f>]
 # 6. Optional: manually rebuild or inspect calibration (plan register rebuilds it automatically)
 node .claude/skills/delivery-monitor/scripts/delivery.mjs calibrate [--dry-run] [--json] [--half-life 42]
 # 7. Optional, once after upgrading: log the session and run files as they are now (not idempotent; --dry-run lists them)
@@ -74,6 +76,15 @@ binding, an open plan or the role roster. The separate append-only store,
 `claude:<session>:<agent>`. The compact store interns model names and stores five token counters in arrays, keyed by 12 hex characters of the message identity hash. Hook writes append one snapshot without scanning history; reducers deduplicate. Stable message identities are unioned across snapshots and token counters use their maximum,
 so repeats and partial transcripts keep captured usage without counting a message twice. Anonymous usage is estimated
 separately and marked `identity-uncertain`. Store capture leaves existing task observations, reports and calibration unchanged.
+
+**Runs and effort.** `report --runs` lists each sub-agent dispatch and Codex run (not the main session): host, role, stage,
+task, served model, effort, wall time (last record minus first), tokens, cost and the task's fix rounds at report time. Cost
+is the `spend` cost; a run with an unpriced model shows `unpriced`, never $0. Effort is the reasoning effort the run asked
+for. A Codex run takes it from its own turns (`mixed` when they differ; a child leaves out the parent turns it replays). A
+Claude sub-agent takes the Agent call's `effort`: an allowed call leaves a `.pending-effort-*` note that the stop hook removes
+once the run is stored (notes older than a day are swept); a call that sets none ran at the session default, shown `default`.
+Older records have no effort. A Codex run's stage comes from its `codex exec` prompt (`unknown` when the prompt is not on the
+command line).
 
 **Write history.** Every session binding write and run file write also appends one line to
 `.agents/telemetry/delivery/history-<user>.jsonl` (`history.v1`). A line holds the file's kind and key, what wrote it, the time,
