@@ -51,15 +51,17 @@ function codexLaunch(command) {
     const piped = prev === '|' || sep?.[0] === '|';
     if (words[i] === 'cd' && words[i + 1]) { if (!piped) scopes.at(-1).push(fold(words[i + 1])); }
     else if (words[i] === 'codex' && words[i + 1] === 'exec') {
-      const dirs = scopes.flat(); let prompt = null;
+      const dirs = scopes.flat(), args = [];
       for (let j = i + 2; j < words.length; j++) {
         if ((words[j] === '-C' || words[j] === '--cd') && words[j + 1]) dirs.push(fold(words[++j]));
         else if (words[j].startsWith('--cd=')) dirs.push(fold(words[j].slice(5)));
         else if (VALUE_FLAGS.has(words[j]) || /^(?:\d*|&)[<>]+-?$/.test(words[j])) j++; // an option's value or a redirect's target
         else if (/^(?:\d*|&)[<>]/.test(words[j])) continue;
-        else if (prompt === null && !words[j].startsWith('-')) prompt = unquote(words[j]);
+        else if (!words[j].startsWith('-')) args.push(unquote(words[j]));
       }
-      return { dirs, prompt };
+      // `codex exec resume --last [PROMPT]` or `codex exec resume <SESSION_ID> [PROMPT]`: the prompt follows the session.
+      if (args[0] === 'resume') args.splice(0, words.includes('--last') ? 1 : 2);
+      return { dirs, prompt: args[0] ?? null };
     }
     if (!sep) return null;
     if (sep[0] === '(') scopes.push([]); else if (sep[0] === ')' && scopes.length > 1) scopes.pop();

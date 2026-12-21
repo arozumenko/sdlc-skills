@@ -510,6 +510,9 @@ test('launchStage: only the Codex prompt names the stage; a prompt not on the co
   assert.equal(launchStage('cat brief.md | codex exec -m x'), 'unknown');
   assert.equal(launchStage('codex exec > review.log 2>&1 "Build T1"'), 'build', 'a redirect target is not the prompt');
   assert.equal(launchStage('codex exec "tidy the docs"'), 'other');
+  assert.equal(launchStage('codex exec resume --last "Review T1"'), 'review', 'resume and --last are not the prompt');
+  assert.equal(launchStage('codex exec resume 01a2-b3c4 "fix round 1 for T1"'), 'fix', 'nor is the session id');
+  assert.equal(launchStage('codex exec resume --last'), 'unknown');
 });
 test('planLink: with no profile the default is warn; the default is one constant and the template carries it', () => {
   const f = linkFixture(); assert.equal(PLAN_LINK_DEFAULT, 'warn');
