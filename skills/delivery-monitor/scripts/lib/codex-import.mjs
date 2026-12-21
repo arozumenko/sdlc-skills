@@ -179,11 +179,16 @@ export function importCodex(repo, { codexDir = defaultCodexDir(), now = Date.now
     const hit = launches.filter((l) => l.cwd === cwd && start - l.at >= 0 && start - l.at <= LINK_WINDOW_MS).sort((a, b) => b.at - a.at || (a.tool < b.tool ? -1 : 1))[0];
     return hit?.tool ?? 'none';
   };
-  // A run's effort: the last its own turns state, `mixed` when they differ. A child leaves out the turns it replays from its parents.
+  // A run's effort: the last its own turns state, `mixed` when they differ. A child leaves out the turns it replays from its parents;
+  // when that cannot be ruled out (a parent not read, a stated turn with no id) its effort is null, not a guess.
   const effortFor = (r) => {
     const inherited = new Set(), guard = new Set();
-    for (let up = found.get(r.meta.parent); up && !guard.has(up.meta.id); up = found.get(up.meta.parent)) { guard.add(up.meta.id); for (const [id] of up.efforts) if (id) inherited.add(id); }
-    const own = new Set(r.efforts.filter(([id]) => !id || !inherited.has(id)).map(([, e]) => e));
+    for (let id = r.meta.parent; id; id = found.get(id).meta.parent) {
+      if (!found.has(id) || guard.has(id)) return null;
+      guard.add(id); for (const [turn] of found.get(id).efforts) if (turn) inherited.add(turn);
+    }
+    if (r.meta.parent && r.efforts.some(([turn]) => !turn)) return null;
+    const own = new Set(r.efforts.filter(([turn]) => !inherited.has(turn)).map(([, e]) => e));
     return own.size > 1 ? 'mixed' : [...own][0] ?? null;
   };
   const linkOf = (r) => {
