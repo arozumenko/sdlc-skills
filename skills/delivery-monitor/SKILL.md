@@ -97,8 +97,9 @@ umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-for
 ```
 
 - Only this shape is tracked: optional `umask 077;` (or `umask 077 &&`), then `agy` with words that are flags, flag values or one
-  quoted prompt (`"$(cat <file>)"` allowed), and exactly one redirect, `> /literal/absolute/path.json`, as the last word. No other
-  redirect (not even `2>`), no `#`, `$`, `~`, `;`, `&&` or `|` after it, no newline outside the quoted prompt. Any other command
+  quoted prompt (`"$(cat <file>)"` allowed), and exactly one redirect, ` > /literal/absolute/path.json` (a space before `>`, no
+  `.` or `..` segment in the path), as the last word. No other redirect (not even `2>`), no `#`, `$`, `~`, `;`, `&&` or `|` after
+  it, no newline outside the quoted prompt. Any other command
   that starts agy with a print flag is not trackable and nothing is read from it: `planLink: "require"` refuses it with the
   shape, `"warn"` adds one line of context, `"off"` lets it run, recorded untracked.
 - The output file is in the agy output folder: `$DELIVERY_AGY_DIR`, else `~/.cache/delivery-monitor/agy/`. A folder inside a
@@ -106,13 +107,15 @@ umask 077; agy --print "$(cat brief.md)" --model gemini-helium-high --output-for
   0700; an existing folder must be a real directory owned by you with no group or other permissions. The name is opaque: 16 to
   64 hex characters you make up, then `.json`. Files are kept; nothing deletes them. They hold the whole reply, hence
   `umask 077`.
-- Folder guard: any other Bash call whose text contains the folder's path (as configured or as its real path) is refused in
-  every mode, bound session or not, `cat` and `ls` included. Read a reply with the Read tool, which the hook does not gate.
+- Folder guard: any other Bash call whose text names the folder as a whole path (as configured, as its real path, or as `~/…`,
+  `$HOME/…` or `${HOME}/…` under the home folder) is refused in every mode, bound session or not, `cat` and `ls` included. Read
+  a reply with the Read tool, which the hook does not gate. The guard catches mistakes by a cooperating agent, not a deliberate
+  attempt to get around it.
 - The launch record reserves the name, for good: a launch into a name an earlier launch used (also a retracted one, also after
   the file is deleted), or into a file that already exists, is refused in every `planLink` mode, bound session or not. The
   launch is recorded only when every check allows the call, a subagent's own budget check included; when that budget evidence
   cannot be read, the check fails open on record (`budget-check-unavailable`) and the name is still reserved first. When the
-  ledger stays locked so the name cannot be reserved, the call is refused: run it again. The hook never creates the file, so
+  ledger stays locked or cannot be read, so the name cannot be reserved, the call is refused: run it again. The hook never creates the file, so
   `set -C` shells work.
 - A proven breach of a trackable launch (no `--output-format json`, a descriptive name, another folder): `"require"` refuses
   with the shape, `"warn"` adds one line of context, `"off"` says nothing. A folder that fails its check (not a real directory,
