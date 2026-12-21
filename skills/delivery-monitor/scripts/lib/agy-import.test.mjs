@@ -2,9 +2,10 @@
 // them. Every repo and every agy output folder is a temp dir.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
 import { main } from '../delivery.mjs';
 import { agyEffort, importAgy } from './agy-import.mjs';
 import { assess } from './assess.mjs';
@@ -155,4 +156,33 @@ test('CLI: backfill --agy with --agy-dir; report --runs and --assess import agy 
   writeFileSync(join(f.agy, '..', 'prs.json'), '[]');
   r = await f.cli(['report', '--assess', '--since', '2026-12-01T00:00:00Z', '--until', '2026-12-20T00:00:00Z', '--prs-json', join(f.agy, '..', 'prs.json'), '--default-branch', 'main']);
   assert.equal(r.code, 0, r.stderr); assert.match(r.stdout, /^- agy import: imported=0 skipped=1$/m);
+});
+
+// ---------- review fixes ----------
+test('an output folder inside a git work tree is refused, also through --agy-dir', async (t) => {
+  const f = fixture(t), tree = join(f.agy, '..', 'tree'), inside = join(tree, 'agy'); mkdirSync(join(tree, '.git'), { recursive: true }); mkdirSync(inside, { mode: 0o700 });
+  f.launch(); writeFileSync(join(inside, NAME), usageOf(1));
+  assert.deepEqual(importAgy(f.repo, { agyDir: inside, now: NOW }), { imported: 0, skipped: 0, unreadable: 1 });
+  assert.match(f.diags().find((d) => d.kind === 'agy-output-unreadable').detail, /git work tree/);
+  assert.match((await f.cli(['backfill', '--agy', '--agy-dir', inside])).stdout, /unreadable=1/);
+});
+test('a FIFO does not block the import, and a file it cannot open is unreadable for that launch only', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t), [a, b, c] = ['aaaaaaaaaaaaaaa1', 'aaaaaaaaaaaaaaa2', 'aaaaaaaaaaaaaaa3'].map((h) => `${h}.json`);
+  [a, b, c].forEach((out, i) => f.launch({ tool: `toolu_${i}`, out }));
+  execFileSync('mkfifo', [join(f.agy, a)]); f.file(usageOf(1), b); chmodSync(join(f.agy, b), 0o000); f.file(usageOf(2), c);
+  assert.deepEqual(f.import(), { imported: 1, skipped: 0, unreadable: 2 });
+});
+test('two importers at once write each diagnostic once; an untracked launch gets one too', async (t) => {
+  const f = fixture(t); f.launch(); f.launch({ tool: 'toolu_2', out: null });
+  const lib = new URL('./agy-import.mjs', import.meta.url).href;
+  const run = () => new Promise((done) => execFile(process.execPath, ['--input-type=module', '-e', `import { importAgy } from ${JSON.stringify(lib)}; importAgy(${JSON.stringify(f.repo)}, { agyDir: ${JSON.stringify(f.agy)} });`], { env: { ...process.env, DELIVERY_NO_SYNC: '1' } }, (e) => done(e)));
+  assert.deepEqual(await Promise.all([run(), run(), run()]), [null, null, null]);
+  assert.deepEqual(f.diags().map((d) => d.kind).sort(), ['agy-output-missing', 'agy-output-untracked']);
+});
+test('budget coverage: a launch-linked agy run counts in its plan\'s coverage, not in a task cost', (t) => {
+  const f = fixture(t, { prices: { 'gemini-helium-high': GEMINI } }), second = f.plan(R2); saveRun(f.repo, second);
+  f.launch({ on: second }); f.file(usageOf(2_000_000)); f.import();
+  const b = budgetSummary(f.repo);
+  assert.deepEqual(b.plans[R2].coverage.agy, { count: 1, usd: 3 }); assert.deepEqual(b.plans[R2].coverage.all, { count: 1, usd: 3 });
+  assert.equal(b.plans[R].coverage.agy, undefined);
 });

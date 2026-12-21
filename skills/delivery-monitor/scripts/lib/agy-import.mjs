@@ -9,10 +9,10 @@
 // output = output_tokens. Thinking tokens are not added (no billing evidence); the count is kept in the snapshot's `agy` facts.
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { readRaw, resolveObservations } from './events.mjs';
 import { effortOf, ingestDispatch, readDispatches, snapshotFromTranscript } from './dispatches.mjs';
-import { deliveryDir, nowIso, resolveOwnerRepo, sha256, whoAmI } from './paths.mjs';
+import { deliveryDir, nowIso, resolveOwnerRepo, retryBusy, sha256, whoAmI, withLock } from './paths.mjs';
 
 /** The opaque name of an output file: the coordinator makes up 16 to 64 hex characters. */
 export const AGY_NAME = /^[0-9a-f]{16,64}\.json$/;
@@ -28,9 +28,22 @@ export const agyEffort = (model) => /-(low|medium|high)$/.exec(String(model ?? '
 /** A `--model` value as it may reach the ledger: an id, nothing else. */
 export const agyModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(v) ? v : null);
 
-/** Why the folder cannot hold agy output, or null: it must be a real directory (not a symlink) owned by the current user with no
- * group or other permissions. `create`: an absent folder is made with mode 0700. */
+/** A path as the file system spells it: the deepest part that exists is resolved. */
+const physical = (p) => {
+  let head = resolve(p), tail = '';
+  for (;;) {
+    try { return join(realpathSync(head), tail); } catch { /* resolve the parent */ }
+    const up = dirname(head); if (up === head) return resolve(p);
+    tail = join(basename(head), tail); head = up;
+  }
+};
+/** The git work tree a path is in (a folder on its physical path holding `.git`), else null. */
+const workTreeOf = (p) => { for (let d = physical(p); ; d = dirname(d)) { if (existsSync(join(d, '.git'))) return d; if (dirname(d) === d) return null; } };
+/** Why the folder cannot hold agy output, or null: it must be outside every git work tree (checked on its physical path, before
+ * anything is made), a real directory (not a symlink) owned by the current user with no group or other permissions. `create`: an
+ * absent folder is made with mode 0700. */
 export function agyDirProblem(dir, { create = false } = {}) {
+  if (workTreeOf(dir)) return 'folder inside a git work tree';
   let st;
   try { st = lstatSync(dir); } catch (e) {
     if (e.code !== 'ENOENT') return `folder unreadable (${e.code})`;
@@ -49,8 +62,11 @@ export const reservedAgyNames = (repo) => new Set(readRaw(repo).lines.map(({ rec
  * symlink) inside the folder, at most 8 MiB, holding exactly one complete JSON object. */
 export function readAgyOutput(dir, name) {
   if (!AGY_NAME.test(name)) return { state: 'unreadable', why: 'not an opaque output name' };
-  let fd;
-  try { fd = openSync(join(dir, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (e) { return e.code === 'ENOENT' ? { state: 'missing', why: 'no output file' } : { state: 'unreadable', why: `output file unreadable (${e.code})` }; }
+  try { return readOpen(dir, name); } catch (e) { return e.code === 'ENOENT' ? { state: 'missing', why: 'no output file' } : { state: 'unreadable', why: `output file unreadable (${e.code ?? 'error'})` }; }
+}
+function readOpen(dir, name) {
+  // Non-blocking, so a FIFO in the folder cannot hold the import; no symlink is followed.
+  const fd = openSync(join(dir, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   let buf, st;
   try {
     st = fstatSync(fd);
@@ -70,23 +86,24 @@ export function readAgyOutput(dir, name) {
   return { hash: sha256(buf), usage: { input: got.input, output: got.output, cache_write: 0, cache_write_1h: 0, cache_read: got.cache_read }, thinking: got.thinking, turns: got.turns, mtime: st.mtimeMs };
 }
 
-/** A diagnostic once per launch and state, in the hook's diagnostics file shape. */
+/** A diagnostic once per launch and state, in the hook's diagnostics file shape; checked and written under the ledger lock, so two
+ * importers write it once. */
 function noteOnce(repo, slug, kind, session, tool, detail, now) {
   const dir = deliveryDir(repo);
-  try {
+  try { retryBusy(() => withLock(repo, () => {
     for (const f of existsSync(dir) ? readdirSync(dir).filter((x) => /^diagnostics-.*\.jsonl$/.test(x)) : []) {
       for (const line of readFileSync(join(dir, f), 'utf8').split('\n')) { try { const d = JSON.parse(line); if (d.kind === kind && d.session === session && d.agent_id === tool) return; } catch { /* not a record */ } }
     }
     mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, `diagnostics-${slug}.jsonl`), `${JSON.stringify({ at: nowIso(now), kind, session, agent_id: tool, detail })}\n`);
-  } catch { /* best effort */ }
+  })); } catch { /* best effort */ }
 }
 
 /** Imports the output file of every active agy launch that has one. The snapshot starts at the launch (a report period follows
  * launch time) and ends at the file's last write. The file's sha256 is compared and the snapshot inserted under the store lock: the
  * same content is `skipped`, a different one is a `conflict` (diagnostic `agy-output-conflict`; the first import stands). Present
  * only when not zero: `missing` (no file, or empty), `unreadable` (see `readAgyOutput`, or an unusable folder), `conflict`, and
- * `untracked` (launches recorded with no output file to read). A retracted key stays retracted. Each run retries every launch. */
+ * `untracked` (launches recorded with no output file to read); each has its `agy-output-<state>` diagnostic. A retracted key stays retracted. Each run retries every launch. */
 export function importAgy(repo, { agyDir = defaultAgyDir(), now = Date.now() } = {}) {
   const owner = resolveOwnerRepo(repo), out = { imported: 0, skipped: 0 }, tally = (k) => { out[k] = (out[k] ?? 0) + 1; };
   const launches = resolveObservations(owner).active.filter(isAgyLaunch);
@@ -95,7 +112,7 @@ export function importAgy(repo, { agyDir = defaultAgyDir(), now = Date.now() } =
   let slug = null; const note = (state, session, tool, why) => noteOnce(owner, slug ??= whoAmI(owner).slug, `agy-output-${state}`, session, tool, why, now);
   for (const o of launches) {
     const [, session, tool] = LAUNCH.exec(o.source_record_id), name = o.meta.launch.out, key = `agy:${session}:${tool}`;
-    if (typeof name !== 'string') { tally('untracked'); continue; }
+    if (typeof name !== 'string') { tally('untracked'); note('untracked', session, tool, 'launched with no verified output file'); continue; }
     if (tombstones.has(key)) { out.skipped++; continue; }
     const got = folder ? { state: folder === 'folder missing' ? 'missing' : 'unreadable', why: folder } : readAgyOutput(agyDir, name);
     if (got.state) { tally(got.state); note(got.state, session, tool, got.why); continue; }
