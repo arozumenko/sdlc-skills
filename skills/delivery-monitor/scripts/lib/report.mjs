@@ -14,11 +14,11 @@ import { git } from './git.mjs';
 import { readCalibration, classOf } from './calibrate.mjs';
 import { computeMetrics, estimateBands, planCost, plannerSizeBands, toHours, usableCost, validBounds } from './metrics.mjs';
 import { cliError, decodeSegment, deliveryDir, nowIso, plansDir, profilePath, resolveOwnerRepo, sha256, isInputError } from './paths.mjs';
-import { itemMapper } from './renames.mjs';
+import { itemMapper, staysWithId } from './renames.mjs';
 import { costView, mappedOccurrences, taskCosts } from './task-costs.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './budget.mjs';
 import { SPEND_SCOPE, TASK_COST_SCOPE } from './spend.mjs';
-import { buildTimelines, carriesCrossing, markCostGap, selectOccurrences } from './timeline.mjs';
+import { buildTimelines, markCostGap, selectOccurrences } from './timeline.mjs';
 import { BUDGET_METHOD } from './assess.mjs';
 
 export const SCHEMA = { report: 1, ledger: 2, adapters: { git: 1, hook: 1 } };
@@ -215,8 +215,10 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
   for (const f of selected) {
     const r = f.rec;
     // A crossing marker is kept even on a dispatch with no item: it says which tasks miss part of their cost.
-    const { occ } = mappedOccurrences(r, occurrences);
-    const { items, counts } = buildTimelines({ occurrences: occ, plan: r, end });
+    const { occ: mapped } = mappedOccurrences(r, occurrences);
+    const { items, counts } = buildTimelines({ occurrences: mapped, plan: r, end });
+    // A report that ends before a rename has the task under its earlier id: the evidence is looked up under that one.
+    const idHere = itemMapper(r, [...items.values()]), occ = mapped.map((o) => (o.item_id == null || staysWithId(o) ? o : { ...o, item_id: idHere(o.item_id) }));
     // Dispatch cost recorded under an id this run no longer knows (a rename in any earlier version) belongs to some task this
     // replay cannot identify, so no task's cost total is trusted: cost accuracy is withheld for the run (same rule as calibrate).
     if (occurrences.some((o) => o.plan === r.run && o.at < end && o.event === 'dispatch_ended' && o.item_id != null && !isKnown(r.run, o.item_id))) for (const it of items.values()) markCostGap(it, 'cost-under-unknown-id');
@@ -224,7 +226,7 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
     if (tc) {
       // The cost view holds a task under the id it has now; a report that ends before a rename still has the earlier id. A
       // row kept from an earlier version is not the task: its cost belongs to the row that is.
-      const cv = costView(tc, r, occurrences), idNow = itemMapper(r), idHere = itemMapper(r, [...items.values()]);
+      const cv = costView(tc, r, occurrences), idNow = itemMapper(r);
       for (const it of items.values()) {
         let c = idHere(it.item_id) === it.item_id ? cv.get(idNow(it.item_id)) : null;
         c ??= { cost_usd: null, cost_source: null, cost_gaps: ['no-cost-recorded'] };

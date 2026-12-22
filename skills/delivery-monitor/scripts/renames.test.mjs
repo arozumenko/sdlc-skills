@@ -28,10 +28,10 @@ async function project(t) {
   };
   let version = 0;
   /** Registers the next version of the plan with one task, `ref`, renamed from `from`. */
-  const register = async (ref, from, others = []) => {
+  const register = async (ref, from, others = [], estimate = null) => {
     version++;
     const plan = { campaign_id: 'sec', run_id: 'run-1', version, factory: 'feature-development', observation_start: '2026-11-01T00:00:00Z', source_epoch: { from: '2026-11-01T00:00:00Z', until: null, integration_ref: 'main' },
-      campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [ref, ...others].map((x) => ({ ref: x })) }], ...(from ? { supersedes: { run: RUN, item_map: { [id(from)]: id(ref) } } } : {}) };
+      campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [ref, ...others].map((x) => ({ ref: x, ...(estimate ? { estimate } : {}) })) }], ...(from ? { supersedes: { run: RUN, item_map: { [id(from)]: id(ref) } } } : {}) };
     writeFileSync(join(repo, 'plan.md'), `\`\`\`json delivery-plan\n${JSON.stringify(plan)}\n\`\`\`\n`);
     return cli(['plan', 'register', '--from', 'plan.md', '--id', `reg-${version}`, '--no-calibrate', '--no-bind', ...(version > 1 ? ['--at', new Date(RECUT + version * 60_000).toISOString()] : ['--created-at', '2026-11-01T00:00:00Z'])], RECUT + version * 60_000);
   };
@@ -109,4 +109,18 @@ test('a finished task that leaves the plan after a rename is not cancelled', asy
 test('done recorded before a rename cannot be recorded again under the new id', async (t) => {
   const p = await project(t); await p.register('A'); p.work('A'); await p.register('B', 'A');
   await assert.rejects(p.cli(['event', 'B', 'done', '--id', 'done-2']), /CONFLICT/);
+});
+test('a cancellation by hand stays with the task after a rename', async (t) => {
+  const p = await project(t); await p.register('A');
+  await p.cli(['event', 'A', 'cancelled', '--id', 'c1', '--at', '2026-11-03T10:00:00Z']); await p.register('B', 'A');
+  assert.equal((await p.row('B')).state, 'cancelled');
+  await assert.rejects(p.cli(['event', 'B', 'done', '--id', 'd1']), /INVALID-TRANSITION/);
+});
+test('a report that ends before a rename keeps the estimate of that time', async (t) => {
+  const estimate = { unit: 'h', low: 1, high: 3, tier: 'budgetary', proposed_by: 'lead', proposed_at: '2026-11-01T00:00:00Z', accepted_by: 'owner', accepted_at: '2026-11-01T01:00:00Z' };
+  const p = await project(t); await p.register('A', null, [], estimate); p.work('A');
+  const before = async () => { const d = JSON.parse(await p.cli(['report', '--json', '--until', '2026-11-04T00:00:00Z'])).plans[0]; return { items: d.items, metrics: d.metrics }; };
+  const was = await before(); assert.match(JSON.stringify(was.metrics.estimate_rows), /"high":3/);
+  await p.register('B', 'A', [], estimate);
+  assert.deepEqual(await before(), was);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -43,7 +43,14 @@ const env = (repo) => { const e = { ...process.env, CLAUDE_PROJECT_DIR: repo, CL
 const node = (repo, script, args, input) => spawnSync(process.execPath, [join(repo, REL, script), ...args], { cwd: repo, env: env(repo), input, encoding: 'utf8' });
 
 const WRITERS = {
-  'the subagent stop hook': (repo) => node(repo, 'hooks/dispatch-hook.mjs', ['--stop'], JSON.stringify({ session_id: 's1', agent_id: 'a1', cwd: repo, hook_event_name: 'SubagentStop' })),
+  'the subagent stop hook': (repo) => {
+    const dir = join(dirname(repo), 'transcripts', 's1', 'subagents'), at = '2026-11-02T10:00:00.000Z'; mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'a1.meta.json'), JSON.stringify({ agentType: 'js-dev', description: 'build it' }));
+    writeFileSync(join(dir, 'a1.jsonl'), [{ type: 'user', timestamp: at, message: { role: 'user', content: 'go' } }, { type: 'assistant', timestamp: at, message: { id: 'm1', role: 'assistant', model: 'm', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'text', text: 'done' }] } }].map((r) => JSON.stringify(r)).join('\n'));
+    const r = node(repo, 'hooks/dispatch-hook.mjs', ['--stop'], JSON.stringify({ session_id: 's1', agent_id: 'a1', cwd: repo, transcript_path: join(dirname(repo), 'transcripts', 's1.jsonl'), hook_event_name: 'SubagentStop' }));
+    assert.ok(readdirSync(join(repo, '.agents', 'telemetry', 'delivery')).some((f) => /^dispatches-.*\.jsonl$/.test(f)), 'the hook recorded the step');
+    return r;
+  },
   'a command that writes': (repo) => node(repo, 'scripts/delivery.mjs', ['session', 'set', '--none', '--reason', 'test']),
   'the hook installer': (repo) => node(repo, 'scripts/install-hooks.mjs', []),
 };

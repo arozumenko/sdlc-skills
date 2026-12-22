@@ -60,9 +60,10 @@ project's issue tracker is Jira or KB is Confluence (see
 `.agents/profile.md` § Project systems). For GitHub-only /
 GitLab-only projects, stay with `issue-tracking`.
 
-**Delivery tracking.** Run the `delivery.mjs` commands in this file only when
-delivery tracking is on (`AGENTS.md` § Delivery tracking says how to tell);
-otherwise skip them.
+**Delivery tracking.** Delivery tracking is on when `.claude/settings.json` or
+`.claude/settings.local.json` has hook entries marked `_delivery`; without Claude
+Code, when `.agents/telemetry/delivery/plans/` holds a plan. When it is not
+on, skip every `delivery.mjs` command in this file.
 
 If `.agents/telemetry/delivery/plans/` has an open run, bind this session
 before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs

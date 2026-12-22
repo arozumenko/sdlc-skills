@@ -36,12 +36,15 @@ export function itemMapper(run, items = run.items) {
   return (id) => (typeof id === 'string' ? rows.get(finalId(id)) ?? id : id);
 }
 
-/** `observations` as if every one of `run` had been recorded under the id its task has now. A cancellation stays with the id it
- * names: older versions wrote one for the earlier id of every renamed task. */
+/** What a re-cut records about its own catalogue does not move with a rename: an estimate belongs to its version, and older
+ * versions wrote a cancellation for the earlier id of every renamed task. A cancellation by hand is about the task and moves. */
+export const staysWithId = (o) => o.event === 'estimated' || (o.event === 'cancelled' && o.raw === 'removed-from-plan');
+
+/** `observations` as if every one of `run` had been recorded under the id its task has now. */
 export function underCurrentIds(run, observations) {
   const idNow = itemMapper(run), refOf = new Map(run.items.map((i) => [i.item_id, i.ref]));
   return observations.map((o) => {
-    const id = o.plan === run.run && o.event !== 'cancelled' ? idNow(o.item_id) : o.item_id;
+    const id = o.plan === run.run && o.item_id != null && !staysWithId(o) ? idNow(o.item_id) : o.item_id;
     if (id === o.item_id) return o;
     return { ...o, item_id: id, ref: refOf.get(id), transition_id: o.transition_id.startsWith(`${o.item_id}/`) ? id + o.transition_id.slice(o.item_id.length) : o.transition_id };
   });

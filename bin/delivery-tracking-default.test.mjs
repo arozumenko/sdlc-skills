@@ -235,6 +235,14 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.doesNotMatch(readFileSync(join(cwd, ".claude", "settings.local.json"), "utf8"), /_delivery/);
   });
 
+  test("off fails when a settings file cannot be read, since hooks may still be in it", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    writeFileSync(join(cwd, ".claude", "settings.local.json"), `<<<<<<< ours\n${readFileSync(join(cwd, ".claude", "settings.json"), "utf8")}`);
+    await assert.rejects(tracking(cwd, "off"), (e) => e.code === 1 && /settings\.local\.json/.test(e.stdout));
+    assertNone(cwd);
+  });
+
   test("off that cannot remove the hooks fails and says so", async () => {
     const cwd = project();
     await init(cwd, "--factory", "feature-development");

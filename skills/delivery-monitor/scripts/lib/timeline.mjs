@@ -1,7 +1,7 @@
 // STDLIB ONLY. Occurrence selection (spec D6, with ledger-conflict carry-over) and per-item timelines with rollups (spec §5, §6.9; M1 subset).
 import { SOURCE_RANK, factKey } from './events.mjs';
 import { estimateStatus, mergeCatalogue } from './plan.mjs';
-import { itemMapper } from './renames.mjs';
+import { itemMapper, staysWithId } from './renames.mjs';
 
 const START_STAGES = new Set([undefined, null, 'build']);
 // Stages that cannot be the first work on a task: something was built before a review, and reviewed before a fix round.
@@ -50,7 +50,7 @@ export function selectOccurrences(observations, ledgerConflicts = []) {
     const top = recs.filter((r) => (SOURCE_RANK[r.source] ?? 99) === best);
     if (new Set(top.map(factKey)).size > 1) { conflicts.push({ item_id: f.item_id, transition_id: f.transition_id, basis: f.basis, reason: 'equal-rank-disagreement', sources: top.map((r) => r.observation_id) }); continue; }
     const w = top[0];
-    occurrences.push({ item_id: w.item_id, ref: w.ref, level: w.level, plan: w.plan, event: w.event, at: w.at, basis: w.basis, transition_id: w.transition_id, source: w.source, estimate: w.estimate, meta: w.meta ?? {},
+    occurrences.push({ item_id: w.item_id, ref: w.ref, level: w.level, plan: w.plan, event: w.event, at: w.at, basis: w.basis, transition_id: w.transition_id, source: w.source, raw: w.raw ?? null, estimate: w.estimate, meta: w.meta ?? {},
       provenance: recs.map((r) => ({ source: r.source, observation_id: r.observation_id, at: r.at, path: r._at?.path ?? null, line: r._at?.line ?? null })) });
   }
   // A disputed key with no surviving local record at all (every candidate for it was itself part of
@@ -94,7 +94,7 @@ function reduceTimelineSnapshot({ occurrences, plan, end }) {
     // Read before anything can skip the record: the dispatch may be unattributed, or its own cost malformed. A marker that is
     // not a list of this run's item ids cannot say which tasks miss cost, so no task of the run is trusted.
     if (carriesCrossing(o)) { const cx = Array.isArray(o.meta.agent.crossed) ? o.meta.agent.crossed.map(idIn) : null; if (Array.isArray(cx) && cx.every((id) => typeof id === 'string' && items.has(id))) for (const id of cx) crossedIds.add(id); else crossingUnreadable = true; }
-    const it = items.get(o.event === 'cancelled' ? o.item_id : idIn(o.item_id)); if (!it) { counts.unregistered++; continue; }
+    const it = items.get(staysWithId(o) ? o.item_id : idIn(o.item_id)); if (!it) { counts.unregistered++; continue; }
     it.seen = true;
     const terminal = TERMINAL.has(it.state);
     switch (o.event) {

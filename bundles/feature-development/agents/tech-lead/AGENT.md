@@ -282,9 +282,11 @@ One sentence: what this task produces.
 - [ ] Unit test: invalid credentials returns 401
 ```
 
-**Delivery-plan block (delivery-monitor).** Only when delivery tracking is on
-(`AGENTS.md` § Delivery tracking says how to tell); otherwise
-skip the block and its registration. The decomposition document also carries one fenced ```` ```json delivery-plan ```` block — the machine-readable
+**Delivery-plan block (delivery-monitor).** Delivery tracking is on when `.claude/settings.json` or
+`.claude/settings.local.json` has hook entries marked `_delivery`; without Claude
+Code, when `.agents/telemetry/delivery/plans/` holds a plan. When it is not
+on, skip the block and its registration. The decomposition document also carries
+one fenced ```` ```json delivery-plan ```` block — the machine-readable
 plan the `delivery-monitor` skill registers (template:
 `.claude/skills/delivery-monitor/templates/plan-block.template.md`). Every
 task keeps its `Complexity` and names its `role`, its `type`

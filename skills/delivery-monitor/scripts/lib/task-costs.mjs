@@ -8,7 +8,7 @@ import { attributeSpend, loadRunsChecked, rejectedQualifiers, runsInScope } from
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
-import { itemMapper } from './renames.mjs';
+import { itemMapper, staysWithId } from './renames.mjs';
 import { cliError, isInputError } from './paths.mjs';
 import { spendReport } from './spend.mjs';
 import { carriesCrossing, costTimeline, markCostGap } from './timeline.mjs';
@@ -121,20 +121,18 @@ export function taskCosts(repo, { resolved = resolveObservations(repo), enriched
   return { tasks, marks, noCost, keys, ownerless_usd: ownerless, end: end == null ? null : new Date(end).toISOString(), admitted: endT == null ? null : admitted, spend_keys: spendKeys, prices_as_of: loaded.asOf ?? null };
 }
 
-/** A run's occurrences under the ids its tasks have now. What happened to a task moves with a rename. What a re-cut records about
- * the catalogue itself does not: `cancelled` for the old id would cancel the renamed task, and `estimated` belongs to its own
- * version. The ids in a crossing marker move too. `orphanCost`: dispatch cost under an id the run does not know (a rename a run
+/** A run's occurrences under the ids its tasks have now. What happened to a task moves with a rename (`staysWithId` names
+ * what does not, and that is kept for a report that ends before the rename). The ids in a crossing marker move too. `orphanCost`: dispatch cost under an id the run does not know (a rename a run
  * file from an earlier version no longer carries), so no task total of the run is trusted. A crossing marker is kept even on a
  * dispatch with no item: it says which tasks miss part of their cost. */
-const STAYS = new Set(['cancelled', 'estimated']);
 export function mappedOccurrences(run, occurrences) {
   const known = new Set(run.items.map((i) => i.item_id)), idNow = itemMapper(run);
   const mine = occurrences.filter((o) => o.plan === run.run).map((o) => {
-    const to = o.item_id != null && !STAYS.has(o.event) ? idNow(o.item_id) : o.item_id, r = to !== o.item_id ? { ...o, item_id: to } : o;
+    const to = o.item_id != null && !staysWithId(o) ? idNow(o.item_id) : o.item_id, r = to !== o.item_id ? { ...o, item_id: to } : o;
     return carriesCrossing(r) && Array.isArray(r.meta.agent.crossed) ? { ...r, meta: { ...r.meta, agent: { ...r.meta.agent, crossed: r.meta.agent.crossed.map(idNow) } } } : r;
   });
   const orphanCost = mine.some((o) => o.event === 'dispatch_ended' && o.item_id != null && !known.has(o.item_id));
-  return { occ: mine.filter((o) => known.has(o.item_id) || carriesCrossing(o)), orphanCost };
+  return { occ: mine.filter((o) => known.has(idNow(o.item_id)) || carriesCrossing(o)), orphanCost };
 }
 
 /** The dispatch (`spend` key) a hooked start or end belongs to, from its observation id; null for any other occurrence. */

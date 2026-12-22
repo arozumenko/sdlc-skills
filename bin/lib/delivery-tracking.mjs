@@ -26,14 +26,17 @@ export function decideTracking({ asked, lock, lockUnreadable, wired, hadMonitor,
   return byDefault ? { action: "wire", lock: "on" } : keep;
 }
 
-/** The settings files in `claudeDir` that hold a hook entry of the monitor (the `_delivery` marker). */
+/** The settings files in `claudeDir` that hold a hook entry of the monitor (the `_delivery` marker). One that names the marker but
+ * cannot be parsed counts: its hooks come back once it is repaired, so "off" has to report it. */
 function wiredFiles(claudeDir) {
   return SETTINGS.filter((name) => {
+    let text = "";
     try {
-      const hooks = JSON.parse(readFileSync(join(claudeDir, name), "utf8")).hooks || {};
+      text = readFileSync(join(claudeDir, name), "utf8");
+      const hooks = JSON.parse(text).hooks || {};
       return Object.values(hooks).some((list) => Array.isArray(list) && list.some((e) => e && e._delivery));
-    } catch {
-      return false;
+    } catch (e) {
+      return e.code !== "ENOENT" && (text === "" || text.includes('"_delivery"'));
     }
   });
 }
