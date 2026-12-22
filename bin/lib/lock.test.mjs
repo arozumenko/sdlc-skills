@@ -39,7 +39,7 @@ test("writeLock then readLock round-trips, creating .agents/", () => {
   const lock = mergeLock(null, { package: { name: "sdlc-skills", version: "1.2.3", commit: null }, installed_at: "2026-11-30T00:00:00.000Z", targets: ["claude"], factories: ["feature-development"], excluded: ["designer"], delivery_tracking: null });
   writeLock(cwd, lock);
   assert.deepEqual(readLock(cwd), lock);
-  assert.deepEqual(Object.keys(lock), ["v", "package", "installed_at", "targets", "factories", "delivery_tracking", "excluded"]);
+  assert.deepEqual(Object.keys(lock), ["v", "package", "installed_at", "targets", "factories", "delivery_tracking", "excluded", "roles"]);
   assert.equal(lock.delivery_tracking, "n/a", "no flag and no previous lock: n/a");
   assert.ok(readFileSync(join(cwd, LOCK_FILE), "utf8").endsWith("}\n"));
 });

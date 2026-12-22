@@ -3617,12 +3617,16 @@ async function main() {
     }
   }
 
+  // Which factory each agent file written by this run came from, per host (the lock's `roles`).
+  const roles = {}, { version } = packageInfo(PKG_ROOT);
+  const wroteRole = (target, name, factoryId) => { (roles[target.id] ||= {})[name] = factoryId ? { factory: factoryId, version } : null; };
+
   for (const t of targets) {
     console.log(`  → ${t.label} (${t.dir}/)`);
     for (const name of agentsSelection) {
       const r = agentSrc[name];
       const res = copyItem("agents", r.name, t, args.update, catalog.registry, r.dir);
-      if (res.status === "installed") { console.log(`      ✓ agent  ${r.name}`); installed++; }
+      if (res.status === "installed") { console.log(`      ✓ agent  ${r.name}`); installed++; wroteRole(t, r.name, r.factory); }
       else if (res.status === "exists") { console.log(`      — agent  ${r.name} (${existsNote("agents", r.name)})`); skipped++; }
       else { console.log(`      ! agent  ${r.name} (missing)`); }
     }
@@ -3639,6 +3643,7 @@ async function main() {
         if (r.status === "installed") {
           console.log(`      ✓ agent  ${name} (factory-local)`);
           installed++;
+          wroteRole(t, name, factory.id);
         } else if (r.status === "exists") {
           console.log(`      — agent  ${name} (${existsNote("agents", name)})`);
           skipped++;
@@ -3810,6 +3815,7 @@ async function main() {
       factories: factory ? [factory.id] : [],
       excluded: args.exclude,
       delivery_tracking: tracking.lock,
+      roles,
     })
   );
 
