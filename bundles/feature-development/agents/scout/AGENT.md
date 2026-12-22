@@ -104,7 +104,7 @@ When seeding a project, write the onboarding record (what was explored, what was
 
 Delivery tracking (cycle time, throughput, estimate-vs-actual per
 task/mission/campaign) is on after a Claude install with
-delivery-monitor: `init` wires its hooks. `npx github:arozumenko/sdlc-skills init delivery-tracking off`
+delivery-monitor: `init` wires its hooks. `npx --allow-git=all github:arozumenko/sdlc-skills init delivery-tracking off`
 switches it off and later updates keep it off. The records are plain files
 under `.agents/telemetry/delivery/`; the monitor never commits or pushes them.
 Note the choice in the seed report.

@@ -108,7 +108,7 @@ During onboarding, ask once whether the team wants continuous usage telemetry â€
 
 Delivery tracking (cycle time, throughput, estimate-vs-actual per
 task/mission/campaign) is off when this factory is installed alone, and on in a
-project that already tracks. `npx github:arozumenko/sdlc-skills init delivery-tracking on`
+project that already tracks. `npx --allow-git=all github:arozumenko/sdlc-skills init delivery-tracking on`
 (or `off`) changes it, and later updates keep the choice. The records are plain
 files under `.agents/telemetry/delivery/`; the monitor never commits or pushes
 them. Note the choice in the seed report.

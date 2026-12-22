@@ -8,7 +8,7 @@ import { join } from "path";
 import { spawnSync, execFileSync } from "child_process";
 
 const SETTINGS = ["settings.json", "settings.local.json"];
-export const COMMAND = "npx github:arozumenko/sdlc-skills init delivery-tracking";
+export const COMMAND = "npx --allow-git=all github:arozumenko/sdlc-skills init delivery-tracking";
 
 /**
  * What a run does to the hooks: `action` is "wire", "unwire" or "keep"; `lock` is the value to record, or null when the

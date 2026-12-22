@@ -21,7 +21,7 @@ import { parseLinkedWorktreeMain } from "./init.mjs";
 const run = promisify(execFile);
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const INIT = join(root, "bin", "init.mjs");
-const NOTICE = "delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; to switch off: npx github:arozumenko/sdlc-skills init delivery-tracking off)";
+const NOTICE = "delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; to switch off: npx --allow-git=all github:arozumenko/sdlc-skills init delivery-tracking off)";
 const EXTERNALS = JSON.parse(readFileSync(join(root, "skills.json"), "utf8")).skills.filter((e) => e.repo).map((e) => e.id).join(",");
 
 const sandbox = mkdtempSync(join(tmpdir(), "dm-default-"));
