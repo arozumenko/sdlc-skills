@@ -1,0 +1,65 @@
+// `backfill --links` and `links --list`, on transcripts of commands that really ran.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { main } from './delivery.mjs';
+import { appendLinks, readLinks } from './lib/links.mjs';
+import { deliveryDir } from './lib/paths.mjs';
+
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x' };
+function project(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dm-lc-'))), repo = join(root, 'p'), config = join(root, 'claude'); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a], { env: ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { env: ENV }); git('commit', '-q', '--allow-empty', '-m', 'first');
+  let n = 0;
+  const run = (command, { cwd = repo } = {}) => { const at = new Date().toISOString(), id = `t${n++}`, r = spawnSync('bash', ['-c', command], { cwd, env: ENV, encoding: 'utf8' });
+    return [{ type: 'assistant', timestamp: at, cwd, gitBranch: 'main', message: { id, role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } },
+      { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: r.stdout, is_error: r.status !== 0 }] } }]; };
+  const at = (file, rows) => { const path = join(config, 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'), file); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, `${rows.flat().map((r) => JSON.stringify(r)).join('\n')}\n`); return path; };
+  const agent = (id, role, ...rows) => writeFileSync(at(`s1/subagents/agent-${id}.jsonl`, rows.flat().map((r) => ({ ...r, agentId: id }))).replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: role }));
+  const session = (...rows) => at('s1.jsonl', rows);
+  const cli = async (argv, gh) => { let out = '', err = ''; const code = await main(argv, { repo, env: { ...ENV, CLAUDE_CONFIG_DIR: config }, gh, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } }); return { code, out, err }; };
+  const steps = () => Object.fromEntries([...readLinks(repo).steps].map(([k, s]) => [k, [s.role, s.factory, s.capture, s.evidence.map((e) => [e.t, e.sha, e.kind, e.branch])]]));
+  const lines = () => (existsSync(deliveryDir(repo)) ? readdirSync(deliveryDir(repo)) : []).filter((f) => f.startsWith('links-')).flatMap((f) => readFileSync(join(deliveryDir(repo), f), 'utf8').trim().split('\n'));
+  return { root, repo, git, run, agent, session, cli, steps, lines };
+}
+
+test('old work gets its links: a worktree one agent made and another used is known by its branch; twice adds nothing; a dry run writes nothing', async (t) => {
+  const p = project(t);
+  p.agent('maker', 'tech-lead', p.run('git worktree add -q -b feat/w ../w')); p.agent('writer', 'js-dev', p.run('git commit -q --allow-empty -F <(echo hidden)', { cwd: join(p.root, 'w') }));
+  p.session(p.run('git commit -q --allow-empty -m "by the session"')); const own = p.git('rev-parse', 'HEAD');
+  p.git('worktree', 'remove', '../w'); p.git('branch', '-q', '-D', 'feat/w');
+  const dry = await p.cli(['backfill', '--links', '--dry-run']); assert.equal(dry.code, 0, dry.err); assert.match(dry.out, /^BACKFILL links steps=3 added=3 /); assert.equal(p.lines().length, 0);
+  assert.equal((await p.cli(['backfill', '--links'])).code, 0);
+  assert.deepEqual(p.steps(), { 'claude:s1:maker': ['tech-lead', null, 'recovered', []], 'claude:s1:writer': ['js-dev', null, 'recovered', [['commit', null, 'unclear', 'feat/w']]], 'claude:s1:main.unbound': [null, null, 'recovered', [['commit', own, 'wrote', 'main']]] });
+  const before = p.lines(); assert.match((await p.cli(['backfill', '--links'])).out, / added=0 /); assert.deepEqual(p.lines(), before);
+});
+test('what a hook recorded stays: its factory, and a session commit is not claimed twice', async (t) => {
+  const p = project(t); p.session(p.run('git commit -q --allow-empty -m "one"')); const sha = p.git('rev-parse', 'HEAD'); p.agent('a', 'js-dev', p.run('ls'));
+  appendLinks(p.repo, { step: 'claude:s1:main.some-plan', evidence: [{ t: 'commit', sha, kind: 'wrote', how: 'message', at: 1, branch: 'main' }] }); appendLinks(p.repo, { step: 'claude:s1:a', role: 'js-dev', factory: 'team', factory_version: '1', evidence: [] });
+  assert.match((await p.cli(['backfill', '--links'])).out, / added=0 /);
+  assert.deepEqual(p.steps(), { 'claude:s1:main.some-plan': [null, null, 'hook', [['commit', sha, 'wrote', 'main']]], 'claude:s1:a': ['js-dev', 'team', 'hook', []] });
+});
+test('backfill --links honours --since and the switch, and refuses to be mixed', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); assert.match((await p.cli(['backfill', '--links', '--since', '2100-01-01'])).out, /steps=0 added=0 /);
+  assert.equal((await p.cli(['backfill', '--links', '--git'])).code, 2);
+  mkdirSync(deliveryDir(p.repo), { recursive: true }); writeFileSync(join(deliveryDir(p.repo), 'profile.json'), '{"captureBranch": false}'); const r = await p.cli(['backfill', '--links']); assert.equal(r.code, 2); assert.match(r.err, /captureBranch/); assert.equal(p.lines().length, 0);
+});
+
+const gh = (p, list) => (cmd, a) => { if (a[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }); if (a[1] === 'list') return JSON.stringify(a.includes('merged') ? list.map(({ commits, ...x }) => x) : []);
+  return JSON.stringify({ data: { repository: Object.fromEntries(list.map((x) => [`p${x.number}`, { commits: { totalCount: x.commits.length, nodes: x.commits.map((oid) => ({ commit: { oid, authoredDate: '2026-11-02T10:00:00Z', message: 'm' } })) } }])) } }); };
+test('links --list shows each change with who worked on it, from which factory, and the proof', async (t) => {
+  const p = project(t);
+  p.agent('w', 'js-dev', p.run('git switch -q -c feat/a && git commit -q --allow-empty -m "add a"')); const sha = p.git('rev-parse', 'HEAD'); p.git('switch', '-q', 'main'); p.agent('r', 'qa-engineer', p.run('gh pr diff 7 || true')); p.session(p.run('git commit -q --allow-empty -m "direct one"')); const direct = p.git('rev-parse', 'HEAD');
+  await p.cli(['backfill', '--links']);
+  const list = [{ number: 7, title: 'Add a', headRefName: 'feat/a', baseRefName: 'main', state: 'MERGED', createdAt: '2026-11-02T10:00:00Z', closedAt: '2026-11-03T10:00:00Z', mergedAt: '2026-11-03T10:00:00Z', mergeCommit: { oid: 'e'.repeat(40) }, commits: [sha] }];
+  const r = await p.cli(['links', '--list'], gh(p, list)); assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^LINKS changes=\d+ linked=2 steps=3 with-links=3 malformed=0/); assert.match(r.out, /#7 merged {2}Add a\n/);
+  assert.match(r.out, new RegExp(`  wrote +js-dev \\(feature-development, inferred\\) +claude:s1:w +commit ${sha.slice(0, 7)} by message, recovered`)); assert.match(r.out, /  took part +qa-engineer \(.*\) +claude:s1:r +diff #7/);
+  assert.match(r.out, new RegExp(`${direct.slice(0, 7)} direct {2}direct one\\n  wrote +main session +claude:s1:main`));
+  const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.links.filter((l) => l.change.number === 7).map((l) => [l.step, l.kind]).sort(), [['claude:s1:r', 'took part'], ['claude:s1:w', 'wrote']]);
+  const bad = await p.cli(['links', '--list'], () => { throw new Error('not logged in'); }); assert.equal(bad.code, 2); assert.match(bad.err, /gh repo view failed \(not logged in\)/);
+});

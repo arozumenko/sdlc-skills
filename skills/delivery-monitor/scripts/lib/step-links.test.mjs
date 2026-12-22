@@ -112,6 +112,11 @@ test('a folder another agent of the session made and removed: its branch is know
   assert.equal(add.ok && gone.ok, true); assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r] }), []);
   assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r], worktrees: worktreesOf([add]) }).map((e) => [e.kind, e.branch]), [['unclear', 'feat/w']]);
 });
+test('folder and branch are gone: a commit someone else made meanwhile on the branch the record names is not taken', (t) => {
+  const w = world(t), add = w.run('git worktree add -q -b feat/w ../w'), during = () => w.git('commit', '-q', '--allow-empty', '-m', 'of somebody');
+  const r = w.run('git commit -q --allow-empty -F ../m', { cwd: join(w.root, 'w'), branch: 'main', ok: true, during }); w.run('git worktree remove ../w && git branch -q -D feat/w');
+  assert.deepEqual(stepEvidence({ repo: w.dir, runs: [add, r] }).map((e) => [e.sha, e.kind, e.branch]), [[null, 'unclear', 'feat/w']]);
+});
 test('folder and branch are gone: unclear, with the branch the record names', (t) => {
   const w = world(t), r = [w.run('git worktree add -q -b feat/w ../w'), w.run('git commit -q --allow-empty -m "add w"', { cwd: join(w.root, 'w'), branch: 'feat/w' }), w.run('git worktree remove ../w && git branch -q -D feat/w && git reflog expire --expire=now --all')];
   assert.deepEqual(w.of(r).filter((e) => e.t === 'commit').map((e) => [e.sha, e.kind, e.branch, e.said, e.to > e.from]), [[null, 'unclear', 'feat/w', [sha256('add w').slice(0, 16)], true]]);

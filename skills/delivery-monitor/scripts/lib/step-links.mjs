@@ -107,7 +107,8 @@ export function stepEvidence({ repo, runs, worktrees = [] }) {
     else {
       const inside = named.filter((w) => w.at <= run.start && (dir === w.path || dir.startsWith(`${w.path}/`))).at(-1), names = [...new Set([inside?.branch, run.branch].filter(Boolean))];
       // A folder nobody can look at is this project's only when its branch is.
-      for (const b of names) { const l = logOfBranch(b); if (l?.some((e) => e.made && e.at >= from && e.at <= to)) { log = l; break; } }
+      // The branch in the record may be the one of another folder: there the command has to show the commit's message.
+      for (const [i, b] of names.entries()) { const l = logOfBranch(b); if (l?.some((e) => e.made && e.at >= from && e.at <= to && (i === 0 || (e.subject.length > 2 && run.command.includes(e.subject))))) { log = l; break; } }
       if (!log && (inside || dir.startsWith(`${owner}/`))) { const l = everyCommit().filter((e) => e.at >= from && e.at <= to && e.subject.length > 2 && run.command.includes(e.subject)); if (l.length && l.length <= made.length) log = l.map((e) => ({ ...e, made: 'commit', branch: names[0] ?? null })); }
       if (!log) { if (run.ok && names.length && made.some((g) => g.verb === 'commit') && (inside || dir.startsWith(`${owner}/`))) add({ t: 'commit', sha: null, kind: 'unclear', how: 'log gone', at: run.start, from, to, said: made.flatMap(messageOf), branch: names[0] }); return; }
     }

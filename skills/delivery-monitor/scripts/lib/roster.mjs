@@ -13,6 +13,8 @@ const sorted = (xs) => [...new Set(xs)].sort();
 export const UNMAPPED_FACTORIES = ['product-management', 'security-testing'];
 export const FACTORIES = [...Object.keys(map.factories), ...UNMAPPED_FACTORIES];
 const rolesOf = (f) => (Object.hasOwn(map.factories, f) ? map.factories[f] : []);
+/** The one shipped factory with this role; null for none or several. */
+export function shippedFactory(role) { const f = Object.keys(map.factories).filter((x) => rolesOf(x).includes(role)); return f.length === 1 ? f[0] : null; }
 /** The participating factories of a roster snapshot that have no role map. */
 export const unmappedFactories = (roster) => (Array.isArray(roster?.factories) ? roster.factories.filter((f) => UNMAPPED_FACTORIES.includes(f)) : []);
 export function installedAgents(repo) {

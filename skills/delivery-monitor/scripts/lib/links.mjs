@@ -25,6 +25,7 @@ export function factoryOf(repo, host, role) {
 }
 
 const keyOf = (e) => JSON.stringify([e.t, e.sha ?? null, e.sha == null ? e.branch ?? null : null, e.from ?? null, e.to ?? null, e.verb ?? null, e.pr ?? null, e.repo ?? null]);
+export const sameEvidence = (a, b) => keyOf(a) === keyOf(b);
 const RANK = { wrote: 3, 'took part': 2, unclear: 1 };
 const problem = (r) => !isObject(r) || r.v !== VERSION || typeof r.step !== 'string' || !Array.isArray(r.evidence) || !r.evidence.every((e) => isObject(e) && typeof e.t === 'string');
 
@@ -45,7 +46,7 @@ function together(lines) {
   for (const r of [...lines].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     const s = steps.get(r.step) ?? { step: r.step, role: null, factory: null, factory_version: null, capture: r.capture, at: r.at, found: new Map() };
     s.role ??= r.role ?? null; if (s.factory == null && r.factory != null) { s.factory = r.factory; s.factory_version = r.factory_version ?? null; }
-    for (const e of r.evidence) { const k = keyOf(e), had = s.found.get(k); if (!had || (RANK[e.kind] ?? 0) > (RANK[had.kind] ?? 0)) s.found.set(k, e); }
+    for (const x of r.evidence) { const e = r.capture === 'recovered' ? { ...x, recovered: true } : x, k = keyOf(e), had = s.found.get(k); if (!had || (RANK[e.kind] ?? 0) > (RANK[had.kind] ?? 0)) s.found.set(k, e); }
     steps.set(r.step, s);
   }
   return steps;

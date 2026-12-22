@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { parseTranscript } from '../../hooks/dispatch-hook.mjs';
 import { cliError, resolveOwnerRepo } from './paths.mjs';
+import { eachRecord } from './transcripts.mjs';
 import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript } from './dispatches.mjs';
 
 const idLike = (value) => typeof value === 'string' && value.length > 0 && !/[\s:/\\]/.test(value);
@@ -11,9 +12,7 @@ const entries = (path) => { try { return readdirSync(path, { withFileTypes: true
 const keyOf = (session, agent) => `claude:${session}:${agent}`;
 const readMeta = (path) => { try { const meta = JSON.parse(readFileSync(path.replace(/\.jsonl$/, '.meta.json'), 'utf8')); return meta && typeof meta === 'object' ? meta : {}; } catch { return {}; } };
 function readRecords(path) {
-  const text = readFileSync(path, 'utf8'), rows = [];
-  for (const line of text.split('\n')) { if (!line.trim()) continue; try { const row = JSON.parse(line); if (row && typeof row === 'object' && !Array.isArray(row)) rows.push(row); } catch { /* a torn row does not erase readable evidence */ } }
-  return rows;
+  const rows = []; eachRecord(path, (r) => rows.push(r)); return rows;
 }
 function projectRoot(repo, env) {
   const owner = resolveOwnerRepo(repo);
@@ -99,6 +98,14 @@ function inventory(repo, env, since = null, { keepParsed = true } = {}) {
   const noChild = [...results.keys()].filter((key) => !identities.has(key)).length;
   for (const key of results.keys()) identities.add(key);
   return { owner, children, parents, results, unidentified, unreadable, interrupted, oldest, identities, noChild };
+}
+/** The transcripts of the project by session: `{session, main, children: [{path, key, role}]}`, only children with a known id. */
+export function transcriptFiles(repo, env) {
+  const inv = inventory(repo, env, null, { keepParsed: false }), { root } = projectRoot(repo, env), sessions = new Map();
+  const of = (session) => { if (!sessions.has(session)) sessions.set(session, { session, main: null, children: [] }); return sessions.get(session); };
+  for (const c of inv.children) if (c.key && !c.unreadable) of(c.session).children.push({ path: c.path, key: c.key, role: c.meta.agentType || inv.results.get(c.key)?.input?.subagent_type || null });
+  for (const name of inv.parents) of(name.slice(0, -6)).main = join(root, name);
+  return { owner: inv.owner, sessions: [...sessions.values()], unidentified: inv.unidentified, unreadable: inv.unreadable };
 }
 function dateBound(since) { if (since == null) return null; const parsed = Date.parse(since); if (!Number.isFinite(parsed)) throw cliError('USAGE', '--since must be an ISO date'); return parsed; }
 
