@@ -10,7 +10,7 @@ against your application code.
 
 For the pipeline picture, roster, and the artifact conventions, read the factory
 README first — this guide assumes it and focuses on **adoption**:
-[`factories/product-management/README.md`](../../factories/product-management/README.md).
+[`bundles/product-management/README.md`](../../bundles/product-management/README.md).
 
 **Pick your path:**
 
@@ -76,8 +76,8 @@ Two things sharpen the loop but are optional:
 | **Tracker cross-check** in `journeys-to-hypotheses` | Your issue tracker named in `.agents/profile.md` (`gh` / `glab` on PATH). Degrades gracefully — with no tracker it just marks those columns n/a. |
 | **Market / desk research** in `deep-research` | Web access wired into your host so Sam can pull sources. |
 
-The factory install (`--factory`) currently targets **Claude Code**; other hosts
-use the manual `--agents` form. Host-specific launch syntax and flags:
+The factory install (`--factory`) works on every host with `--target <host>`;
+which context hooks come with it differs per host. Host-specific launch syntax and flags:
 [README.md](../../README.md).
 
 ---
@@ -100,13 +100,10 @@ This installs the 2 agents into `.claude/agents/`, their 10 discovery skills
 and splices the team conventions into `AGENTS.md` / `CLAUDE.md` under
 `<!-- FACTORY:product-management -->`.
 
-For Copilot / Cursor / Windsurf, use the manual form:
+For another host, add `--target` (`copilot`, `cursor`, `windsurf` or `codex`):
 
 ```bash
-npx github:arozumenko/sdlc-skills init \
-  --target copilot \
-  --agents product-owner,discovery-researcher \
-  --yes
+npx github:arozumenko/sdlc-skills init --factory product-management --target copilot
 ```
 
 ### 2. Bring an ask to `product-owner`
@@ -231,7 +228,7 @@ docs/discovery/
 ```
 
 Three rules the team obeys (full detail in the factory README and
-[`instructions.md`](../../factories/product-management/instructions.md)):
+[`instructions.md`](../../bundles/product-management/instructions.md)):
 
 - **IDs are scanned, never reused** — `PRB-NNN` / `HYP-NNN` / `DEC-NNN`, the next
   free number found by scanning the folder.

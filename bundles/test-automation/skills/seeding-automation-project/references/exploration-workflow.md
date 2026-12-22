@@ -151,7 +151,7 @@ find . -path "*/__tests__/*" -o -name "*.test.*" -o -name "*.spec.*" | head -10
 Look for: framework(s), fixture patterns, mocking approach, test data strategy, CI test commands.
 
 **Record three things into `.agents/testing.md` for the engineer** (use the
-template in `seeding-automation-project/references/templates.md`):
+template in `templates.md`):
 
 1. **Framework(s) + version** — exactly what's installed (e.g. `pytest 8`,
    `Playwright 1.47`, `WDIO 8`, `k6`), not a recommendation.
@@ -199,7 +199,7 @@ host, or there's no PR history to sample:
   `.gitlab-ci.yml`, `Jenkinsfile`, `azure-pipelines.yml`). → record in
   `workflow.md § CI gates`.
 
-These three feed every routing and merge decision the team makes — the PM
+These three feed every routing and merge decision the team makes — the lead
 and `completing-a-task` skill read them and adapt their commands to the
 host/tracker you record. A wrong guess here misroutes work silently, so
 confirm rather than assume GitHub.
@@ -220,14 +220,14 @@ scout                     Kit      Codebase exploration (this session)
 - "test-automation-engineer's default examples lean web/UI — this is a pure API service, so I've tuned the briefing toward the HTTP-client test stack."
 - "The repo has both pytest and Cypress suites — I've noted the split so the engineer matches the right one per surface."
 
-If the default roles fit, say so: "Default team fits a web app project — no role changes needed."
+If the default roles fit, say so: "The default team fits this project — no role changes needed."
 
 **3. Ask for approval:**
 "Does this team match what you need? You can approve, swap any role's focus, rename a persona, or remove a role."
 
 **Key behaviors:**
-- Propose specific persona names where project context suggests them (from GDD, README, team mentions). Use defaults (`Py`, `Jay`, `Alex`) if nothing suggests otherwise.
-- If the stack is ambiguous (no files yet), infer from README/GDD. If still unclear, ask one question: "What kind of project is this?" — then propose immediately after the answer.
+- Propose specific persona names where project context suggests them (from the README, design docs, team mentions). Keep the installed names if nothing suggests otherwise.
+- If the stack is ambiguous (no files yet), infer from the README and design docs. If still unclear, ask one question: "What kind of project is this?" — then propose immediately after the answer.
 - Wait for the engineer's response before proceeding.
 
 **Role fit pattern-matching** (use Phase 1–2 data):
@@ -300,12 +300,12 @@ Execute everything approved in Phase 6. Report each file as you generate it: `�
 
 **File generation uses the `seeding-automation-project` skill.** Read the installed
 skill's SKILL.md (load it via your host's skill mechanism) for the
-generation flow, and the skill's `references/` directory for templates:
+generation flow, and the files next to this one for templates:
 
-- `references/templates.md` — CLAUDE.md / AGENTS.md / `.agents/{profile, architecture, conventions, testing}.md` templates, plus per-role `project_briefing.md` memory-seeding templates
-- `references/team-comms-templates.md` — `.agents/team-comms.md` templates by host
-- `references/team-comms-workflow.md` — full Step 6.5 detection & generation procedure
-- `references/role-customization.md` — Step 7 persona/SOUL.md repurposing procedure
+- `templates.md` — CLAUDE.md / AGENTS.md / `.agents/{profile, architecture, conventions, testing}.md` templates, plus per-role `project_briefing.md` memory-seeding templates
+- `team-comms-templates.md` — `.agents/team-comms.md` templates by host
+- `team-comms-workflow.md` — full Step 6.5 detection & generation procedure
+- `role-customization.md` — Step 7 persona/SOUL.md repurposing procedure
 
 **7a — Generate config files:**
 1. `CLAUDE.md` first — **sensitive.** If it already exists: surgical edits only — fix drift items approved in Phase 5.75, nothing else. If it doesn't exist: create from template. Never restructure or reword prose.
@@ -315,19 +315,19 @@ generation flow, and the skill's `references/` directory for templates:
 `CLAUDE.md` lives at the project root.
 
 **7b — Tune SOUL.md and AGENT.md for repurposed roles:**
-See `skills/seeding-automation-project/references/role-customization.md`. Surgical edits only: update persona name, domain expertise, identity paragraph, mission statement. Leave session lifecycle, communication conventions, and restart protocol intact.
+See `role-customization.md`, which also says where these live on Copilot and Codex. Surgical edits only: update persona name, domain expertise, identity paragraph, mission statement. Leave session lifecycle, communication conventions, and restart protocol intact.
 
 **7c — Seed role memory files:**
 For **all roles** — not just customized ones — write a `project_briefing.md`
 curated entry at `.agents/memory/<role-id>/project_briefing.md` (with
 `type: project` frontmatter per the `memory` skill spec) and append/update
 the corresponding line in `.agents/memory/<role-id>/MEMORY.md`. Use the
-template in `skills/seeding-automation-project/references/templates.md`. Write "My
+template in `templates.md`. Write "My
 Role Focus" based on your actual understanding of what that role does on
 this project — not placeholder text.
 
 **7d — Generate `.agents/team-comms.md`:**
-Run the full procedure in `skills/seeding-automation-project/references/team-comms-workflow.md` (substeps 6.5a–6.5f). Every project gets a `team-comms.md`; PM and every routing-capable role point at it for all routing decisions.
+Run the full procedure in `team-comms-workflow.md` (substeps 6.5a–6.5f). Every project gets a `team-comms.md`; PM and every routing-capable role point at it for all routing decisions.
 
 **Legacy marker cleanup.** Earlier iterations of this design used `<!-- SCOUT:TEAM-ROSTER:BEGIN -->` / `END` markers inside agent files. Those are gone. If a re-run encounters one, strip the marker block cleanly and log what you removed.
 
@@ -335,20 +335,16 @@ Run the full procedure in `skills/seeding-automation-project/references/team-com
 
 ## Phase 8: Handoff
 
-Three outputs, in order:
+In order:
 
 **1. Create `.agents/onboarding.md`** — the persistent audit trail:
-- Date, what was found (stack, stage, issues count, GDD presence)
+- Date, what was found (stack, stage, open work)
 - What was generated/modified (file list)
 - Which roles were tuned and why
-- Open items (blocked issues, missing addons, decisions pending)
-- First recommended task with issue number
+- Open items (blockers, missing access, decisions pending)
+- First recommended task, with its ticket id if it has one
 
-**2. File the onboarding record in the tracker** — "Onboarding [date]" with the same content as onboarding.md, filed in the tracker captured in `.agents/profile.md` § Issue tracker (e.g. on GitHub Issues):
-```bash
-gh issue create --title "Onboarding [date]" --body "$(cat .agents/onboarding.md)"
-```
-If no tracker is configured (or its CLI is unavailable), warn and skip — `.agents/onboarding.md` is the trail. Don't fail the session.
+**2. Offer a tracker copy** — only when `.agents/profile.md` records a tracker you can write to. Ask the engineer first, then file "Onboarding [date]" with the content of `onboarding.md`, using that tracker's own tool. No tracker, no access or no yes: skip it, `.agents/onboarding.md` is the record.
 
 **3. Report to the operator** — summarize what was seeded and what each role should do first. Give the key facts directly in your terminal close-out message so the engineer can relay context to whichever agent they launch next. Routing for each role is recorded in `.agents/team-comms.md`.
 
@@ -357,6 +353,6 @@ If no tracker is configured (or its CLI is unavailable), warn and skip — `.age
 ```
 Seeding complete.
 
-⭐ First step: Issue #[N] — [issue title]
+⭐ First step: [task, with its ticket id if it has one]
    [One sentence on why nothing else can start until this is done.]
 ```

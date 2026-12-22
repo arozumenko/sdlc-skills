@@ -70,7 +70,7 @@ escalations). Tech-lead is no longer in the test-automation path.
 on hybrid projects, PM and `test-automation-lead` coexist as peers, and
 PM points TA traffic at `test-automation-lead` via a user-readable
 prompt (not a subagent dispatch). Full routing rules:
-[`agents/test-automation-lead/AGENT.md`](../../factories/test-automation/agents/test-automation-lead/AGENT.md).
+[`agents/test-automation-lead/AGENT.md`](../../bundles/test-automation/agents/test-automation-lead/AGENT.md).
 
 ## Co-install with manual-qa — first-class, not an afterthought
 
@@ -258,8 +258,8 @@ Plus:
 - An application reachable at `$BASE_URL` (existing-project flow only)
 - Host MCP tools wired in (optional — TMS has a markdown fallback)
 
-Your host can be GitHub Copilot CLI, Claude Code, Cursor, or
-Windsurf — the installer targets all four. Host-specific launch
+Your host can be GitHub Copilot CLI, Claude Code, Cursor, Windsurf,
+or Codex — the installer targets all five. Host-specific launch
 syntax and install flags: [README.md](../../README.md).
 
 ### Before you seed
@@ -366,7 +366,7 @@ and ideally TMS MCP tools. If any of these are missing, see the
 cd /path/to/your-automation-repo
 ```
 
-**Easiest path — factory install** (works for Claude Code, Copilot, Cursor, and Windsurf). One command installs the test-automation pipeline (`scout` + `test-automation-lead` + `test-automation-engineer`), their declared skills, per-role briefing overlays, and the pipeline's onboarding instructions:
+**Easiest path — factory install** (works for Claude Code, Copilot, Cursor, Windsurf, and Codex). One command installs the test-automation pipeline (`scout` + `test-automation-lead` + `test-automation-engineer`), their declared skills, per-role briefing overlays, and the pipeline's onboarding instructions:
 
 ```bash
 npx github:arozumenko/sdlc-skills init --factory test-automation --yes
@@ -376,12 +376,12 @@ npx github:arozumenko/sdlc-skills init --factory test-automation --target copilo
 ```
 
 This expands to the same content as the manual `--agents` form below, plus:
-- briefing overlays (`factories/test-automation/briefings/*.md`) seeded into each role's `.agents/memory/<role>/project_briefing.md`
+- briefing overlays (`bundles/test-automation/briefings/*.md`) seeded into each role's `.agents/memory/<role>/project_briefing.md`
 - team instructions spliced into `AGENTS.md` / `CLAUDE.md` under `<!-- FACTORY:test-automation -->` markers
 
-See `factories/test-automation/README.md` for what's included.
+See `bundles/test-automation/README.md` for what's included.
 
-Swap `--target` per host (`claude` / `cursor` / `windsurf` / `copilot`); omit it to install into every detected IDE directory. The manual `--agents` form below is only needed if you want to hand-pick a subset of the roster instead of the whole factory.
+Swap `--target` per host (`claude` / `cursor` / `windsurf` / `copilot` / `codex`); omit it to install into every detected IDE directory. The manual `--agents` form below is only needed if you want to hand-pick a subset of the roster instead of the whole factory.
 
 **Simplest manual form — let agent frontmatter resolve the skills automatically.** The installer reads each agent's `skills:` frontmatter, partitions into monorepo + external, fetches the externals, and reports both lists before installing:
 
@@ -416,7 +416,7 @@ npx github:arozumenko/sdlc-skills init \
 > **Pitfalls the installer now catches:** a space inside the comma list (`--skills a,b, c,d`) gets split by the shell — only the first chunk reaches `--skills`. The hardened parser errors loudly on the orphan fragments now and tells you how to fix it.
 
 Swap `--target` per host (`claude` / `cursor` / `windsurf` /
-`copilot`). Omit `--target` to install into every detected IDE
+`copilot` / `codex`). Omit `--target` to install into every detected IDE
 directory. For Copilot users who see directories where `.agent.md`
 files should be: `npx github:arozumenko/sdlc-skills init fix-copilot`
 (see [README.md](../../README.md) for the `--soul` modes).
@@ -436,7 +436,7 @@ the override into `.agents/role-overrides.md` with a fallback-tier
 warning. The pipeline runs, but a tech-lead or generic dev filling
 test-automation-engineer's slot ships less framework-faithful tests than test-automation-engineer would —
 prefer installing the dedicated agent when you can. See
-[`skills/seeding-automation-project/references/role-overrides.md`](../../factories/test-automation/skills/seeding-automation-project/references/role-overrides.md)
+[`skills/seeding-automation-project/references/role-overrides.md`](../../bundles/test-automation/skills/seeding-automation-project/references/role-overrides.md)
 for the substitution table.
 
 ### 2. Seed via scout
@@ -462,7 +462,7 @@ Onboard this repo for the test-automation workflow. Load the
 seeding-automation-project skill. DO NOT scaffold a framework, modify app
 code, or rewrite tests — discover and document what's there.
 
-Host: <GitHub Copilot CLI | Claude Code | Cursor | Windsurf>
+Host: <GitHub Copilot CLI | Claude Code | Cursor | Windsurf | Codex>
 
 ## Systems + where work comes from
 Issue tracker:      <github-issues | jira | gitlab-issues | azure-boards | linear | none | ASK>
@@ -497,7 +497,7 @@ Scout writes `.agents/testing.md`, `.agents/architecture.md`,
 `.agents/testing.md § Execution provider` (`manual-qa` | `self`, detected
 from the manual-qa co-install) and `§ Coverage idiom` (the framework-native
 carrier for the coverage declaration). Full procedure:
-[`skills/seeding-automation-project/SKILL.md`](../../factories/test-automation/skills/seeding-automation-project/SKILL.md).
+[`skills/seeding-automation-project/SKILL.md`](../../bundles/test-automation/skills/seeding-automation-project/SKILL.md).
 
 **Keep the seed as a committed file** — e.g. `SEED_PROMPT.md` at the repo
 root — and paste it to scout rather than retyping it. The team then evolves
@@ -526,7 +526,7 @@ transport, or an MCP server name when multiple candidates exist).
 
 Full schema + all adapter variants (Xray / Zephyr / TestRail /
 Azure / markdown; MCP vs HTTP transport):
-[`skills/test-automation-workflow/references/tms-adapters.md`](../../factories/test-automation/skills/test-automation-workflow/references/tms-adapters.md).
+[`skills/test-automation-workflow/references/tms-adapters.md`](../../bundles/test-automation/skills/test-automation-workflow/references/tms-adapters.md).
 
 No TMS? The markdown adapter is a one-liner — case files live in the
 repo (manual-qa's `tasks/<suite>/TC-*.md` convention), and TA reads them
@@ -577,7 +577,7 @@ and hand it this no-op routing prompt:
 
 If the smoke fails, the dispatch wiring is broken on this host. See
 [`skills/test-automation-workflow/references/orchestration-playbook.md` § How to dispatch a subagent
-(host preflight)](../../factories/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#how-to-dispatch-a-subagent-host-preflight) and re-read
+(host preflight)](../../bundles/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#how-to-dispatch-a-subagent-host-preflight) and re-read
 `.agents/team-comms.md` for the per-host invocation pattern. Re-run
 the smoke until it passes before continuing.
 
@@ -588,12 +588,12 @@ a navigation, a simple form. The point is to prove the pipeline, not
 the app.
 
 The full routing flow lives in the orchestration playbook —
-[`skills/test-automation-workflow/references/orchestration-playbook.md` § Canonical dispatch templates](../../factories/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#canonical-dispatch-templates).
+[`skills/test-automation-workflow/references/orchestration-playbook.md` § Canonical dispatch templates](../../bundles/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#canonical-dispatch-templates).
 The engineer's own process (six-phase loop, the three route disciplines,
 no-defect-masking, Run Report template) is in
-[`skills/test-automation-implementation/SKILL.md`](../../factories/test-automation/skills/test-automation-implementation/SKILL.md);
+[`skills/test-automation-implementation/SKILL.md`](../../bundles/test-automation/skills/test-automation-implementation/SKILL.md);
 the coverage grammar in
-[`references/coverage-contract.md`](../../factories/test-automation/skills/test-automation-workflow/references/coverage-contract.md).
+[`references/coverage-contract.md`](../../bundles/test-automation/skills/test-automation-workflow/references/coverage-contract.md).
 Shape:
 
 1. **Intake (test-automation-lead)** resolves the case with one TMS/tasks
@@ -691,15 +691,15 @@ the gate are paid once for the whole batch instead of once each.
 
 Beyond one batch, batches compose into **campaigns** — waves, a
 foundation pass, and clusters of similar cases planned together:
-[`references/campaign-planning.md`](../../factories/test-automation/skills/test-automation-workflow/references/campaign-planning.md).
+[`references/campaign-planning.md`](../../bundles/test-automation/skills/test-automation-workflow/references/campaign-planning.md).
 The loop itself, its defaults and its serialization rules:
-[`references/orchestration-playbook.md` § The loop: plan → run → close](../../factories/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#the-loop-plan--run--close), plus
-[`references/commands.md`](../../factories/test-automation/skills/test-automation-workflow/references/commands.md)
+[`references/orchestration-playbook.md` § The loop: plan → run → close](../../bundles/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#the-loop-plan--run--close), plus
+[`references/commands.md`](../../bundles/test-automation/skills/test-automation-workflow/references/commands.md)
 for host-specific sub-agent spawning recipes.
 
 **Work that isn't a test case** — tech-debt, a migration, framework
 improvements, suite health — runs the *same* loop: a
-[tech-task brief](../../factories/test-automation/skills/test-automation-workflow/references/tech-task-brief.md)
+[tech-task brief](../../bundles/test-automation/skills/test-automation-workflow/references/tech-task-brief.md)
 takes the case's place as the unit contract (source, scope from the real
 code, out-of-scope, acceptance criteria, blast radius, verification),
 and build → static review → merge → one gate is unchanged. Ask the lead
@@ -754,7 +754,7 @@ owns it.**
 
    > Bootstrap a test-automation scaffold for this empty repo. Pick
    > the framework per the decision flow in
-   > [`skills/test-automation-workflow/references/framework-scaffold.md`](../../factories/test-automation/skills/test-automation-workflow/references/framework-scaffold.md)
+   > [`skills/test-automation-workflow/references/framework-scaffold.md`](../../bundles/test-automation/skills/test-automation-workflow/references/framework-scaffold.md)
    > — test surface first (UI / API / mobile / performance), then the
    > project's primary language within that surface.
    > Define page-object style, fixture pattern, naming, run command,
@@ -777,7 +777,7 @@ gets real once 3–4 cases have shipped and a body of convention exists to
 mirror.
 
 test-automation-lead's full framework-architecture contract lives in
-[`skills/test-automation-workflow/references/orchestration-playbook.md` § Framework architecture](../../factories/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#framework-architecture).
+[`skills/test-automation-workflow/references/orchestration-playbook.md` § Framework architecture](../../bundles/test-automation/skills/test-automation-workflow/references/orchestration-playbook.md#framework-architecture).
 
 ---
 

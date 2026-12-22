@@ -17,6 +17,7 @@ An agent for the [sdlc-skills](../../README.md) toolkit. The agent definition li
 ```text
 /plugin marketplace add arozumenko/sdlc-skills
 /plugin install scout@sdlc-skills
+/plugin install seeding-a-project@sdlc-skills   # scout's guide lives here
 ```
 
 ### npx CLI (Claude Code, Cursor, Windsurf, GitHub Copilot, Codex)
@@ -30,7 +31,11 @@ Installing an agent **auto-resolves its declared skills**: skills in this repo a
 ### Manual
 
 ```bash
-cp -r agents/scout .claude/agents/scout   # Claude Code / Cursor / Windsurf keep the directory
+# run in your project; KIT is your checkout of this repository
+# running it again overwrites local edits to these folders
+# for Cursor or Windsurf, use .cursor or .windsurf instead of .claude
+mkdir -p .claude/agents/scout && cp -r "$KIT/bundles/feature-development/agents/scout/." .claude/agents/scout
+mkdir -p .claude/skills/seeding-a-project && cp -r "$KIT/bundles/feature-development/skills/seeding-a-project/." .claude/skills/seeding-a-project   # scout's guide lives here
 ```
 
 For **GitHub Copilot**, agents must be flat files — use the CLI with `--target copilot`, or run `npx github:arozumenko/sdlc-skills init fix-copilot` to convert an existing install. For **Codex**, agents install as `.codex/agents/<name>.toml` — use the CLI with `--target codex` (a plain `cp` won’t work).
@@ -44,7 +49,7 @@ For **GitHub Copilot**, agents must be flat files — use the CLI with `--target
 - [`AGENT.md`](AGENT.md) — role, responsibilities, session start
 - [`RULES.md`](RULES.md) — operating rules
 - [`SOUL.md`](SOUL.md) — persona, voice, values
-- [`references/`](references/) — exploration workflow
+- Exploration workflow: [`seeding-a-project`](../../skills/seeding-a-project/references/exploration-workflow.md)
 
 ## Learn more
 

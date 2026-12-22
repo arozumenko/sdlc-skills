@@ -9,7 +9,7 @@ real devices).
 
 For the pipeline picture, roster, and the `{{base_url}}` / evidence rules, read
 the factory README first — this guide assumes it and focuses on **adoption**:
-[`factories/manual-qa/README.md`](../../factories/manual-qa/README.md).
+[`bundles/manual-qa/README.md`](../../bundles/manual-qa/README.md).
 
 **Pick your path:**
 
@@ -59,8 +59,8 @@ Plus a **running app** and the MCP server for your target:
 | **Mobile — cloud devices** | **Mobitru** device-farm credentials wired into the host MCP config |
 
 Test credentials for any auth-gated flows you want covered. The factory install
-(`--factory`) currently targets **Claude Code**; other hosts use the manual
-`--agents` form. Host-specific launch syntax and flags:
+(`--factory`) works on every host with `--target <host>`; which context hooks
+come with it differs per host. Host-specific launch syntax and flags:
 [README.md](../../README.md).
 
 ---
@@ -81,13 +81,10 @@ This installs the 7 agents into `.claude/agents/`, seeds the reference docs
 (case format, template, report format) into `.agents/manual-qa/knowledge/`,
 wires the context hooks, and splices the team conventions into `AGENTS.md`.
 
-For Copilot / Cursor / Windsurf, use the manual form:
+For another host, add `--target` (`copilot`, `cursor`, `windsurf` or `codex`):
 
 ```bash
-npx github:arozumenko/sdlc-skills init \
-  --target copilot \
-  --agents app-profiler,test-run-lead,test-author,test-sizer,test-runner,test-reporter,qa-auditor \
-  --yes
+npx github:arozumenko/sdlc-skills init --factory manual-qa --target copilot
 ```
 
 ### 2. Onboard the app with `app-profiler`
@@ -103,7 +100,7 @@ app live and writes `.agents/manual-qa/app_profile.md` — URLs, auth, key pages
 reliable selectors, fragile areas. For a **mobile** target, `app-profiler`
 carries the `mobile-testing` skill and profiles via Appium / the device farm
 instead of a browser. Full role contract:
-[`app-profiler/AGENT.md`](../../factories/manual-qa/agents/app-profiler/AGENT.md).
+[`app-profiler/AGENT.md`](../../bundles/manual-qa/agents/app-profiler/AGENT.md).
 
 **Review `app_profile.md` before running.** Selectors and auth come from here;
 a thin or wrong profile produces flaky runs.
@@ -153,8 +150,8 @@ confidence ≥5) are then **codified**: `qa-auditor` (standalone) or
 `test-run-lead` (lead-routed) dispatches `test-author` with the findings,
 which authors `TC-NNN` regression cases under `tasks/<suite>/` — ordinary
 suite cases a later `test-run-lead` run can pick up via `test-runner` like
-any other case. Full detail: [factories/manual-qa/README.md § Audit
-mode](../../factories/manual-qa/README.md#audit-mode).
+any other case. Full detail: [bundles/manual-qa/README.md § Audit
+mode](../../bundles/manual-qa/README.md#audit-mode).
 
 ---
 
@@ -176,7 +173,7 @@ You can also run `test-author` / `test-sizer` **standalone** to build out a
 suite outside of a run. The `tasks/` suite becomes a living regression set that
 grows over time; re-run `app-profiler` after UI changes so selectors and flows
 stay accurate. Case format + template:
-[`knowledge/`](../../factories/manual-qa/knowledge/).
+[`knowledge/`](../../bundles/manual-qa/knowledge/).
 
 ---
 
@@ -207,7 +204,7 @@ reports/screenshots/                 evidence screenshots from runs
 ```
 
 Two rules every case obeys (full detail in the factory README and
-[`instructions.md`](../../factories/manual-qa/instructions.md)):
+[`instructions.md`](../../bundles/manual-qa/instructions.md)):
 
 - **`{{base_url}}` substitution** — all case URLs are written `{{base_url}}/path`
   and resolved at run time, keeping cases environment-agnostic.
@@ -232,7 +229,7 @@ Two rules every case obeys (full detail in the factory README and
 - **Mobile session won't start** → see the `mobile-testing` skill's
   troubleshooting (Appium driver readiness, device trust, WebDriverAgent, or
   Mobitru credentials):
-  [`mobile-testing/SKILL.md`](../../factories/manual-qa/skills/mobile-testing/SKILL.md).
+  [`mobile-testing/SKILL.md`](../../bundles/manual-qa/skills/mobile-testing/SKILL.md).
 - **MCP auth errors** → token rotated / scope missing. Fix the MCP server config
   in the host (`~/.claude.json`, `.mcp.json`, Copilot settings), never in the
   project repo, then restart the session.

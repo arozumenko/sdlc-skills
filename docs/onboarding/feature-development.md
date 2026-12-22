@@ -8,7 +8,7 @@ features."
 
 For the pipeline picture, roster, and overlay model, read the factory README
 first — this guide assumes it and focuses on **adoption**:
-[`factories/feature-development/README.md`](../../factories/feature-development/README.md).
+[`bundles/feature-development/README.md`](../../bundles/feature-development/README.md).
 
 **Pick your path:**
 
@@ -38,7 +38,7 @@ You → ba (story) → project-manager (routes) → tech-lead (decomposes)
 `project-manager` is the **top-level orchestrator you launch directly**. The
 core `tech-lead` and `qa-engineer` auto-tune to the platforms your dev-role
 selection spans (web, iOS, Android, or any combination) via the factory's
-overlay model — see [`factories/SPEC.md`](../../factories/SPEC.md).
+overlay model — see [`bundles/SPEC.md`](../../bundles/SPEC.md).
 
 ---
 
@@ -74,7 +74,7 @@ Per-stack tooling — only what your selected dev roles need:
 > virtualization (KVM on Linux, Hypervisor.framework on macOS), which fails
 > outright on some corporate/locked-down laptops. Confirm that works *before*
 > the first Android change reaches the merge gate. See
-> [`factories/feature-development/agents/android-dev/README.md`](../../factories/feature-development/agents/android-dev/README.md#what-dan-does-not-do)
+> [`bundles/feature-development/agents/android-dev/README.md`](../../bundles/feature-development/agents/android-dev/README.md#what-dan-does-not-do)
 > for the full policy, including what changes if you install him standalone
 > (no `qa-engineer` to route to). Separately: if scout detects a Kotlin
 > Multiplatform project (`kotlin("multiplatform")`, a `commonMain/` source
@@ -82,9 +82,9 @@ Per-stack tooling — only what your selected dev roles need:
 > shared code — ownership of `commonMain/` between `ios-dev` and `android-dev`
 > is yours to arbitrate.
 
-Your host can be Claude Code, Cursor, Windsurf, or GitHub Copilot CLI. The
-factory install (`--factory`) currently targets **Claude Code**; other hosts use
-the manual `--agents` form below until the factory's `targets:` list expands.
+Your host can be Claude Code, Cursor, Windsurf, GitHub Copilot CLI or Codex;
+`--factory` with `--target <host>` installs the team on any of them. Which
+context hooks come with it differs per host.
 Host-specific launch syntax and install flags:
 [README.md](../../README.md).
 
@@ -118,7 +118,7 @@ ones. Pick more than one platform and the shared roles get the **superset**
 (e.g. `qa-engineer` keeps Playwright *and* gains the iOS testing skills *and*
 the Android testing skills).
 
-For Copilot / Cursor / Windsurf, use the manual form and swap `--target`:
+To pick the roles yourself, on any host, name them and set `--target`:
 
 ```bash
 npx github:arozumenko/sdlc-skills init \
@@ -142,7 +142,7 @@ Launch scout and paste a prompt like the one below. Scout already carries the
 Onboard this repo for feature development. Load the seeding-a-project skill.
 DO NOT scaffold or rewrite app code — discover and document what's there.
 
-Host: <Claude Code | GitHub Copilot CLI | Cursor | Windsurf>
+Host: <Claude Code | GitHub Copilot CLI | Cursor | Windsurf | Codex>
 
 ## Project systems
 Issue tracker:      <github-issues | jira | gitlab-issues | azure-boards | linear | none | ASK>
@@ -156,7 +156,7 @@ Merge strategy:     <squash | rebase | merge | ASK>
 Scout writes `.agents/architecture.md`, `.agents/workflow.md`,
 `.agents/profile.md`, `.agents/testing.md`, and `.agents/team-comms.md`, plus a
 per-role briefing under `.agents/memory/<role>/`. Full procedure:
-[`seeding-a-project/SKILL.md`](../../factories/feature-development/skills/seeding-a-project/SKILL.md).
+[`seeding-a-project/SKILL.md`](../../bundles/feature-development/skills/seeding-a-project/SKILL.md).
 
 **After scout completes, review `.agents/architecture.md` and
 `.agents/testing.md`.** If the stack, build command, test command, or the
@@ -190,7 +190,7 @@ tweak). The point is to prove the pipeline, not the feature.
 3. **dev role(s)** implement with TDD — backend and frontend stay aligned on the
    API contract (a contract change is two-sided and isn't done until both sides
    are updated). See
-   [`instructions.md`](../../factories/feature-development/instructions.md).
+   [`instructions.md`](../../bundles/feature-development/instructions.md).
 4. **`qa-engineer`** verifies the PR — reproduces, runs e2e where relevant,
    reports with file:line refs.
 5. **`project-manager` merges** per `.agents/profile.md`'s merge policy.
