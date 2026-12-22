@@ -9,7 +9,7 @@ import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
-import { composeRenames, reusedId } from './lib/renames.mjs';
+import { composeRenames, reusedId, underCurrentIds } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
@@ -206,8 +206,9 @@ function cmdPlanRegister(repo, f, io, now) {
   const rawDelta = planDelta(prev?.items ?? [], next, { keepMissing, renameMap });
   // F10.3: removing delivered scope never cancels its history — an item already `done` when it drops
   // out of the catalogue is counted as scope_removed_delivered, not emitted as a `cancelled` fact.
-  const scopeRemovedDelivered = rawDelta.cancelled.filter((i) => terminalState(active, i) === 'done');
-  const delta = { ...rawDelta, cancelled: rawDelta.cancelled.filter((i) => terminalState(active, i) !== 'done') };
+  const known = prev ? underCurrentIds(prev, active) : active;
+  const scopeRemovedDelivered = rawDelta.cancelled.filter((i) => terminalState(known, i) === 'done');
+  const delta = { ...rawDelta, cancelled: rawDelta.cancelled.filter((i) => terminalState(known, i) !== 'done') };
 
   if (f['dry-run']) { out(io, `DRY-RUN ${runId} v${full.version} created=${delta.created.length} estimated=${delta.estimated.length} cancelled=${delta.cancelled.length} scope_removed_delivered=${scopeRemovedDelivered.length}`); return 0; }
   const factories = f.factories ? String(f.factories).split(',') : [full.factory];
@@ -375,7 +376,7 @@ function conflictingRecord(activeList, rec, history) {
 
 function cmdEvent(repo, p, io, now) {
   const run = resolveRun(repo, p.flags.plan);
-  const { active } = resolveObservations(repo);
+  const active = underCurrentIds(run, resolveObservations(repo).active);
   // F10.1: a batch must validate each row against history including rows appended earlier in the
   // SAME batch, not just the pre-batch ledger snapshot. Accumulate per-item history as rows succeed.
   const historyByItem = new Map();

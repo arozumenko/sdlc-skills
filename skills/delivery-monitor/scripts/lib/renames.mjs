@@ -12,11 +12,16 @@ export function composeRenames(prev, renameMap, items) {
   return out;
 }
 
-/** The first new item of `next` whose id is an earlier id of another task: every record under that id already belongs to that
- * task. A rename back to the earlier id is the same task, and an item the plan already had is not refused now. */
+/** The first item of `next` that takes an earlier id of another task: every record under that id already belongs to that task.
+ * A task renamed back to its own earlier id is not one, and an item the plan already had is not refused now. */
 export function reusedId(prev, renameMap, next) {
-  const before = new Set(prev.items.map((i) => i.item_id)), back = new Set(Object.values(renameMap ?? {})), earlier = { ...renamesOf(prev), ...(renameMap ?? {}) };
-  const hit = next.find((i) => Object.hasOwn(earlier, i.item_id) && !back.has(i.item_id) && (!before.has(i.item_id) || Object.hasOwn(renameMap ?? {}, i.item_id)));
+  const renames = renameMap ?? {}, past = renamesOf(prev), earlier = { ...past, ...renames };
+  const had = new Set(prev.items.map((i) => i.item_id)), from = Object.fromEntries(Object.entries(renames).map(([a, b]) => [b, a]));
+  const hit = next.find(({ item_id: id }) => {
+    if (!Object.hasOwn(earlier, id)) return false;
+    if (Object.hasOwn(from, id)) return past[id] !== from[id];
+    return !had.has(id) || Object.hasOwn(renames, id);
+  });
   return hit ? { id: hit.item_id, now: earlier[hit.item_id] } : null;
 }
 
@@ -29,4 +34,15 @@ export function itemMapper(run, items = run.items) {
   const rows = new Map();
   for (const { item_id } of items) { const to = finalId(item_id); if (!rows.has(to)) rows.set(to, item_id); }
   return (id) => (typeof id === 'string' ? rows.get(finalId(id)) ?? id : id);
+}
+
+/** `observations` as if every one of `run` had been recorded under the id its task has now. A cancellation stays with the id it
+ * names: older versions wrote one for the earlier id of every renamed task. */
+export function underCurrentIds(run, observations) {
+  const idNow = itemMapper(run), refOf = new Map(run.items.map((i) => [i.item_id, i.ref]));
+  return observations.map((o) => {
+    const id = o.plan === run.run && o.event !== 'cancelled' ? idNow(o.item_id) : o.item_id;
+    if (id === o.item_id) return o;
+    return { ...o, item_id: id, ref: refOf.get(id), transition_id: o.transition_id.startsWith(`${o.item_id}/`) ? id + o.transition_id.slice(o.item_id.length) : o.transition_id };
+  });
 }

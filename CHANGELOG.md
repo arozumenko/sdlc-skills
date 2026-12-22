@@ -12,7 +12,7 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
 - `delivery-monitor`: it no longer commits, pushes or sets up a telemetry repository. A project that relied on the automatic push
   commits the files itself. On a new install git ignores the step and diagnostic files; `install-hooks.mjs --records shared`
-  commits them. Existing installs keep committing them.
+  commits them. Existing installs keep committing them. This holds on every host, and with tracking off.
 - Installer: `init delivery-tracking on|off` changes delivery tracking and installs nothing. Hooks removed by hand stay removed,
   an unrelated install does not touch them, and the installer no longer runs the project's copy of the hook installer. A factory can
   set `deliveryTracking: false`; `test-automation` does, so installed alone it does not track.

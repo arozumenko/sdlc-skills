@@ -57,6 +57,12 @@ function telemetryRemote(cwd) {
   }
 }
 
+/** Keeps the step records out of git wherever the monitor is installed: a host without its hooks can still import records. */
+export function protectRecords(cwd, pkgRoot, log = console.log) {
+  const r = spawnSync(process.execPath, [join(pkgRoot, "skills", "delivery-monitor", "scripts", "install-hooks.mjs"), "--ignore-only", "--repo", cwd], { cwd, encoding: "utf8", timeout: 60000 });
+  if (r.status !== 0) log(`\n  ! delivery-monitor: git may pick up its step records, the ignore lines were not written (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n")[0]})`);
+}
+
 /**
  * Decides and changes the hooks, says what happened through `log`, and returns `lock`, the value to record (null: keep it), and
  * `ok`, false when the hooks are not in the state this run wanted.
@@ -104,9 +110,9 @@ export function applyTracking({ cwd, pkgRoot, before, asked = null, lock = null,
   // Versions that had this file commit and push the whole telemetry folder from their hooks. An update can leave one in place
   // when it holds local changes.
   const pushes = existsSync(join(cwd, skillDir, "scripts", "lib", "sync.mjs"));
-  if (pushes && !before.wiredIn.length) {
-    say(`! delivery tracking: not switched on, the installed delivery-monitor is an older version that commits and pushes .agents/telemetry; update it first: ${UPDATE}`);
-    return { ok: false, lock: null };
+  if (pushes) {
+    say(`! delivery tracking: hooks not changed, the installed delivery-monitor is an older version that commits and pushes .agents/telemetry; update it first: ${UPDATE}`);
+    return { ok: asked !== "on", lock: null };
   }
   for (const name of before.wiredIn.length ? before.wiredIn : [SETTINGS[0]]) {
     const failed = hookInstaller(...localFlag(name));
@@ -116,7 +122,6 @@ export function applyTracking({ cwd, pkgRoot, before, asked = null, lock = null,
     }
   }
   say(`delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; to switch off: ${COMMAND} off)`);
-  if (pushes) say(`! delivery tracking: the installed delivery-monitor is an older version that commits and pushes .agents/telemetry; update it: ${UPDATE}`);
-  else if (telemetryRemote(cwd)) say("delivery tracking: the monitor no longer commits or pushes .agents/telemetry; another telemetry tool that is switched on still can");
+  if (telemetryRemote(cwd)) say("delivery tracking: the monitor no longer commits or pushes .agents/telemetry; another telemetry tool that is switched on still can");
   return { ok: true, lock: decision.lock };
 }

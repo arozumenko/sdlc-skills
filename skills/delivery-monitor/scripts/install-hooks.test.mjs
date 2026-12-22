@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, symlinkSync  , rmdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -95,6 +95,15 @@ test('step files that are already tracked stay shared when the ignore block is m
 test('a tracked file of the same name elsewhere in the project does not make a new install shared', () => {
   const repo = tmp(); writeFileSync(join(repo, 'dispatches-example.jsonl'), '{}\n'); g(repo, 'add', '-A');
   installIgnoreBlocks(repo);
+  assert.ok(ignored(repo, 'dispatches-t.jsonl'));
+});
+
+test('no hook is wired when the ignore lines cannot be written, and a later try still keeps the records local', () => {
+  const repo = stubHooks(tmp()), blocked = join(repo, '.agents', 'telemetry', 'delivery', '.gitignore'); mkdirSync(blocked, { recursive: true });
+  assert.notEqual(runScript(['--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0);
+  assert.equal(existsSync(join(repo, '.claude', 'settings.json')), false);
+  rmdirSync(blocked);
+  assert.equal(runScript(['--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0);
   assert.ok(ignored(repo, 'dispatches-t.jsonl'));
 });
 

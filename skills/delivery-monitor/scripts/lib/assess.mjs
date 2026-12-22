@@ -274,7 +274,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     const link = (p) => {
       const sha = p.mergeCommit?.oid ?? null;
       const byEvent = doneEvents.filter((o) => ((o.meta?.pr != null && o.meta.pr === p.number) || sameSha(o.meta?.git_sha, sha)));
-      if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, o.item_id) }])).values()].filter((x) => x.it) };
+      if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, idNow.get(o.plan)(o.item_id)) }])).values()].filter((x) => x.it) };
       const r = pick(p), it = winner(r);
       if (!it) return { items: [], cause: r.cause, note: r.note ?? 'no plan of its time has an item matching its branch or title, and no done event names it' };
       if (done(r.run, it)) return { how: r.how, items: [{ run: r.run, it }] };

@@ -100,13 +100,13 @@ export function recordsMode(repo, git = gitq) {
   return existsSync(deliveryDir(repo)) && git(deliveryDir(repo), ['ls-files', '--', 'dispatches-*.jsonl']) ? 'shared' : 'local';
 }
 export function installIgnoreBlocks(repo, { records = recordsMode(repo) } = {}) {
-  const note = 'transients only; plans/events/calibration stay COMMITTED';
-  spliceBlock(join(repo, '.gitignore'), ROOT_PATTERNS, note);
+  const note = 'transients only; plans/events/calibration stay COMMITTED', file = recordIgnore(repo);
   const tel = join(repo, '.agents', 'telemetry'), hadTelemetry = existsSync(tel);
-  if (hadTelemetry) spliceBlock(join(tel, '.gitignore'), INNER_PATTERNS, note);
-  const file = recordIgnore(repo);
+  // First: with only the root block on disk, a later run would take this for an install from before the choice.
   if (records === 'local') spliceBlock(file, RECORD_PATTERNS, 'step records stay on this machine; to commit them: install-hooks.mjs --records shared');
-  else if (hasBlock(file)) { const rest = textOf(file).replace(blockRe(), '\n').trim(); if (rest) writeFileSync(file, `${rest}\n`); else rmSync(file); }
+  spliceBlock(join(repo, '.gitignore'), ROOT_PATTERNS, note);
+  if (hadTelemetry) spliceBlock(join(tel, '.gitignore'), INNER_PATTERNS, note);
+  if (records === 'shared' && hasBlock(file)) { const rest = textOf(file).replace(blockRe(), '\n').trim(); if (rest) writeFileSync(file, `${rest}\n`); else rmSync(file); }
   return { root: 'installed', inner: hadTelemetry ? 'installed' : 'skipped (no .agents/telemetry)', records };
 }
 
@@ -265,7 +265,7 @@ export function doctorReport(repo, rel, opts = {}) {
   return { lines, ok };
 }
 
-const SWITCHES = ['--doctor', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host', '--skill-dir', '--records'];
+const SWITCHES = ['--doctor', '--ignore-only', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host', '--skill-dir', '--records'];
 const USAGE_TEXT = `Usage: node install-hooks.mjs [--repo <dir>] [--local] [--remove] [--doctor]
 
 With no flag: wires the SubagentStop and Stop capture hooks and the PreToolUse budget hook into .claude/settings.json of the
@@ -277,6 +277,7 @@ project and adds the managed .gitignore blocks. It never commits, pushes or crea
   --no-submodule   accepted for older callers; it changes nothing, since no submodule is ever created
   --remove         take this skill's hook entries out again; the records and their ignore lines stay
   --records <m>    local: git ignores the step records (a new install); shared: the project commits them; changes only this
+  --ignore-only    add or refresh only the managed .gitignore blocks; wires nothing
   --doctor         report the wiring and the telemetry state; writes nothing, always exits 0
   --host claude    the only supported host
   --help, -h       print this text; writes nothing
@@ -315,14 +316,17 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
     if (!RECORD_MODES.includes(records)) { process.stderr.write(`USAGE(--records takes ${RECORD_MODES.join(' or ')})\n`); return 2; }
     installIgnoreBlocks(repo, { records }); console.log(`step records: ${records}`); return 0;
   }
+  if (has('--ignore-only')) { console.log(`step records: ${installIgnoreBlocks(repo).records}`); return 0; }
   if (!remove && rel == null) { process.stderr.write(`USAGE(no copy of the delivery-monitor hooks inside ${repo}; install the skill there first, then run its own install-hooks.mjs)\n`); return 2; }
   // Checked before the first write: a settings file that does not parse is never replaced, and nothing else is written either.
   const target = settingsFile(repo, has('--local')), unreadable = settingsProblem(target);
   if (unreadable) { process.stderr.write(`USAGE(${target} ${unreadable}; fix or delete the file, then run this again — nothing was written)\n`); return 2; }
+  // Before the hooks, so no record is written that git would pick up. --remove leaves the ignore lines: the records stay on
+  // disk, and another tool may stage the folder.
+  const ig = remove ? null : installIgnoreBlocks(repo);
   const file = installClaude(repo, rel, { local: has('--local'), remove });
   console.log(`${remove ? 'REMOVED' : 'INSTALLED'} ${file}`);
-  // --remove leaves the ignore lines: the records stay on disk, and another tool may stage the folder.
-  if (!remove) { const ig = installIgnoreBlocks(repo); console.log(`ignore blocks: root=${ig.root} inner=${ig.inner}`); console.log(`step records: ${ig.records}`); }
+  if (ig) { console.log(`ignore blocks: root=${ig.root} inner=${ig.inner}`); console.log(`step records: ${ig.records}`); }
   console.log(`telemetry: ${telemetryMode(repo)}`);
   return 0;
 }

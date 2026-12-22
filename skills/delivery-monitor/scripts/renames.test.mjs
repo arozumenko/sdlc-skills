@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from './delivery.mjs';
@@ -33,7 +33,7 @@ async function project(t) {
     const plan = { campaign_id: 'sec', run_id: 'run-1', version, factory: 'feature-development', observation_start: '2026-11-01T00:00:00Z', source_epoch: { from: '2026-11-01T00:00:00Z', until: null, integration_ref: 'main' },
       campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [ref, ...others].map((x) => ({ ref: x })) }], ...(from ? { supersedes: { run: RUN, item_map: { [id(from)]: id(ref) } } } : {}) };
     writeFileSync(join(repo, 'plan.md'), `\`\`\`json delivery-plan\n${JSON.stringify(plan)}\n\`\`\`\n`);
-    await cli(['plan', 'register', '--from', 'plan.md', '--id', `reg-${version}`, '--no-calibrate', '--no-bind', ...(version > 1 ? ['--at', new Date(RECUT + version * 60_000).toISOString()] : ['--created-at', '2026-11-01T00:00:00Z'])], RECUT + version * 60_000);
+    return cli(['plan', 'register', '--from', 'plan.md', '--id', `reg-${version}`, '--no-calibrate', '--no-bind', ...(version > 1 ? ['--at', new Date(RECUT + version * 60_000).toISOString()] : ['--created-at', '2026-11-01T00:00:00Z'])], RECUT + version * 60_000);
   };
   /** A $7 dispatch and a done event, both recorded under the id `ref` has now. */
   const work = (ref, { at = T, end = END, doneAt = DONE } = {}) => {
@@ -53,7 +53,7 @@ async function project(t) {
     return { state: it.state, done_at: it.done_at, cost_usd: it.cost_usd };
   };
   const refs = async () => JSON.parse(await cli(['report', '--json'])).plans[0].items.filter((i) => i.level === 'task').map((i) => `${i.ref}:${i.state}`);
-  return { repo, register, work, row, refs };
+  return { repo, cli, register, work, row, refs };
 }
 const KEPT = { state: 'done', done_at: DONE, cost_usd: USD };
 
@@ -94,4 +94,19 @@ test('a new task may not take the earlier id of a renamed one', async (t) => {
   const p = await project(t); await p.register('A'); p.work('A'); await p.register('B', 'A');
   await assert.rejects(p.register('B', null, ['A']), /earlier id of/);
   assert.deepEqual(await p.row('B'), KEPT);
+});
+test('a task may not be renamed to the earlier id of another task', async (t) => {
+  const p = await project(t); await p.register('A', null, ['X']); p.work('A'); await p.register('B', 'A', ['X']);
+  await assert.rejects(p.register('A', 'X', ['B']), /earlier id of/);
+  assert.deepEqual(await p.row('B'), KEPT);
+});
+test('a finished task that leaves the plan after a rename is not cancelled', async (t) => {
+  const p = await project(t); await p.register('A', null, ['X']); p.work('A'); await p.register('B', 'A', ['X']);
+  await p.register('X');
+  const ledger = readdirSync(deliveryDir(p.repo)).filter((f) => f.startsWith('events-')).map((f) => readFileSync(join(deliveryDir(p.repo), f), 'utf8')).join('');
+  assert.doesNotMatch(ledger, /"event":"cancelled"/);
+});
+test('done recorded before a rename cannot be recorded again under the new id', async (t) => {
+  const p = await project(t); await p.register('A'); p.work('A'); await p.register('B', 'A');
+  await assert.rejects(p.cli(['event', 'B', 'done', '--id', 'done-2']), /CONFLICT/);
 });

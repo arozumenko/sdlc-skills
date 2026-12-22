@@ -178,6 +178,29 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.equal(lock(cwd).delivery_tracking, "off");
   });
 
+  test("on does not restore the hooks of an old monitor that has only some of them left", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    writeFileSync(join(cwd, ".claude/skills/delivery-monitor/scripts/lib/sync.mjs"), "");
+    const left = settings(cwd);
+    delete left.hooks.SubagentStop;
+    delete left.hooks.Stop;
+    writeFileSync(join(cwd, ".claude", "settings.json"), JSON.stringify(left));
+    await assert.rejects(tracking(cwd, "on"), (e) => e.code === 1);
+    assert.deepEqual(settings(cwd), left);
+  });
+
+  for (const [name, args] of [["a Codex-only install", ["--target", "codex"]], ["an install with tracking off", ["--no-delivery-tracking"]]]) {
+    test(`${name} keeps the step records out of git too`, async () => {
+      const cwd = project();
+      await init(cwd, "--factory", "feature-development", ...args);
+      assertNone(cwd);
+      writeFileSync(join(cwd, ".agents/telemetry/delivery/dispatches-t.jsonl"), "{}\n");
+      git(cwd, "add", "-A");
+      assert.equal(git(cwd, "ls-files", "*dispatches-*"), "");
+    });
+  }
+
   test("an old monitor that an update left in place is not said to have stopped pushing", async () => {
     const cwd = project(), tel = join(cwd, ".agents", "telemetry");
     await init(cwd, "--factory", "feature-development");
@@ -188,7 +211,7 @@ describe("delivery tracking default", { concurrency: true }, () => {
     const out = await init(cwd, "--skills", "delivery-monitor", "--agents", "personal-assistant");
     assertWired(cwd);
     assert.doesNotMatch(out, /no longer commits/);
-    assert.match(out, /the installed delivery-monitor is an older version that commits and pushes/);
+    assert.match(out, /hooks not changed, the installed delivery-monitor is an older version that commits and pushes/);
   });
 
   test("off is remembered in a project without a lock", async () => {

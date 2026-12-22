@@ -81,7 +81,7 @@ import { buildItemIndex, resolveItem, catalogIds, itemKnown } from "./lib/item-r
 import { extractSkillMdName } from "./lib/skill-md.mjs";
 import { CORE_HOOK_FILES, CORE_HOOK_EXE, expectedCoreHookSpec } from "./lib/core-hook-spec.mjs";
 import { LOCK_FILE, readLock, writeLock, mergeLock, packageInfo } from "./lib/lock.mjs";
-import { applyTracking, trackingState } from "./lib/delivery-tracking.mjs";
+import { applyTracking, protectRecords, trackingState } from "./lib/delivery-tracking.mjs";
 import { execSync, execFileSync, spawnSync } from "child_process";
 import { homedir, userInfo } from "os";
 
@@ -3784,13 +3784,16 @@ async function main() {
     installHooks(factory, targets);
   }
 
+  const mainCheckout = linkedWorktreeMain(CWD);
+  if (!mcpOnly && !mainCheckout && skillsSelection.includes("delivery-monitor")) protectRecords(CWD, PKG_ROOT);
+
   // Delivery tracking, after every other settings.json writer of this run.
   const wantsTracking = !mcpOnly && targets.some((t) => t.id === "claude");
   const deliveryTracking = !wantsTracking && !args.noDeliveryTracking ? null : applyTracking({
     cwd: CWD, pkgRoot: PKG_ROOT, before: trackingBefore, asked: args.noDeliveryTracking ? "off" : null, lock: prevLock?.delivery_tracking ?? null, lockUnreadable,
     bringsMonitor: skillsSelection.includes("delivery-monitor"),
     byDefault: tracksByDefault([...new Set([...(prevLock?.factories ?? []), ...(factory ? [factory.id] : [])])]),
-    linkedMain: linkedWorktreeMain(CWD),
+    linkedMain: mainCheckout,
   }).lock;
 
   // The install record, written last: only a run that got this far is recorded.
