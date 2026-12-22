@@ -63,7 +63,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "fs";
-import { join, dirname, basename, resolve, isAbsolute } from "path";
+import { join, dirname, basename, relative, resolve, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import {
   resolveSelection as resolveDevRoleSelection,
@@ -2469,43 +2469,31 @@ function transformAgentForCopilot(
   agentText,
   soulText,
   name,
-  { soulMode = "inline", normalizeModel = true, registry = null } = {},
+  { soulMode = "inline", normalizeModel = true, registry = null, agentsDir = ".github/agents" } = {},
 ) {
-  const SOUL_REF = /Read `SOUL\.md` in this directory for your personality, voice, and values\. That's who you are\./;
   let agent = agentText;
   let soul = null;
 
   if (soulText) {
-    const soulBody = soulText.replace(/^#\s+[^\n]*\n+/, "").trimStart();
-    if (soulMode === "inline") {
-      agent = agent.replace(/\s+$/, "") + "\n\n---\n\n## Persona\n\n" + soulBody;
-    } else if (soulMode === "sibling") {
-      soul = soulText;
-      agent = agent.replace(
-        SOUL_REF,
-        `Read \`${name}.soul.md\` for your personality, voice, and values. That's who you are.`,
-      );
-    } else if (soulMode === "keep") {
-      soul = soulText; // caller keeps it in the source dir
-      agent = agent.replace(
-        SOUL_REF,
-        `Read \`${name}/SOUL.md\` for your personality, voice, and values. That's who you are.`,
-      );
-    } else if (soulMode === "memory") {
-      // Relocate SOUL.md into the IDE-neutral per-role memory dir so the
-      // flat agent file stays lean and the persona is discoverable at a
-      // predictable path across hosts. Caller writes the file to
-      // `<project>/.agents/memory/<name>/SOUL.md`.
-      //
-      // GitHub Copilot does NOT honor Claude's `@`-import directive, so the
-      // reference is rewritten as a plain "Read `<path>`" instruction with a
-      // project-root-relative path the agent can open directly.
-      soul = soulText;
-      agent = agent.replace(
-        SOUL_REF,
-        `Read \`.agents/memory/${name}/SOUL.md\` for your personality, voice, and values. That's who you are.`,
-      );
+    // Where this mode puts the persona, as a project-root path the agent can open.
+    const at = {
+      memory: `.agents/memory/${name}/SOUL.md`,
+      sibling: `${agentsDir}/${name}.soul.md`,
+      keep: `${agentsDir}/${name}/SOUL.md`,
+    }[soulMode];
+    const where = at ? `\`${at}\`` : "the Persona section at the end of this file";
+    agent = agent
+      .replace(/Read `SOUL\.md` in this directory for/, () => `Read ${where} for`)
+      .replaceAll(`\`.claude/agents/${name}/SOUL.md\``, () => where);
+    // The dispatch hook reads the memory folder, not the other places.
+    if (soulMode !== "memory") {
+      agent = agent
+        .replace(/(`SOUL\.md`,(?: and it is)?\s+)(?:\*\*)?injected into\s+your\s+context at dispatch(?:\*\*)?/, (_, lead) => `${lead}kept in ${where}`)
+        .replace(/you do not need to\s+go and read it/, "read it before you start");
+      if (at && !agent.includes(where)) agent = `${agent.replace(/\s+$/, "")}\n\nYour persona is kept in ${where}. Read it before you start.\n`;
     }
+    if (at) soul = soulText;
+    else agent = agent.replace(/\s+$/, "") + "\n\n---\n\n## Persona\n\n" + soulText.replace(/^#\s+[^\n]*\n+/, "").trimStart();
   }
 
   // Copilot can't expand `@`-imports. Any remaining `@.agents/...` import line
@@ -3061,7 +3049,7 @@ function runFixCopilot(argv) {
         readFileSync(agentFile, "utf8"),
         soulText,
         name,
-        { soulMode: opts.soul, normalizeModel: opts.normalizeModel, registry },
+        { soulMode: opts.soul, normalizeModel: opts.normalizeModel, registry, agentsDir: relative(CWD, agentsDir) || "." },
       );
 
       // Work out what happens to SOUL.md + the source directory given the mode
@@ -3460,8 +3448,9 @@ async function main() {
   const argv = process.argv.slice(2);
 
   // Subcommand routing — default is install.
-  if (argv[0] === "fix-copilot") {
-    return runFixCopilot(argv.slice(1));
+  // Through npx both arrive with a leading `init`, as the docs write them.
+  if (argv[0] === "fix-copilot" || (argv[0] === "init" && argv[1] === "fix-copilot")) {
+    return runFixCopilot(argv.slice(argv.indexOf("fix-copilot") + 1));
   }
 
   if (argv[0] === "doctor" || (argv[0] === "init" && argv[1] === "doctor")) {
