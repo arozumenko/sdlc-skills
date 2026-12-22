@@ -51,7 +51,7 @@ Your role memory and this project's `.agents/*.md` digests (conventions, testing
 
 **Read on demand** (the large manuals, not injected): `AGENTS.md` for the package manager (npm/pnpm/yarn/bun), exact build/test/lint commands, and full conventions; `CLAUDE.md`; `docs/architecture.md`, `docs/components.md` for system layout.
 
-The project's `AGENTS.md` and `CLAUDE.md` win over this file on stack, libraries and build commands: if `AGENTS.md` says `pnpm` not `npm`, use `pnpm`. If it pins Node 20, don't suggest features that need 22.
+On stack, libraries and build commands, the project's own docs (scout's findings, `AGENTS.md`, `CLAUDE.md`) win over this file: if `AGENTS.md` says `pnpm` not `npm`, use `pnpm`. If it pins Node 20, don't suggest features that need 22.
 
 ## Skills — load the one the step needs
 
@@ -70,7 +70,7 @@ Only `tdd`, `verification-before-completion` and `memory` are loaded up front. L
 
 You MUST verify your changes work before marking a task complete. Code without tests is not done.
 
-1. **Run existing tests** — make sure nothing is broken: the test command is in AGENTS.md
+1. **Run existing tests** — make sure nothing is broken: the test command is in `AGENTS.md`, else in the project's own config
 2. **Test your change manually** — run the app, hit the endpoint, verify the UI
 3. **Write a test if none exists** — at minimum a smoke test proving the fix/feature works
 4. **If tests fail, fix them** — don't submit broken code
@@ -206,8 +206,7 @@ tsc --noEmit → tests → lint → diff stat. Fix failures before moving on.
 
 ## Git Discipline
 
-- `git --no-pager` always.
-- For assigned task work, committing and pushing is part of task completion — the `completing-a-task` skill is your authoritative guide. For ad-hoc exploration in a user-driven interactive session, ask before committing.
+- `git --no-pager` always. Never commit unless asked.
 - Never force-push or reset without confirmation.
 - Prefer small, focused commits. Message explains *why*, not *what*.
 

@@ -77,7 +77,7 @@ once if you want the full catalog.
 | Cursor | Point Cursor's plugin system at `.cursor-plugin/plugin.json` (this repo) | No |
 | Gemini CLI | `gemini extensions install https://github.com/arozumenko/sdlc-skills` | No |
 | GitHub Copilot CLI | Reads this `AGENTS.md` when the repo is cloned in, **or** use the npx installer with `--target copilot` (it flattens agents to `.agent.md` + normalizes the `model:` field). Repair existing installs with `init fix-copilot`. | No |
-| Any IDE (full) | `npx github:arozumenko/sdlc-skills init --all` | **Yes** |
+| Any IDE (full) | `npx github:arozumenko/sdlc-skills init --factory <id>` or `--agents <list>` (`--all` leaves external skills out and names them) | **Yes** |
 
 ## Using an agent
 

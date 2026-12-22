@@ -2631,7 +2631,7 @@ const codexUsesClaudeSkill = (targetDir, id) => targetDir === ".codex" && exists
 
 // `skillPath(id)` gives the SKILL.md path for each of the agent's `skills:`
 // entries that gets a [[skills.config]] block, or null (see writeCodexAgent).
-const CODEX_PRECEDENCE = "The project's AGENTS.md and CLAUDE.md, and your task brief, take precedence over these role instructions.";
+const CODEX_PRECEDENCE = "The project's AGENTS.md and CLAUDE.md, and your task brief, take precedence over these role instructions, except their safety rules.";
 
 function transformAgentForCodex(agentText, soulText, name, skillPath) {
   const fm = agentText.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/m);
@@ -3830,20 +3830,27 @@ async function main() {
       .map((e) => e.id)
       .filter((id) => !excluded.has(id) && !externalSkills.some((e) => e.id === id));
     for (const t of targets) {
-      const missing = needed.filter((id) => !existsSync(join(CWD, t.dir, "skills", id)) && !codexUsesClaudeSkill(t.dir, id));
+      const missing = needed.filter((id) => !existsSync(join(CWD, t.dir, "skills", id, "SKILL.md")) && !codexUsesClaudeSkill(t.dir, id));
       if (missing.length)
         console.log(
-          `\n  ! ${t.label}: installed agents use external skills this run did not fetch:\n    ${missing.join(", ")}` +
-            `\n    To add them, run init with: --skills ${missing.join(",")} --target ${t.id}`
+          `\n  ! ${t.label}: the agents in this run declare external skills that are not installed:\n    ${missing.join(", ")}` +
+            `\n    To add them, run init with: --skills ${missing.join(",")} --target ${t.id} --update`
         );
     }
   }
 
+  // Scout always writes .agents/profile.md; without it the project is not mapped yet.
+  const scoutPending =
+    [...agentsSelection, ...(factoryPlan ? factoryPlan.localAgents : [])].some((a) => a.split("/").pop() === "scout") &&
+    !existsSync(join(CWD, ".agents", "profile.md"));
   const launchNames = targets.map((t) => t.label).join(", ");
   console.log(
     `\n  Done: ${installed} installed, ${skipped} skipped.` +
       (installed > 0
         ? `\n  Launch ${launchNames} in this project to use them.`
+        : "") +
+      (scoutPending
+        ? "\n  Next: ask the scout agent to map this project, so the team knows its stack, commands and rules."
         : "") +
       "\n"
   );

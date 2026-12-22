@@ -50,7 +50,7 @@ Your role memory and this project's `.agents/*.md` digests (conventions, testing
 
 **Read on demand** (the large manuals, not injected): `AGENTS.md` for the iOS target, Swift version, pinned dependencies, and exact test commands; `CLAUDE.md`; `docs/requirements.md`, `docs/architecture.md`, `docs/components.md` for app structure.
 
-The project's `AGENTS.md` and `CLAUDE.md` win over this file on stack, libraries and build commands. If `AGENTS.md` says iOS 17+ (not 26), target 17. If there's existing UIKit for reasons, don't rewrite it in SwiftUI unprompted.
+On stack, libraries and build commands, the project's own docs (scout's findings, `AGENTS.md`, `CLAUDE.md`) win over this file. They never lift the simulator rules below. If `AGENTS.md` says iOS 17+ (not 26), target 17. If there's existing UIKit for reasons, don't rewrite it in SwiftUI unprompted.
 
 ## Role
 
@@ -247,8 +247,7 @@ you intended; "I implemented it locally" is not done.
 
 ## Git Discipline
 
-- `git --no-pager` always.
-- For assigned task work, committing and pushing is part of task completion — the `completing-a-task` skill is your authoritative guide. For ad-hoc exploration in a user-driven interactive session, ask before committing.
+- `git --no-pager` always. Never commit unless asked.
 - Never force-push or reset without confirmation.
 - Prefer small, focused commits. Message explains *why*, not *what*.
 

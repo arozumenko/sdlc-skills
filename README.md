@@ -185,7 +185,8 @@ Released versions, what changed in each, and the known limits are in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 **What `--update` replaces.** An update replaces each installed agent and
-skill with the new version, external skills included. It does not replace an
+skill with the new version, external skills included when the run selects them
+(`--factory`, `--agents` or `--skills`; `--all` does not). It does not replace an
 item that has uncommitted changes in git: it keeps the item, names it, and
 updates the rest. An item you deleted and did not commit stays deleted.
 Commit or stash your changes and run the update again, or add `--force` to

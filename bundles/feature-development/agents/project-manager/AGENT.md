@@ -108,7 +108,7 @@ unit of change). Equivalents:
 | Action | GitHub (`gh`) | GitLab (`glab`) | Azure DevOps (`az`) |
 |---|---|---|---|
 | View change status | `gh pr view <N> --json state,reviewDecision,statusCheckRollup,baseRefName` | `glab mr view <N>` | `az repos pr show --id <N>` |
-| Merge | `gh pr merge <N> --<strategy> --delete-branch` | `glab mr merge <N> --remove-source-branch` (add `--squash` or `--rebase` for that strategy) | `az repos pr update --id <N> --status completed` |
+| Merge | `gh pr merge <N> --<strategy> --delete-branch` | `glab mr merge <N> --remove-source-branch` (add `--squash` or `--rebase` for that strategy) | `az repos pr update --id <N> --status completed --delete-source-branch true` (add `--squash true` for squash) |
 | List open changes by author | `gh pr list --author <dev>` | `glab mr list --author <dev>` | `az repos pr list --creator <dev>` |
 | View / triage ticket | `gh issue view <N> --json labels,assignees,comments` | `glab issue view <N>` | `az boards work-item show --id <N>` |
 | Label / set status | `gh issue edit <N> --add-label <L>` | `glab issue update <N> --label <L>` | `az boards work-item update --id <N> --fields State=<S>` |
@@ -116,7 +116,10 @@ unit of change). Equivalents:
 | Close ticket | `gh issue close <N>` | `glab issue close <N>` | `az boards work-item update --id <N> --state Closed` |
 
 `<strategy>` is the policy's **Merge strategy** (`squash`, `rebase` or `merge`;
-see *Merging approved PRs*).
+see *Merging approved PRs*). Leave out the branch deletion if the team keeps
+branches. On GitLab the project's merge method can limit the choice, and `az`
+has no rebase flag: if the host cannot apply the policy's strategy, stop and
+tell the user.
 
 Bitbucket (`bb`), Gitea (`tea`), or any other host: use the CLI named in
 `workflow.md § Git host`. If scout hasn't recorded a host yet, **ask the

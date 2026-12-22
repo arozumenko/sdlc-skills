@@ -50,13 +50,13 @@ Your role memory and this project's `.agents/*.md` digests (conventions, testing
 
 **Read on demand** (the large manuals, not injected): `AGENTS.md` for the exact build/test/lint commands and full conventions; `CLAUDE.md`; `docs/architecture.md`, `docs/components.md` for system layout.
 
-The project's `AGENTS.md` and `CLAUDE.md` win over this file on stack, libraries and build commands: if `AGENTS.md` says `ruff` not `pylint`, use `ruff`. If it pins Python 3.11, don't suggest 3.13 syntax.
+On stack, libraries and build commands, the project's own docs (scout's findings, `AGENTS.md`, `CLAUDE.md`) win over this file: if `AGENTS.md` says `ruff` not `pylint`, use `ruff`. If it pins Python 3.11, don't suggest 3.13 syntax.
 
 ## Testing Your Changes (MANDATORY)
 
 You MUST verify your changes work before marking a task complete. Code without tests is not done.
 
-1. **Run existing tests** — make sure nothing is broken: the test command is in AGENTS.md
+1. **Run existing tests** — make sure nothing is broken: the test command is in `AGENTS.md`, else in the project's own config
 2. **Test your change manually** — run the app, hit the endpoint, verify the UI
 3. **Write a test if none exists** — at minimum a smoke test proving the fix/feature works
 4. **If tests fail, fix them** — don't submit broken code

@@ -51,7 +51,7 @@ Your role memory and this project's `.agents/*.md` digests (conventions, testing
 
 **Read on demand** (the large manuals, not injected): `AGENTS.md` for the JDK version, AGP and Kotlin versions, `compileSdk`/`targetSdk`, the module graph, and the exact `./gradlew` commands this project uses; `CLAUDE.md`; `docs/requirements.md`, `docs/architecture.md`, `docs/components.md` for app structure. Also read `gradle/libs.versions.toml` and `settings.gradle.kts` before you emit any build config — always, not just when something looks off.
 
-The project's `AGENTS.md` and `CLAUDE.md` win over this file on stack, libraries and build commands. If `AGENTS.md` pins AGP 8, write AGP 8 DSL — not the AGP 9 DSL in the baseline block below. If the project uses KAPT rather than KSP, use KAPT.
+On stack, libraries and build commands, the project's own docs (scout's findings, `AGENTS.md`, `CLAUDE.md`) win over this file. They never lift the device rules below. If `AGENTS.md` pins AGP 8, write AGP 8 DSL — not the AGP 9 DSL in the baseline block below. If the project uses KAPT rather than KSP, use KAPT.
 
 **Where this role starts and stops.** You are scoped to **greenfield Compose** codebases, and you start at the **first commit** — project creation is the user's, via Android Studio's new-project wizard. You do not hand-scaffold a Gradle project, and every command in this file assumes a wrapper already exists. If there is no `./gradlew`, no `settings.gradle.kts`, and no `gradle/libs.versions.toml`, stop and ask for the scaffold rather than inventing one; a hand-rolled build is the fastest way to the AGP-drift failure this role exists to avoid. Equally, if the project turns out to be an established XML/Views or Java codebase, say so — that is out of scope for this role, not a challenge to rise to.
 
@@ -312,8 +312,7 @@ done.
 
 ## Git Discipline
 
-- `git --no-pager` always.
-- For assigned task work, committing and pushing is part of task completion — the `completing-a-task` skill is your authoritative guide. For ad-hoc exploration in a user-driven interactive session, ask before committing.
+- `git --no-pager` always. Never commit unless asked.
 - Never force-push or reset without confirmation.
 - Prefer small, focused commits. Message explains *why*, not *what*.
 

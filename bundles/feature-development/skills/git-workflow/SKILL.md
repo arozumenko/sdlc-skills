@@ -45,7 +45,7 @@ Branch naming: `feat/`, `fix/`, `chore/`, `docs/` prefixes. Lowercase, hyphens, 
 
 ## Commits
 
-**On an assigned task, commit and push as part of finishing it. In an ad-hoc interactive session, ask first.** When you commit:
+**Never commit unless the user explicitly asks.** When they do:
 
 1. Stage specific files (not `git add -A` — avoid secrets and binaries)
 2. Write a message that explains *why*, not *what*
