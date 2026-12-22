@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { git } from './git.mjs';
 
-const MADE = { commit: 'commit', 'commit (initial)': 'commit', 'commit (amend)': 'amend', 'commit (merge)': 'merge' };
+const MADE = { commit: 'commit', 'commit (initial)': 'commit', 'commit (amend)': 'amend', 'commit (merge)': 'merge', revert: 'commit' };
 
 /** The log of the folder's HEAD, oldest first, or of `branch` when its folder is gone (from any folder of the repository):
  * `[{sha, at, action, subject, made, branch}]`. `made` is set for an entry that created a commit ("commit", "amend", "merge");

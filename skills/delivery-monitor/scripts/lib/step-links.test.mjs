@@ -6,7 +6,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { stepEvidence } from './step-links.mjs';
+import { sha256 } from './paths.mjs';
+import { stepEvidence, worktreesOf } from './step-links.mjs';
 
 const BASE = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x', GIT_EDITOR: 'true' };
 function world(t) {
@@ -101,9 +102,19 @@ test('a folder that is gone: the branch\'s own log still proves the commit', (t)
   const w = world(t), r = [w.run('git worktree add -q -b feat/w ../w'), w.run('cd ../w && git commit -q --allow-empty -m "add w"'), w.run('git worktree remove ../w')];
   assert.deepEqual(commits(w.of(r)), [[w.head('feat/w'), 'wrote']]);
 });
+test('folder and branch are gone, git still has the commit: found by its time and message', (t) => {
+  const w = world(t), made = w.run('git worktree add -q -b feat/w ../w && cd ../w && git commit -q --allow-empty -m "add w"'), sha = w.head('feat/w');
+  w.git('branch', 'keeps-it', 'feat/w'); const gone = w.run('git worktree remove ../w && git branch -q -D feat/w');
+  assert.deepEqual(commits(w.of(made, gone)), [[sha, 'wrote']]);
+});
+test('a folder another agent of the session made and removed: its branch is known when the caller names it', (t) => {
+  const w = world(t), add = w.run('git worktree add -q -b feat/w ../w'), r = w.run('git commit -q --allow-empty -F ../m', { cwd: join(w.root, 'w'), branch: null, ok: true }), gone = w.run('git worktree remove ../w && git branch -q -D feat/w');
+  assert.equal(add.ok && gone.ok, true); assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r] }), []);
+  assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r], worktrees: worktreesOf([add]) }).map((e) => [e.kind, e.branch]), [['unclear', 'feat/w']]);
+});
 test('folder and branch are gone: unclear, with the branch the record names', (t) => {
-  const w = world(t), r = [w.run('git worktree add -q -b feat/w ../w'), w.run('git commit -q --allow-empty -m "add w"', { cwd: join(w.root, 'w'), branch: 'feat/w' }), w.run('git worktree remove ../w && git branch -q -D feat/w')];
-  assert.deepEqual(w.of(r).filter((e) => e.t === 'commit').map((e) => [e.sha, e.kind, e.branch]), [[null, 'unclear', 'feat/w']]);
+  const w = world(t), r = [w.run('git worktree add -q -b feat/w ../w'), w.run('git commit -q --allow-empty -m "add w"', { cwd: join(w.root, 'w'), branch: 'feat/w' }), w.run('git worktree remove ../w && git branch -q -D feat/w && git reflog expire --expire=now --all')];
+  assert.deepEqual(w.of(r).filter((e) => e.t === 'commit').map((e) => [e.sha, e.kind, e.branch, e.said, e.to > e.from]), [[null, 'unclear', 'feat/w', [sha256('add w').slice(0, 16)], true]]);
 });
 
 const other = (w) => { w.git('switch', '-q', '-c', 'feat/p'); w.git('commit', '-q', '--allow-empty', '-m', 'by a person'); const tip = w.head(); w.git('switch', '-q', 'main'); return tip; };
@@ -115,6 +126,11 @@ test('acting on a pull request by number took part; looking at it did not', (t) 
   assert.deepEqual(acts(done(w, 'gh api repos/o/r/pulls/15/reviews -X POST -f event=APPROVE')), [['review', 15]]);
   assert.deepEqual(done(w, 'gh pr view 12; gh pr list; gh pr checks 12; gh api repos/o/r/pulls/15/reviews; echo "gh pr merge 9"'), []);
   assert.deepEqual(done(w, 'gh pr diff 12', { ok: false }), []);
+});
+test('a pull request number typed in another repository is not this project\'s; a revert is a commit', (t) => {
+  const w = world(t); w.run('git init -q ../other');
+  assert.deepEqual(done(w, 'cd ../other && gh pr diff 12'), []);
+  assert.deepEqual(commits(w.of(w.run('echo x > r && git add r && git commit -q -m "one more" && git revert --no-edit HEAD'))).map((x) => x[1]), ['wrote', 'wrote']);
 });
 test('an act names the repository when the command does', (t) => {
   const w = world(t);

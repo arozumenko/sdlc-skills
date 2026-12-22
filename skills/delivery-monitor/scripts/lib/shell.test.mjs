@@ -30,6 +30,10 @@ test('a command in a loop is marked, since it may run many times', () => {
   const c = simpleCommands('for f in a b; do git commit -m "$f"; done; git push', '/p');
   assert.deepEqual(c.map((x) => [x.argv[1], x.loop]), [['commit', true], ['push', false]]);
 });
+test('the here-document a command reads is kept beside it', () => {
+  const c = simpleCommands("cat <<A; git commit -F - <<'B' && git push\none\nA\ntwo\nB\n", '/p');
+  assert.deepEqual(c.map((x) => x.input()), ['one', 'two', null]);
+});
 test('an argument with a value that is not known is marked', () => {
   const [c] = simpleCommands('git commit -m "$MSG" -q', '/p');
   assert.deepEqual(c.known, [true, true, true, false, true]);

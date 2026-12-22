@@ -15,11 +15,12 @@ function unwrapped(w) {
   }
 }
 
-/** `[{argv, known, dir, loop}]` in the order of the text. `known[i]` is false when argument i holds a value the text does not
- * give. `dir` is null when the folder is not known. `loop`: the command stands in a loop, so it may have run many times. */
+/** `[{argv, known, dir, loop, input}]` in the order of the text. `known[i]` is false when argument i holds a value the text does not
+ * give. `dir` is null when the folder is not known. `loop`: the command stands in a loop, so it may have run many times.
+ * `input()`: the here-document the command reads, or null. */
 export function simpleCommands(text, cwd = null) {
   const out = [], vars = new Map();
-  let i = 0, heredocs = [];
+  let i = 0, heredocs = [], opened = null;
 
   /** Reads the bodies of the here-documents opened on the line that ends at `i` (just after its newline). */
   const bodies = () => {
@@ -71,7 +72,7 @@ export function simpleCommands(text, cwd = null) {
   };
   const redirection = () => { // at `<` or `>`
     if (text.startsWith('<<<', i)) { i += 3; blanks(); word(); return; }
-    if (text.startsWith('<<', i)) { i += 2; const tabs = text[i] === '-'; if (tabs) i++; blanks(); heredocs.push({ tabs, tag: word().text }); return; }
+    if (text.startsWith('<<', i)) { i += 2; const tabs = text[i] === '-'; if (tabs) i++; blanks(); opened = { tabs, tag: word().text }; heredocs.push(opened); return; }
     if (text[i + 1] === '(') { i += 1; variableLike(); return; }
     while ('<>&|'.includes(text[i] ?? ' ')) i++;
     blanks(); word();
@@ -83,7 +84,7 @@ export function simpleCommands(text, cwd = null) {
     let dir = startDir, words = [], loops = inLoop ? 1 : 0;
     const own = inLoop ? 1 : 0;
     const flush = () => {
-      let w = words; words = [];
+      let w = words; words = []; const doc = opened; opened = null;
       while (w.length) {
         if (w[0].text === 'for' || w[0].text === 'select' || w[0].text === 'case') { if (w[0].text !== 'case') loops++; if (w[0].text !== 'case') vars.delete(w[1]?.text); return; }
         if (w[0].text === 'while' || w[0].text === 'until') loops++;
@@ -106,7 +107,7 @@ export function simpleCommands(text, cwd = null) {
         const k = w.findIndex((x) => /^-\w*c$/.test(x.text)), script = k > 0 ? w[k + 1] : null;
         if (script) { out.push(...simpleCommands(script.text, dir).map((c) => ({ ...c, loop: c.loop || loops > 0 }))); return; }
       }
-      out.push({ argv: w.map((x) => x.text), known: w.map((x) => x.known), dir, loop: loops > 0 });
+      out.push({ argv: w.map((x) => x.text), known: w.map((x) => x.known), dir, loop: loops > 0, input: () => doc?.body ?? null });
     };
     while (i < text.length) {
       blanks(); if (i >= text.length) break;

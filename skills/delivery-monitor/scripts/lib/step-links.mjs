@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { git, isAncestor } from './git.mjs';
 import { folderLog, replacedCommits } from './git-log.mjs';
-import { resolveOwnerRepo } from './paths.mjs';
+import { resolveOwnerRepo, sha256 } from './paths.mjs';
 import { simpleCommands } from './shell.mjs';
 
 const MAX_ACTS = 200;
@@ -18,11 +18,22 @@ function gitCall(c) {
     if (c.argv[i] === '-C') { i++; dir = c.known[i] && (dir != null || c.argv[i]?.startsWith('/')) ? resolve(dir ?? '/', c.argv[i]) : null; }
     else if (['-c', '--git-dir', '--work-tree', '--namespace'].includes(c.argv[i])) { if (c.argv[i] !== '-c') dir = null; i++; }
   }
-  return { verb: c.argv[i], args: c.argv.slice(i + 1), known: c.known.slice(i + 1), dir, loop: c.loop };
+  return { verb: c.argv[i], args: c.argv.slice(i + 1), known: c.known.slice(i + 1), dir, loop: c.loop, input: c.input };
 }
 const has = (args, ...flags) => args.some((a) => flags.includes(a));
 /** True when the command text gives the commit's message, so a commit with another one is not this command's. */
 const showsMessage = (g) => g.args.some((a, i) => (/^-\w*m$/.test(a) || a === '--message') && g.known[i + 1]) || g.args.some((a, i) => (a.startsWith('--message=') || /^-m./.test(a)) && g.known[i]) || g.args.some((a, i) => (/^-\w*F$/.test(a) || a === '--file') && g.args[i + 1] === '-');
+
+/** The first line of each message the command gives, hashed: enough to find the commit later, and no text is kept. */
+const messageOf = (g) => { const i = g.args.findIndex((a, k) => (/^-\w*m$/.test(a) || a === '--message') && g.known[k + 1]), text = i >= 0 ? g.args[i + 1] : showsMessage(g) ? g.input() : null; return text ? [sha256(text.trimStart().split('\n')[0]).slice(0, 16)] : []; };
+
+/** `[{path, branch, at}]`: the worktrees these shell calls made. */
+export function worktreesOf(runs) {
+  return runs.flatMap((run) => simpleCommands(run.command, run.cwd).map(gitCall).filter((g) => g?.verb === 'worktree' && g.args[0] === 'add' && g.dir).flatMap((g) => {
+    const b = g.args.findIndex((a) => a === '-b' || a === '-B'), rest = g.args.slice(1).filter((a, i, all) => !a.startsWith('-') && !/^-[bB]$/.test(all[i - 1] ?? ''));
+    const branch = b > 0 ? g.args[b + 1] : rest[1]; return rest[0] && branch ? [{ path: resolve(g.dir, rest[0]), branch, at: run.start }] : [];
+  }));
+}
 
 /** The project's default branch as this checkout knows it. */
 export function defaultBranch(repo) {
@@ -58,12 +69,13 @@ function ghAct(c) {
  * - `{t: 'commit', sha, kind, how, at, branch}`, kind "wrote", "took part" or "unclear";
  * - `{t: 'replaced', from, to}`: a rebase, amend or cherry-pick made `to` out of `from`;
  * - `{t: 'act', verb, pr, repo}` or `{t: 'act', verb, sha}`: the step acted on that pull request, or on the branch that had this tip. */
-export function stepEvidence({ repo, runs }) {
-  const owner = resolveOwnerRepo(repo), out = [], logs = new Map(), mine = new Map(), named = new Map();
+export function stepEvidence({ repo, runs, worktrees = [] }) {
+  const owner = resolveOwnerRepo(repo), out = [], logs = new Map(), mine = new Map(), named = [...worktrees, ...worktreesOf(runs)];
   const stepEnd = Math.max(0, ...runs.map((r) => r.end ?? r.start));
   const ours = new Map(), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--git-dir']) != null && resolveOwnerRepo(dir) === owner; } catch { o = false; } ours.set(dir, o); } return ours.get(dir); };
   const logOf = (dir) => { if (!logs.has(dir)) logs.set(dir, folderLog(dir) ?? []); return logs.get(dir); };
   const branchLogs = new Map(), logOfBranch = (b) => { if (!branchLogs.has(b)) branchLogs.set(b, folderLog(owner, b)); return branchLogs.get(b); };
+  let all; /** Every commit git still has, on a branch or only in a log. */ const everyCommit = () => (all ??= (git(owner, ['log', '--all', '--reflog', '--no-merges', '--format=%H%x1f%ct%x1f%s']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, ct, subject] = l.split('\x1f'); return { sha, at: Number(ct) * 1000, subject }; }));
   let main; const mainBranch = () => (main === undefined ? (main = defaultBranch(owner)) : main);
   const add = (e) => { const key = JSON.stringify([e.t, e.verb, e.pr, e.repo, e.sha, e.from, e.to, e.sha == null ? e.branch : null]); const at = out.findIndex((x) => x.key === key); if (at < 0) out.push({ key, e }); };
   /** The tip a branch name stands for now, when the branch holds work of its own. */
@@ -81,7 +93,6 @@ export function stepEvidence({ repo, runs }) {
     const calls = simpleCommands(run.command, run.cwd), makers = new Map();
     for (const c of calls) {
       const g = gitCall(c);
-      if (g?.verb === 'worktree' && g.args[0] === 'add') { const b = g.args.findIndex((a) => a === '-b' || a === '-B'), rest = g.args.slice(1).filter((a, i, all) => !a.startsWith('-') && !/^-[bB]$/.test(all[i - 1] ?? '')); if (g.dir && rest[0]) named.set(resolve(g.dir, rest[0]), b > 0 ? g.args[b + 1] : rest[1] ?? null); }
       if (g && ['rebase', 'cherry-pick'].includes(g.verb) && g.dir && own(g.dir)) logOf(g.dir);
       if (g && ['commit', 'merge', 'pull', 'revert'].includes(g.verb) && g.dir && !has(g.args, '--dry-run', '--abort', '--no-commit')) makers.set(g.dir, [...(makers.get(g.dir) ?? []), g]);
     }
@@ -94,10 +105,11 @@ export function stepEvidence({ repo, runs }) {
     let log = null;
     if (!gone) log = logOf(dir);
     else {
-      const inside = [...named].find(([p]) => dir === p || dir.startsWith(`${p}/`)), names = [...new Set([inside?.[1], run.branch].filter(Boolean))];
+      const inside = named.filter((w) => w.at <= run.start && (dir === w.path || dir.startsWith(`${w.path}/`))).at(-1), names = [...new Set([inside?.branch, run.branch].filter(Boolean))];
       // A folder nobody can look at is this project's only when its branch is.
       for (const b of names) { const l = logOfBranch(b); if (l?.some((e) => e.made && e.at >= from && e.at <= to)) { log = l; break; } }
-      if (!log) { if (run.ok && names.length && made.some((g) => g.verb === 'commit') && (inside || dir.startsWith(`${owner}/`))) add({ t: 'commit', sha: null, kind: 'unclear', how: 'log gone', at: run.start, branch: names[0] }); return; }
+      if (!log && (inside || dir.startsWith(`${owner}/`))) { const l = everyCommit().filter((e) => e.at >= from && e.at <= to && e.subject.length > 2 && run.command.includes(e.subject)); if (l.length && l.length <= made.length) log = l.map((e) => ({ ...e, made: 'commit', branch: names[0] ?? null })); }
+      if (!log) { if (run.ok && names.length && made.some((g) => g.verb === 'commit') && (inside || dir.startsWith(`${owner}/`))) add({ t: 'commit', sha: null, kind: 'unclear', how: 'log gone', at: run.start, from, to, said: made.flatMap(messageOf), branch: names[0] }); return; }
     }
     const entries = log.map((e, i) => ({ ...e, before: log[i - 1]?.sha ?? null })).filter((e) => e.made && e.at >= from && e.at <= to);
     for (const [kind, fits] of [['commit', (g) => (g.verb === 'commit' && !has(g.args, '--amend')) || g.verb === 'revert'], ['amend', (g) => g.verb === 'commit' && has(g.args, '--amend')], ['merge', (g) => g.verb !== 'revert']]) {
@@ -119,8 +131,10 @@ export function stepEvidence({ repo, runs }) {
     if (out.length > MAX_ACTS + mine.size) return;
     const act = (verb, sha) => { if (sha) add({ t: 'act', verb, sha }); };
     const gh = ghAct(c);
-    if (gh?.pr) { add({ t: 'act', verb: gh.verb, pr: gh.pr, repo: gh.repo }); return; }
-    const g = gitCall(c), dir = g ? g.dir : c.dir; if (!dir || !own(dir)) return;
+    const g = gitCall(c), dir = g ? g.dir : c.dir;
+    // Without a repository in the command, the number is one of the folder's repository.
+    if (gh?.pr) { if (gh.repo || (dir && (own(dir) || (!existsSync(dir) && (dir.startsWith(`${owner}/`) || named.some((w) => dir === w.path)))))) add({ t: 'act', verb: gh.verb, pr: gh.pr, repo: gh.repo }); return; }
+    if (!dir || !own(dir)) return;
     const here = () => { const h = headAt(dir, to); return h?.branch && h.branch !== mainBranch() ? ownWork(h.sha) : null; };
     if (gh) { act(gh.verb, gh.branch ? tip(dir, gh.branch) : here()); return; }
     if (g) {
