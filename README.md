@@ -162,6 +162,7 @@ npx github:arozumenko/sdlc-skills init --factory security-testing  # threat-led,
 
 # Full catalog, all detected IDEs (without --target this warns now; a future version will require --target)
 npx github:arozumenko/sdlc-skills init --all
+# (external skills are not fetched by --all; the run names the ones your agents need)
 
 # A specific team — every declared skill comes along automatically
 # (monorepo + external; externals are git-cloned then copied in — add --symlink to link instead)
@@ -184,7 +185,8 @@ Released versions, what changed in each, and the known limits are in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 **What `--update` replaces.** An update replaces each installed agent and
-skill with the new version, external skills included. It does not replace an
+skill with the new version, external skills included when the run selects them
+(`--factory`, `--agents` or `--skills`; `--all` does not). It does not replace an
 item that has uncommitted changes in git: it keeps the item, names it, and
 updates the rest. An item you deleted and did not commit stays deleted.
 Commit or stash your changes and run the update again, or add `--force` to

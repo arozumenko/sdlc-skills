@@ -1853,7 +1853,9 @@ function printHelp() {
   Options:
     --factory <id>             Install a team factory (a curated set of agents,
                                skills, briefings, instructions, and hooks)
-    --all                      Install every agent and every skill (no prompts)
+    --all                      Install every agent and every skill in this package
+                               (no prompts); external skills are not fetched, the
+                               run names the ones the agents need
     --agents <a,b,c|all>       Install only these agents (or all)
     --skills  <a,b,c|all>      Install only these skills (or all)
     --target <claude,cursor,…> Limit IDE targets (default: all detected; unattended runs warn without it, a future version will require it)
@@ -2629,7 +2631,7 @@ const codexUsesClaudeSkill = (targetDir, id) => targetDir === ".codex" && exists
 
 // `skillPath(id)` gives the SKILL.md path for each of the agent's `skills:`
 // entries that gets a [[skills.config]] block, or null (see writeCodexAgent).
-const CODEX_PRECEDENCE = "The project's AGENTS.md and CLAUDE.md, and your task brief, take precedence over these role instructions.";
+const CODEX_PRECEDENCE = "The project's AGENTS.md and CLAUDE.md, and your task brief, take precedence over these role instructions, except their safety rules.";
 
 function transformAgentForCodex(agentText, soulText, name, skillPath) {
   const fm = agentText.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/m);
@@ -3820,11 +3822,38 @@ async function main() {
     })
   );
 
+  // A full-catalog run copies this package's skills only: name the external ones
+  // its agents declare that are not on disk, so the gap is not silent.
+  if (args.skills === null || args.skills.join() === "all") {
+    const excluded = new Set(args.excluded);
+    const needed = inferSkillsFromAgents(agentsSelection, catalog.skills, catalog.registry, catalog.index).external
+      .map((e) => e.id)
+      .filter((id) => !excluded.has(id) && !externalSkills.some((e) => e.id === id));
+    for (const t of targets) {
+      const missing = needed.filter((id) => !existsSync(join(CWD, t.dir, "skills", id, "SKILL.md")) && !codexUsesClaudeSkill(t.dir, id));
+      const broken = missing.map((id) => `${t.dir}/skills/${id}`).filter((dir) => existsSync(join(CWD, dir)));
+      if (missing.length)
+        console.log(
+          `\n  ! ${t.label}: the agents in this run declare external skills that are not installed:\n    ${missing.join(", ")}` +
+            `\n    To add them, run init with: --skills ${missing.join(",")} --target ${t.id}` +
+            (broken.length ? `\n    First delete the folders without a SKILL.md: ${broken.join(", ")}` : "")
+        );
+    }
+  }
+
+  // Scout always writes .agents/profile.md; without it the project is not mapped yet.
+  const scoutPending =
+    [...agentsSelection, ...(factoryPlan ? factoryPlan.localAgents : [])].some((a) => a.split("/").pop() === "scout") &&
+    targets.some((t) => ["scout/AGENT.md", "scout.agent.md", "scout.toml"].some((f) => existsSync(join(CWD, t.dir, "agents", f)))) &&
+    !existsSync(join(CWD, ".agents", "profile.md"));
   const launchNames = targets.map((t) => t.label).join(", ");
   console.log(
     `\n  Done: ${installed} installed, ${skipped} skipped.` +
       (installed > 0
         ? `\n  Launch ${launchNames} in this project to use them.`
+        : "") +
+      (scoutPending
+        ? "\n  Next: ask the scout agent to map this project, so the team knows its stack, commands and rules."
         : "") +
       "\n"
   );

@@ -7,7 +7,7 @@ type: project
 ## Project Knowledge
 
 - **Stack:** Native Android app — Kotlin + Jetpack Compose. _(confirm module and variant from AGENTS.md)_
-- **Test layers:** unit/logic via JUnit/`kotlin.test` with MockK, Turbine, and
+- **Test layers:** unit/logic via JUnit/`kotlin.test` with Turbine and
   Robolectric (host-side, no device); UI flows instrumented (emulator) via
   UiAutomator2 through Appium; manual verification on a booted emulator.
 - **Run tests:** `./gradlew :module:testDebugUnitTest` for host-side. For
