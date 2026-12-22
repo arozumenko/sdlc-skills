@@ -395,6 +395,27 @@ describe("delivery tracking default", { concurrency: true }, () => {
     return { main, wt };
   }
 
+  test("a team without the monitor has no say: test-automation after manual-qa still does not track", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "manual-qa");
+    await init(cwd, "--factory", "test-automation");
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "n/a");
+  });
+
+  test("a Codex-only install in a linked worktree says that the main checkout's ignore lines are missing", async () => {
+    const { main, wt } = linked();
+    assert.match(await init(wt, "--factory", "feature-development", "--target", "codex"), /git may pick up its step records.+run .+--ignore-only.+main checkout/s);
+    assert.equal(existsSync(join(main, ".gitignore")), false);
+  });
+
+  test("an install with --no-delivery-tracking fails when the hooks could not be removed", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    writeFileSync(join(cwd, ".claude", "settings.local.json"), '{"hooks": {"Stop": [{"_delivery": true}');
+    await assert.rejects(init(cwd, "--factory", "feature-development", "--no-delivery-tracking"), (e) => e.code === 1 && /settings\.local\.json/.test(e.stdout));
+  });
+
   test("init in a linked worktree leaves the main checkout's settings.json untouched and prints the wire-it-there notice; lock says n/a, and an install in the main checkout wires the hooks", async () => {
     const { main, wt } = linked();
     const seeded = '{"permissions":{"allow":[]}}\n';

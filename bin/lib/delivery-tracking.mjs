@@ -60,8 +60,13 @@ function telemetryRemote(cwd) {
   }
 }
 
-/** Keeps the step records out of git wherever the monitor is installed: a host without its hooks can still import records. */
-export function protectRecords(cwd, pkgRoot, log = console.log) {
+/** Keeps the step records out of git wherever the monitor is installed: a host without its hooks can still import records. The
+ * records of a linked worktree are in the main checkout, `linkedMain`, which an install elsewhere does not change. */
+export function protectRecords(cwd, pkgRoot, linkedMain = null, log = console.log) {
+  if (linkedMain) {
+    if (!existsSync(join(linkedMain, ".agents", "telemetry", "delivery", ".gitignore"))) log(`\n  delivery-monitor: git may pick up its step records in ${linkedMain}; after merging, run install-hooks.mjs --ignore-only of the installed skill in the main checkout`);
+    return;
+  }
   const r = spawnSync(process.execPath, [join(pkgRoot, "skills", "delivery-monitor", "scripts", "install-hooks.mjs"), "--ignore-only", "--repo", cwd], { cwd, encoding: "utf8", timeout: 60000 });
   if (r.status !== 0) log(`\n  ! delivery-monitor: git may pick up its step records, the ignore lines were not written (${(r.stderr || r.error?.message || `exit ${r.status}`).trim().split("\n")[0]})`);
 }

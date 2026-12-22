@@ -88,7 +88,7 @@ test('a task renamed, finished, and renamed back is done under its first id', as
 });
 test('a rename leaves one row, not a second open task under the old id', async (t) => {
   const p = await project(t); await p.register('A'); await p.register('B', 'A');
-  assert.deepEqual((await p.refs()).filter((x) => !x.endsWith(':cancelled')), ['B:planned']);
+  assert.deepEqual(await p.refs(), ['B:planned']);
 });
 test('a new task may not take the earlier id of a renamed one', async (t) => {
   const p = await project(t); await p.register('A'); p.work('A'); await p.register('B', 'A');

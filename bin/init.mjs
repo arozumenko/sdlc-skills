@@ -3402,9 +3402,12 @@ function unsafeProjectRoot(cwd = CWD, pkgRoot = PKG_ROOT) {
   return null;
 }
 
-/** Whether any of these factories tracks delivery by default. No factory at all (single agents or skills) does. */
-const tracksByDefault = (factoryIds) =>
-  !factoryIds.length || factoryIds.some((id) => existsSync(join(PKG_ROOT, FACTORIES_DIR, id)) && loadFactory(id).deliveryTracking !== false);
+/** Whether delivery is tracked by default with these factories: only those that bring the monitor have a say, and without any
+ * (single agents or skills) it is. */
+function tracksByDefault(factoryIds) {
+  const bring = factoryIds.filter((id) => existsSync(join(PKG_ROOT, FACTORIES_DIR, id))).map(loadFactory).filter((f) => (f.skills || []).includes("delivery-monitor"));
+  return !bring.length || bring.some((f) => f.deliveryTracking !== false);
+}
 
 /** `init delivery-tracking on|off`: changes the delivery-monitor hooks and the lock's choice, and installs nothing. */
 function runDeliveryTracking([value, ...rest]) {
@@ -3785,16 +3788,17 @@ async function main() {
   }
 
   const mainCheckout = linkedWorktreeMain(CWD);
-  if (!mcpOnly && !mainCheckout && skillsSelection.includes("delivery-monitor")) protectRecords(CWD, PKG_ROOT);
+  if (!mcpOnly && skillsSelection.includes("delivery-monitor")) protectRecords(CWD, PKG_ROOT, mainCheckout);
 
   // Delivery tracking, after every other settings.json writer of this run.
   const wantsTracking = !mcpOnly && targets.some((t) => t.id === "claude");
-  const deliveryTracking = !wantsTracking && !args.noDeliveryTracking ? null : applyTracking({
+  const tracking = !wantsTracking && !args.noDeliveryTracking ? { ok: true, lock: null } : applyTracking({
     cwd: CWD, pkgRoot: PKG_ROOT, before: trackingBefore, asked: args.noDeliveryTracking ? "off" : null, lock: prevLock?.delivery_tracking ?? null, lockUnreadable,
     bringsMonitor: skillsSelection.includes("delivery-monitor"),
     byDefault: tracksByDefault([...new Set([...(prevLock?.factories ?? []), ...(factory ? [factory.id] : [])])]),
     linkedMain: mainCheckout,
-  }).lock;
+  });
+  if (args.noDeliveryTracking && !tracking.ok && !mainCheckout) process.exitCode = 1;
 
   // The install record, written last: only a run that got this far is recorded.
   if (!lockUnreadable) writeLock(
@@ -3805,7 +3809,7 @@ async function main() {
       targets: targets.map((t) => t.id),
       factories: factory ? [factory.id] : [],
       excluded: args.exclude,
-      delivery_tracking: deliveryTracking,
+      delivery_tracking: tracking.lock,
     })
   );
 
