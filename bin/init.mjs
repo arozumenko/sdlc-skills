@@ -57,7 +57,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
-  rmSync,
+  rmSync, rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -2994,8 +2994,9 @@ function printFixCopilotHelp() {
                   rewrite the in-file reference to
                   \`.github/agents/<name>.soul.md\`
 
-    AGENT.md and SOUL.md are removed from the source directory once converted.
-    Any other file stays there; an empty directory is removed.
+    Once converted, AGENT.md is removed from the source directory, and SOUL.md
+    too except with keep. Any other file stays; an empty directory is removed.
+    An agent whose SOUL.md destination already exists is skipped.
 
     --no-normalize-model    Keep 'model: sonnet' as-is (default: rewrite
                             to 'model: Claude Sonnet 5' — Copilot's
@@ -3064,8 +3065,9 @@ function runFixCopilot(argv) {
         ? join(CWD, ".agents", "memory", name, "SOUL.md")
         : null;
       const soulDest = willWriteMemory ? memoryDest : willWriteSibling ? destSoulSibling : null;
-      if (soulDest && existsSync(soulDest) && readFileSync(soulDest, "utf8") !== soulText) {
-        console.log(`  — ${name} skipped: ${relative(CWD, soulDest)} already exists with other content`);
+      // Any entry there is the user's, a symlink back to the source included.
+      if (soulDest && entryAt(soulDest)) {
+        console.log(`  — ${name} skipped: ${relative(CWD, soulDest)} already exists`);
         skipped++;
         continue;
       }
@@ -3092,7 +3094,7 @@ function runFixCopilot(argv) {
         if (removeDir) {
           rmSync(soulFile, { force: true });
           left = readdirSync(srcDir);
-          if (!left.length) rmSync(srcDir, { recursive: true });
+          if (!left.length) try { rmdirSync(srcDir); } catch (err) { if (err.code !== "ENOTEMPTY") throw err; }
         }
         const tail = willWriteSibling
           ? ` + ${name}.soul.md`

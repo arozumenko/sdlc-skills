@@ -3,7 +3,7 @@
 // really went to, never another host's copy.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const roles = new Map(); // folder name in the project → source folder
-for (const owner of ["", ...readdirSync(join(ROOT, "bundles")).map((b) => join("bundles", b))]) {
+for (const owner of ["", ...readdirSync(join(ROOT, "bundles")).map((b) => `bundles/${b}`)]) {
   const dir = join(ROOT, owner, "agents");
   if (!existsSync(dir)) continue;
   for (const name of readdirSync(dir)) if (existsSync(join(dir, name, "SOUL.md"))) roles.set(`${owner}|${name}`, join(dir, name));
@@ -105,4 +105,13 @@ test("a persona already at the destination is not overwritten", () => {
     assert.equal(readFileSync(join(cwd, at), "utf8"), "my own persona", mode);
     assert.ok(existsSync(join(cwd, ".github/agents/ba/AGENT.md")), `${mode}: the source is left alone`);
   }
+});
+
+test("a destination that links back to the source is left alone", { skip: process.platform === "win32" }, () => {
+  const src = roles.get("bundles/feature-development|ba");
+  const cwd = convert([src], ["init", "fix-copilot"], ".github/agents", (p) => {
+    mkdirSync(join(p, ".agents/memory/ba"), { recursive: true });
+    symlinkSync("../../../.github/agents/ba/SOUL.md", join(p, ".agents/memory/ba/SOUL.md"));
+  });
+  assert.equal(readFileSync(join(cwd, ".agents/memory/ba/SOUL.md"), "utf8"), readFileSync(join(src, "SOUL.md"), "utf8"));
 });

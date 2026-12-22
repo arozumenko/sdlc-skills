@@ -325,8 +325,9 @@ compatibility. Four modes for handling the paired `SOUL.md`:
 | `keep` | Left in place at `<name>/SOUL.md`; the agent file says to read it there |
 | `sibling` | Moved to `<name>.soul.md` next to the agent file, which says to read it there |
 
-Only `AGENT.md` and `SOUL.md` are removed from the source directory; any other
-file stays, and an empty directory is removed.
+Once converted, `AGENT.md` is removed from the source directory, and `SOUL.md`
+too except with `keep`. Any other file stays, and an empty directory is removed.
+An agent whose `SOUL.md` destination already exists is skipped.
 
 Add `--dry-run` to preview, or `--no-normalize-model` to keep the
 original `model:` value. Full help: `init fix-copilot --help`.
