@@ -44,6 +44,14 @@ test('G1: hook auto-bind writes the same session file bytes as before and append
   assert.equal(histLines(repo).length, 1);
 });
 
+test('a session set to run outside any plan is not bound by its branch, and is not reported as unbound', () => {
+  const repo = setup(), file = sessionPath(repo, 'claude', 's1');
+  const none = JSON.stringify({ host: 'claude', session: 's1', plan: null, at: new Date(NOW).toISOString(), bound_by: 'none', reason: 'one-off audit' });
+  mkdirSync(sessionsDir(repo), { recursive: true }); writeFileSync(file, none);
+  assert.deepEqual(handleStop(payload(branchRepo()), { repo, now: NOW }), { wrote: [], diagnostic: null });
+  assert.equal(readFileSync(file, 'utf8'), none);
+});
+
 test('G5: a state-write failure in the hook returns the unbound diagnostic and writes no record', () => {
   const repo = setup(); writeFileSync(sessionsDir(repo), 'a regular file where the sessions dir should be');
   const res = handleStop(payload(branchRepo()), { repo, now: NOW });

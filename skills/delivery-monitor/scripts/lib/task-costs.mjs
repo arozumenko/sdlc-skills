@@ -8,6 +8,7 @@ import { attributeSpend, loadRunsChecked, rejectedQualifiers, runsInScope } from
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
+import { itemMapper } from './renames.mjs';
 import { cliError, isInputError } from './paths.mjs';
 import { spendReport } from './spend.mjs';
 import { carriesCrossing, costTimeline, markCostGap } from './timeline.mjs';
@@ -51,10 +52,10 @@ export function taskCosts(repo, { resolved = resolveObservations(repo), enriched
   // Bounded: a hook end counts toward `noCost` when its key is admitted, or, for a key `spend` does not list (tombstoned), when
   // the end itself was observed before `end`.
   const endCounts = (o) => endT == null || (spendKeys.has(o.source_record_id) ? admitted.has(o.source_record_id) : Date.parse(o.at) < endT);
-  const byRun = new Map(runs.map((r) => [r.run, { items: new Map(r.items.map((i) => [i.item_id, i])), renamed: r.supersedes?.item_map ?? {} }]));
+  const byRun = new Map(runs.map((r) => [r.run, { items: new Map(r.items.map((i) => [i.item_id, i])), idNow: itemMapper(r) }]));
   // The canonical task of an item id: renamed first, and only a task the run still knows can own.
   const canon = (plan, id) => {
-    const r = byRun.get(plan), to = r && typeof id === 'string' && Object.hasOwn(r.renamed, id) ? r.renamed[id] : id, it = r?.items.get(to);
+    const r = byRun.get(plan), to = r ? r.idNow(id) : id, it = r?.items.get(to);
     return it?.level === 'task' ? { plan, item_id: to, ref: it.ref } : null;
   };
   const allocs = new Map(), noCost = new Map();
@@ -63,7 +64,7 @@ export function taskCosts(repo, { resolved = resolveObservations(repo), enriched
     if (o.source === 'hook') allocs.set(o.source_record_id, [...(allocs.get(o.source_record_id) ?? []), o]);
     // The timeline's own `no-cost-recorded`, per task: which dispatches' hook ends recorded no valid cost.
     if (o.item_id != null && endHasNoCost(o.meta?.agent) && endCounts(o)) {
-      const r = byRun.get(o.plan), tk = taskKey(o.plan, r && Object.hasOwn(r.renamed, o.item_id) ? r.renamed[o.item_id] : o.item_id);
+      const r = byRun.get(o.plan), tk = taskKey(o.plan, r ? r.idNow(o.item_id) : o.item_id);
       noCost.set(tk, new Set([...(noCost.get(tk) ?? []), o.source_record_id]));
     }
   }
@@ -120,19 +121,17 @@ export function taskCosts(repo, { resolved = resolveObservations(repo), enriched
   return { tasks, marks, noCost, keys, ownerless_usd: ownerless, end: end == null ? null : new Date(end).toISOString(), admitted: endT == null ? null : admitted, spend_keys: spendKeys, prices_as_of: loaded.asOf ?? null };
 }
 
-/** A run's occurrences as calibration reads them. A task renamed by supersedes.item_map keeps the cost recorded under its old id:
- * only work evidence moves with a rename (the re-cut's own `created`/`cancelled` for the old id describe the catalogue change
- * itself, and carried over they would cancel the renamed task); a `reopened` moves as well and counts as a return; the ids in a
- * crossing marker move the same way. `orphanCost`: dispatch cost left under an id the run neither knows nor maps (an older rename
- * the run file no longer carries), so no task total of the run is trusted. A crossing marker is kept even on a dispatch with no
- * item: it says which tasks miss part of their cost. */
-const MOVES = new Set(['dispatched', 'dispatch_ended', 'rework_observed', 'review_returned', 'reopened']);
+/** A run's occurrences under the ids its tasks have now. What happened to a task moves with a rename. What a re-cut records about
+ * the catalogue itself does not: `cancelled` for the old id would cancel the renamed task, and `estimated` belongs to its own
+ * version. The ids in a crossing marker move too. `orphanCost`: dispatch cost under an id the run does not know (a rename a run
+ * file from an earlier version no longer carries), so no task total of the run is trusted. A crossing marker is kept even on a
+ * dispatch with no item: it says which tasks miss part of their cost. */
+const STAYS = new Set(['cancelled', 'estimated']);
 export function mappedOccurrences(run, occurrences) {
-  const known = new Set(run.items.map((i) => i.item_id)), renamed = run.supersedes?.item_map ?? {};
-  const moved = (id) => (typeof id === 'string' && Object.hasOwn(renamed, id) ? renamed[id] : id);
+  const known = new Set(run.items.map((i) => i.item_id)), idNow = itemMapper(run);
   const mine = occurrences.filter((o) => o.plan === run.run).map((o) => {
-    const r = o.item_id != null && renamed[o.item_id] && MOVES.has(o.event) ? { ...o, item_id: renamed[o.item_id] } : o;
-    return carriesCrossing(r) && Array.isArray(r.meta.agent.crossed) ? { ...r, meta: { ...r.meta, agent: { ...r.meta.agent, crossed: r.meta.agent.crossed.map(moved) } } } : r;
+    const to = o.item_id != null && !STAYS.has(o.event) ? idNow(o.item_id) : o.item_id, r = to !== o.item_id ? { ...o, item_id: to } : o;
+    return carriesCrossing(r) && Array.isArray(r.meta.agent.crossed) ? { ...r, meta: { ...r.meta, agent: { ...r.meta.agent, crossed: r.meta.agent.crossed.map(idNow) } } } : r;
   });
   const orphanCost = mine.some((o) => o.event === 'dispatch_ended' && o.item_id != null && !known.has(o.item_id));
   return { occ: mine.filter((o) => known.has(o.item_id) || carriesCrossing(o)), orphanCost };

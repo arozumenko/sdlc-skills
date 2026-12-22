@@ -489,18 +489,19 @@ test('historical rename: a report ending before the re-cut keeps the cost on the
   const doc = await report(f, ['--until', '2026-11-04T00:00:00Z', '--cutoff', '2026-11-10T00:00:00Z']);
   assert.ok(item(doc, 'OLD'), 'the timeline at the end still has OLD'); assert.equal(item(doc, 'NEW'), undefined);
   assert.equal(item(doc, 'OLD').cost_usd, 2); assert.deepEqual(item(doc, 'OLD').cost_gaps, []);
-  // (The report's own replay reads only ids the latest catalogue knows, so OLD is not done here: a non-cost limit left as it is.)
+  assert.equal(item(doc, 'OLD').state, 'done');
   assert.equal(doc.plans[0].cost.all_tasks_usd, 2);
   const after = await report(f, ['--cutoff', '2026-11-10T00:00:00Z']);
   assert.equal(item(after, 'NEW').cost_usd, 2, 'after the re-cut the cost sits on NEW, once'); assert.equal(after.plans[0].cost.all_tasks_usd, 2);
 });
-test('historical rename: a two-step chain stays withheld as in calibration; a cost goes to one old item only', async (t) => {
-  const { f, ids } = await recut(t, ['OLD', 'MID', 'NEW']);
-  // Even with both links in the map, the cost view maps one step, exactly as calibration does: OLD's cost lands under MID, an id
-  // the run no longer knows, so the whole run is withheld rather than credited to OLD.
-  f.mutate('sec/run-1', (r) => { r.supersedes.item_map = { [ids[0]]: ids[1], [ids[1]]: ids[2] }; });
+test('historical rename: a two-step chain is followed; a cost goes to one old item only', async (t) => {
+  const { f } = await recut(t, ['OLD', 'MID', 'NEW']);
   const doc = await report(f, ['--until', '2026-11-04T00:00:00Z', '--cutoff', '2026-11-10T00:00:00Z']);
-  assert.equal(item(doc, 'OLD').cost_usd, null); assert.ok(item(doc, 'OLD').cost_gaps.includes('cost-under-unknown-id'));
+  assert.equal(item(doc, 'OLD').cost_usd, 2);
+  assert.equal(item(await report(f, ['--until', '2026-11-05T12:00:00Z', '--cutoff', '2026-11-10T00:00:00Z']), 'MID').cost_usd, 2);
+  // A run file from before every rename was kept has only the last one: the cost is withheld, not credited to a guess.
+  f.mutate('sec/run-1', (r) => { delete r.budget_item_map; });
+  assert.ok(item(await report(f, ['--cutoff', '2026-11-10T00:00:00Z']), 'NEW').cost_gaps.includes('cost-under-unknown-id'));
   // Two old ids mapped to one new id (register refuses this; a hand-edited run file can hold it): only the first takes its cost.
   const g = await fx(t, [{ campaign: 'sec', run: 'run-1', tasks: ['A', 'B'] }]);
   const [a, b] = ['A', 'B'].map((x) => g.itemId('sec/run-1', x));

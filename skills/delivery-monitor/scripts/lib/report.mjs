@@ -14,7 +14,8 @@ import { git } from './git.mjs';
 import { readCalibration, classOf } from './calibrate.mjs';
 import { computeMetrics, estimateBands, planCost, plannerSizeBands, toHours, usableCost, validBounds } from './metrics.mjs';
 import { cliError, decodeSegment, deliveryDir, nowIso, plansDir, profilePath, resolveOwnerRepo, sha256, isInputError } from './paths.mjs';
-import { costView, taskCosts } from './task-costs.mjs';
+import { itemMapper } from './renames.mjs';
+import { costView, mappedOccurrences, taskCosts } from './task-costs.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './budget.mjs';
 import { SPEND_SCOPE, TASK_COST_SCOPE } from './spend.mjs';
 import { buildTimelines, carriesCrossing, markCostGap, selectOccurrences } from './timeline.mjs';
@@ -143,7 +144,8 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
   // likewise a property of the whole plans/ directory, independent of selection.
   const allRunFiles = readAllRunFiles(repo);
   const malformedRuns = allRunFiles.filter((f) => f.malformed).length;
-  const known = new Map(allRunFiles.filter((f) => f.rec).map((f) => [f.rec.run, new Set(f.rec.items.map((i) => i.item_id))]));
+  const known = new Map(allRunFiles.filter((f) => f.rec).map((f) => [f.rec.run, { ids: new Set(f.rec.items.map((i) => i.item_id)), idNow: itemMapper(f.rec) }]));
+  const isKnown = (plan, id) => { const k = known.get(plan); return k.ids.has(k.idNow(id)); };
 
   const selected = plans
     ? plans.map((id) => { const f = allRunFiles.find((x) => x.id === id); if (!f || f.malformed || !f.rec) throw cliError('NO-PLAN', `no registered run ${id}`); return f; })
@@ -160,7 +162,7 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
   const res = resolveObservations(repo);
   const { occurrences, conflicts } = selectOccurrences(res.active, res.conflicts);
 
-  const unregistered = occurrences.filter((o) => !known.has(o.plan) || (o.item_id != null && !known.get(o.plan).has(o.item_id))).length;
+  const unregistered = occurrences.filter((o) => !known.has(o.plan) || (o.item_id != null && !isKnown(o.plan, o.item_id))).length;
   if (!occurrences.some((o) => runs.some((r) => r.run === o.plan) && o.at < end)) throw cliError('NO-EVENTS', `no observations before ${end} for ${runs.map((r) => r.run).join(',')}`);
 
   // F19 (fixed): admitted-but-unattributed dispatches — a hook-captured `dispatched` with no
@@ -213,25 +215,18 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
   for (const f of selected) {
     const r = f.rec;
     // A crossing marker is kept even on a dispatch with no item: it says which tasks miss part of their cost.
-    const occ = occurrences.filter((o) => o.plan === r.run && (known.get(r.run).has(o.item_id) || carriesCrossing(o)));
+    const { occ } = mappedOccurrences(r, occurrences);
     const { items, counts } = buildTimelines({ occurrences: occ, plan: r, end });
     // Dispatch cost recorded under an id this run no longer knows (a rename in any earlier version) belongs to some task this
     // replay cannot identify, so no task's cost total is trusted: cost accuracy is withheld for the run (same rule as calibrate).
-    if (occurrences.some((o) => o.plan === r.run && o.at < end && o.event === 'dispatch_ended' && o.item_id != null && !known.get(r.run).has(o.item_id))) for (const it of items.values()) markCostGap(it, 'cost-under-unknown-id');
+    if (occurrences.some((o) => o.plan === r.run && o.at < end && o.event === 'dispatch_ended' && o.item_id != null && !isKnown(r.run, o.item_id))) for (const it of items.values()) markCostGap(it, 'cost-under-unknown-id');
     // C1 replaces the hook's cost values on every item before metrics and rendering; durations, spans and counts stay as built.
     if (tc) {
-      const cv = costView(tc, r, occurrences), renamed = r.supersedes?.item_map ?? {}, taken = new Set();
-      // The cost view holds a renamed task's cost under its new id. A report ending before the re-cut still has the old item: an
-      // item with no usable cost whose rename target (followed through item_map) is in the cost view but not among this
-      // timeline's items takes the target's cost, each target once. The chain is followed to the first id the cost view holds a
-      // cost under (the view maps one step, as calibration does).
-      const targetOf = (id) => {
-        for (let x = id, seen = new Set([id]); Object.hasOwn(renamed, x) && !seen.has(renamed[x]);) { x = renamed[x]; seen.add(x); if (cv.get(x)?.cost_usd != null && !items.has(x) && !taken.has(x)) return x; }
-        return null;
-      };
+      // The cost view holds a task under the id it has now; a report that ends before a rename still has the earlier id. A
+      // row kept from an earlier version is not the task: its cost belongs to the row that is.
+      const cv = costView(tc, r, occurrences), idNow = itemMapper(r), idHere = itemMapper(r, [...items.values()]);
       for (const it of items.values()) {
-        let c = cv.get(it.item_id);
-        if (c?.cost_usd == null) { const to = targetOf(it.item_id); if (to) { c = cv.get(to); taken.add(to); } }
+        let c = idHere(it.item_id) === it.item_id ? cv.get(idNow(it.item_id)) : null;
         c ??= { cost_usd: null, cost_source: null, cost_gaps: ['no-cost-recorded'] };
         it.cost_usd = c.cost_usd; it.cost_source = c.cost_source; it.cost_gaps = c.cost_gaps; it.cost_incomplete = c.cost_gaps.length > 0;
       }

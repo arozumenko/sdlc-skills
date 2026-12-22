@@ -1,6 +1,7 @@
 // STDLIB ONLY. Occurrence selection (spec D6, with ledger-conflict carry-over) and per-item timelines with rollups (spec §5, §6.9; M1 subset).
 import { SOURCE_RANK, factKey } from './events.mjs';
 import { estimateStatus, mergeCatalogue } from './plan.mjs';
+import { itemMapper } from './renames.mjs';
 
 const START_STAGES = new Set([undefined, null, 'build']);
 // Stages that cannot be the first work on a task: something was built before a review, and reviewed before a fix round.
@@ -86,13 +87,14 @@ function reduceTimelineSnapshot({ occurrences, plan, end }) {
   const items = new Map(plan.items.map((i) => [i.item_id, newItem(i)]));
   for (const i of items.values()) if (i.parent_item_id && items.has(i.parent_item_id)) items.get(i.parent_item_id).children.push(i.item_id);
   const counts = { unregistered: 0, deferredEvents: 0, deferredEpisodes: 0, invalidChains: 0, parentIncomplete: 0, awaitingLanding: 0, clockSkew: 0, strayUnblocked: 0, orphanDefectFixes: 0, nonTaskBlocks: 0 };
+  const idIn = itemMapper(plan.run_items ? { ...plan, items: plan.run_items } : plan, plan.items);
   const explicitDone = new Map(), crossedIds = new Set(); let crossingUnreadable = false;
   for (const o of occurrences) {
     if (o.at >= endIso) continue;
     // Read before anything can skip the record: the dispatch may be unattributed, or its own cost malformed. A marker that is
     // not a list of this run's item ids cannot say which tasks miss cost, so no task of the run is trusted.
-    if (carriesCrossing(o)) { const cx = o.meta.agent.crossed; if (Array.isArray(cx) && cx.every((id) => typeof id === 'string' && items.has(id))) for (const id of cx) crossedIds.add(id); else crossingUnreadable = true; }
-    const it = items.get(o.item_id); if (!it) { counts.unregistered++; continue; }
+    if (carriesCrossing(o)) { const cx = Array.isArray(o.meta.agent.crossed) ? o.meta.agent.crossed.map(idIn) : null; if (Array.isArray(cx) && cx.every((id) => typeof id === 'string' && items.has(id))) for (const id of cx) crossedIds.add(id); else crossingUnreadable = true; }
+    const it = items.get(o.event === 'cancelled' ? o.item_id : idIn(o.item_id)); if (!it) { counts.unregistered++; continue; }
     it.seen = true;
     const terminal = TERMINAL.has(it.state);
     switch (o.event) {
@@ -282,7 +284,7 @@ function catalogueAt(plan, at) {
 /** The last snapshot only, replayed with no end: the cost outputs (`cost_gaps`, `hook_spans`) of every item, without the
  * per-boundary first-completion replay that `buildTimelines` adds for clocks. */
 const NO_END = '9999-12-31T23:59:59.999Z';
-export const costTimeline = ({ occurrences, plan }) => reduceTimelineSnapshot({ occurrences: [...occurrences].sort(replayOrder), plan: { ...plan, items: catalogueAt(plan, '9999-12-31T23:59:59.998Z') }, end: NO_END }).items;
+export const costTimeline = ({ occurrences, plan }) => reduceTimelineSnapshot({ occurrences: [...occurrences].sort(replayOrder), plan: { ...plan, run_items: plan.items, items: catalogueAt(plan, '9999-12-31T23:59:59.998Z') }, end: NO_END }).items;
 
 export function buildTimelines({ occurrences, plan, end }) {
   const endIso = new Date(end).toISOString();
@@ -292,13 +294,13 @@ export function buildTimelines({ occurrences, plan, end }) {
   // Pure replay of readable evidence, not an additional ledger or transaction.
   for (const at of boundaries) {
     const cut = new Date(Date.parse(at) + 1).toISOString();
-    const snap = reduceTimelineSnapshot({ occurrences: ordered.filter((o) => o.at <= at), plan: { ...plan, items: catalogueAt(plan, at) }, end: cut });
+    const snap = reduceTimelineSnapshot({ occurrences: ordered.filter((o) => o.at <= at), plan: { ...plan, run_items: plan.items, items: catalogueAt(plan, at) }, end: cut });
     for (const it of snap.items.values()) if (it.state === 'done' && !first.has(it.item_id)) {
       first.set(it.item_id, { started_at: it.started_at, start_basis: it.start_basis, start_source: it.start_source, done_at: it.done_at, done_basis: it.done_basis, done_sha: it.done_sha, done_source: it.done_source, landing_at: it.landing_at, children: [...it.children] });
     }
   }
   const endpoint = new Date(Date.parse(endIso) - 1).toISOString();
-  const result = reduceTimelineSnapshot({ occurrences: ordered, plan: { ...plan, items: catalogueAt(plan, endpoint) }, end: endIso });
+  const result = reduceTimelineSnapshot({ occurrences: ordered, plan: { ...plan, run_items: plan.items, items: catalogueAt(plan, endpoint) }, end: endIso });
   for (const it of result.items.values()) {
     it.current_scope = { state: it.state, started_at: it.started_at, done_at: it.done_at, landing_at: it.landing_at, child_summary: { ...it.child_summary }, pending: it.level !== 'task' && it.state !== 'done' && it.state !== 'cancelled' };
     it.first_completion = first.get(it.item_id) ?? null;

@@ -60,6 +60,10 @@ project's issue tracker is Jira or KB is Confluence (see
 `.agents/profile.md` § Project systems). For GitHub-only /
 GitLab-only projects, stay with `issue-tracking`.
 
+**Delivery tracking.** Run the `delivery.mjs` commands in this file only when
+`delivery_tracking` is `"on"` in `.agents/sdlc-skills.lock.json`; otherwise
+skip them.
+
 If `.agents/telemetry/delivery/plans/` has an open run, bind this session
 before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs
 session set <run>` (the session id comes from `CLAUDE_CODE_SESSION_ID`).
@@ -545,7 +549,7 @@ Keep your own inline status in your reply to the user — each subagent call ret
 ### Next Actions
 - Unblock TASK-005 when TASK-003 completes
 
-### Delivery
+### Delivery (only with delivery tracking on)
 <output of `node .claude/skills/delivery-monitor/scripts/delivery.mjs status`>
 ```
 

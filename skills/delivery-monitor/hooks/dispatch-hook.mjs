@@ -11,6 +11,7 @@ import { writeBinding } from '../scripts/lib/history.mjs';
 import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
 import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
 import { listRuns, sessionRun } from '../scripts/lib/plan.mjs';
+import { deliberatelyUnlinked } from '../scripts/lib/plan-link.mjs';
 import { git } from '../scripts/lib/git.mjs';
 import { validRoster } from '../scripts/lib/roster.mjs';
 import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
@@ -239,11 +240,13 @@ export function diagnose(repo, slug, kind, payload, detail, now, { lockRetry } =
 }
 const capturePrompts = (repo) => { try { return Boolean(JSON.parse(readFileSync(join(deliveryDir(repo), 'profile.json'), 'utf8')).capturePrompts); } catch { return false; } };
 
+const outsideAnyPlan = (repo, payload) => { try { return deliberatelyUnlinked(repo, 'claude', payload.session_id); } catch { return false; } };
 /** F3: an unbound session binds itself when its working branch associates (lib/associate.mjs) to exactly one item of exactly one
  * OPEN run. Zero or several candidates → null (the caller writes the unbound diagnostic); ambiguity is never guessed across. The
- * binding file has the shape `session set` writes, plus `bound_by: 'branch'`, so later stops skip the git call. */
+ * binding file has the shape `session set` writes, plus `bound_by: 'branch'`, so later stops skip the git call. A session set to run outside any plan stays outside. */
 export function bindByBranch(repo, payload, now, slug) {
   try {
+    if (deliberatelyUnlinked(repo, 'claude', payload.session_id)) return null;
     const branch = payload.cwd ? git(payload.cwd, ['branch', '--show-current']) : null; if (!branch) return null;
     const hits = listRuns(repo).filter((r) => r.status === 'open' && associate(r, { head: branch }).items.length === 1);
     if (hits.length !== 1) return null;
@@ -265,6 +268,7 @@ function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
   if (!listRuns(repo).some((r) => r.status === 'open')) return none;
   const { slug } = whoAmI(repo);
   const run = sessionRun(repo, 'claude', payload.session_id) ?? bindByBranch(repo, payload, now, slug);
+  if (!run && outsideAnyPlan(repo, payload)) return none;
   if (!run) return { wrote: [], diagnostic: diagnose(repo, slug, 'unbound-session', payload, 'run: delivery.mjs session set --host claude --session <id> --plan <run>', now) };
   if (!validRoster(run.roster)) return { wrote: [], diagnostic: diagnose(repo, slug, 'invalid-roster', payload, 'refresh plan roster with this installed skill', now) };
   const role = meta.agentType || payload.agent_type || null;

@@ -5,6 +5,7 @@ import { loadRunsChecked } from './attribution.mjs';
 import { appendObservation, makeObservation, resolveObservations, validateEstimate } from './events.mjs';
 import { loadPricesChecked } from './cost.mjs';
 import { deliveryDir, nowIso, profilePath } from './paths.mjs';
+import { itemMapper } from './renames.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { selectOccurrences } from './timeline.mjs';
 
@@ -30,11 +31,7 @@ export function budgetProfile(repo) {
   if (p.budgetHardMultiplier < p.budgetSoftMultiplier) throw new Error('budgetHardMultiplier must be >= budgetSoftMultiplier');
   return p;
 }
-export const canonicalBudgetItem = (run, id) => {
-  const map = { ...(run.budget_item_map ?? {}), ...(run.supersedes?.item_map ?? {}) }, seen = new Set();
-  while (Object.hasOwn(map, id) && map[id] !== id && !seen.has(id)) { seen.add(id); id = map[id]; }
-  return id;
-};
+export const canonicalBudgetItem = (run, id) => itemMapper(run)(id);
 export function budgetedItem(item) {
   return item?.level === 'task' && !item.cancelled && item.estimate?.unit === 'usd' && validateEstimate(item.estimate).length === 0;
 }

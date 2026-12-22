@@ -34,6 +34,7 @@ import { cliError, deliveryDir, profilePath, resolveOwnerRepo, sha256 } from './
 import { PR_LIMIT, readMergedPrs, resolvePr } from './pr-backfill.mjs';
 import { validRoster } from './roster.mjs';
 import { spendReport } from './spend.mjs';
+import { itemMapper } from './renames.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { coverage } from './transcript-backfill.mjs';
 
@@ -250,7 +251,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
       return r.run?.run === o.plan && (r.item ?? r.stacked?.head)?.item_id === o.item_id;
     };
     const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan) && supported(o));
-    const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
+    const idNow = new Map(runs.map((r) => [r.run, itemMapper(r)]));
+    const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, idNow.get(o.plan)(o.item_id))));
     const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
     // A mission is done when every non-cancelled task is done, and it has at least one.
     const allTasksDone = (run, it) => { const kids = children(run, it.item_id); return kids.length > 0 && kids.every((c) => isDone.has(taskKey(run.run, c.item_id))); };

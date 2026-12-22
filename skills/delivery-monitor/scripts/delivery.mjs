@@ -9,6 +9,7 @@ import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
+import { composeRenames } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
@@ -220,21 +221,12 @@ function cmdPlanRegister(repo, f, io, now) {
   const mergedItems = mergeCatalogue(prev?.items ?? [], next, { keepMissing, renameMap });
   const removedDeliveredIds = new Set(scopeRemovedDelivered.map((i) => i.item_id));
   for (const i of mergedItems) if (removedDeliveredIds.has(i.item_id)) { i.cancelled = false; i.removed_delivered = true; }
-  // Budget identities must survive more than one re-cut; supersedes itself only describes this cut.
-  const budgetItemMap = { ...(prev?.budget_item_map ?? {}) };
-  if (prev?.items.some(i => i.estimate?.unit === 'usd') || Object.keys(budgetItemMap).length) {
-    Object.assign(budgetItemMap, prev?.supersedes?.item_map ?? {}, renameMap ?? {});
-    for (const id of Object.keys(budgetItemMap)) {
-      const seen = new Set([id]); let to = budgetItemMap[id];
-      while (budgetItemMap[to] && !seen.has(to)) { seen.add(to); to = budgetItemMap[to]; }
-      budgetItemMap[id] = to;
-    }
-  }
+  const renames = composeRenames(prev, renameMap, mergedItems);
   const rec = {
     run: runId, campaign_id: full.campaign_id, run_id: full.run_id, version: full.version, factory: full.factory, status: 'open',
     registered_at: prev?.registered_at ?? nowIso(now), updated_at: nowIso(now), observation_start: full.observation_start, source_epoch: full.source_epoch, mission_kind: full.mission_kind, branch_map: full.branch_map ?? null, branch_prefix: full.branch_prefix ?? null,
     source: { path: file, rel, sha256: sha256(text), head: sourceHead }, canonical_sha256: canonicalHash(full), roster,
-    ...(Object.keys(budgetItemMap).length ? { budget_item_map: budgetItemMap } : {}),
+    ...(Object.keys(renames).length ? { budget_item_map: renames } : {}),
     import: full.import ?? null, supersedes: full.supersedes ?? null, items: mergedItems,
     versions: [...(prev?.versions ?? []), { version: full.version, at, keep_missing: keepMissing, canonical_sha256: canonicalHash(full), items: next }],
     requests: { ...(prev?.requests ?? {}) },

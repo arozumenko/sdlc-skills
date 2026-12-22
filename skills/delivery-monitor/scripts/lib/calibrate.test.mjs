@@ -353,6 +353,9 @@ test('report rename guard survives a later re-cut; an identity mapping does not 
   done(repo, 'sec/run-1', 'NEW', '2026-11-03T14:00:00.000Z');
   // v3: an ordinary re-cut with no supersedes.
   assert.equal(run(repo, ['plan', 'register', '--from', writePlan(repo, plan(3, [{ ref: 'NEW', estimate: est }]), 'v3.md'), '--id', 'r3', '--at', '2026-11-04T00:00:00Z', '--created-at', '2026-11-01T00:00:00Z']).code, 0);
+  assert.equal(rowsFor(repo, 'NEW')[0].actual_usd, 12, 'the $10 spent before the rename and the $2 after it');
+  // A run file from before every rename was kept: the older cost cannot be placed, so no total is given.
+  const file = runPath(repo, 'sec/run-1'), rec = JSON.parse(readFileSync(file, 'utf8')); delete rec.budget_item_map; writeFileSync(file, JSON.stringify(rec));
   assert.equal(rowsFor(repo, 'NEW')[0].reason, 'missing_actual');
 
   const repo2 = initRepo();
