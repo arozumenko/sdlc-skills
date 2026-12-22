@@ -13,7 +13,6 @@ import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
-import { bestEffortSync } from './lib/sync.mjs';
 import { makeRoster, unmappedFactories } from './lib/roster.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA, assessPeriod, parseDeclared, readDiagnosticRecords, renderAssessMarkdown } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE, assess } from './lib/assess.mjs';
@@ -783,8 +782,6 @@ function cmdRetract(repo, p, io, now) {
 }
 
 export const COMMANDS = { calibrate: cmdCalibrate, plan: cmdPlan, session: cmdSession, event: cmdEvent, retract: cmdRetract, profile: cmdProfile, report: cmdReport, spend: cmdSpend, status: cmdStatus, backfill: cmdBackfill, doctor: cmdDoctor, history: cmdHistory };
-const MUTATING = new Set(['plan', 'session', 'event', 'retract', 'profile', 'backfill', 'calibrate', 'history']);
-
 export async function main(argv = process.argv.slice(2), { repo = process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), now = Date.now(), stdout = process.stdout, stderr = process.stderr, env = process.env, gh = null } = {}) {
   const io = { stdout, stderr, gh, env }; const p = parseArgs(argv); const fn = COMMANDS[p.cmd];
   if (!fn) { stderr.write(`USAGE(unknown command ${p.cmd ?? ''}; expected ${Object.keys(COMMANDS).join('|')})\n`); return 2; }
@@ -793,7 +790,6 @@ export async function main(argv = process.argv.slice(2), { repo = process.env.CL
   catch (e) { if (e.code && e.exit) { stderr.write(`${e.message}\n`); code = e.exit; } else { stderr.write(`INTERNAL(${String(e.message).replace(/\n/g, ' ')})\n`); code = 1; } }
   finally {
     if (io.historyError) stderr.write(`WARN history not recorded: ${io.historyError}\n`);
-    if (MUTATING.has(p.cmd) && !p.flags['dry-run'] && !['list', 'show', 'check'].includes(p.sub)) { const s = bestEffortSync(repo, { env }); if (!s.synced && !['DELIVERY_NO_SYNC', 'plain-dir', 'diagnostics-only'].includes(s.reason)) stderr.write(`WARN sync: ${s.reason}\n`); }
   }
   return code;
 }
@@ -803,6 +799,5 @@ export async function main(argv = process.argv.slice(2), { repo = process.env.CL
 // this exactly: piped/captured output silently truncated at 65536 bytes mid-string, downstream
 // JSON.parse failing. Setting `process.exitCode` instead lets the event loop drain pending stdio
 // writes before exiting naturally — the documented fix (Node process.exit() docs) for this class of
-// bug. No pending async handles are held open elsewhere in this CLI (bestEffortSync above runs
-// synchronously), so this cannot hang.
+// bug. No pending async handles are held open elsewhere in this CLI, so this cannot hang.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main().then((c) => { process.exitCode = c; });

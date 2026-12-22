@@ -31,7 +31,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs event TASK-023 defect_
 node .claude/skills/delivery-monitor/scripts/delivery.mjs event TASK-023 defect_fixed --defect BUG-7 [--sha <fix merge sha>]
 # 3. Fill in history that predates the ledger
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan sec/run-1 --head <sha>
-# 4. Claude Code hooks (init wires them; run by hand for the telemetry submodule)
+# 4. Claude Code hooks (init wires them)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status
@@ -47,15 +47,12 @@ Design (in the sdlc-skills repo): `docs/superpowers/specs/2026-09-16-delivery-mo
 
 ## Telemetry mode
 
-`.agents/telemetry/` is a shared submodule (branch `telemetry`) `install-hooks.mjs` bootstraps —
-one `delivery/` subfolder alongside `tokenomics`' `automation/`, committed and pushed
-best-effort on every mutation (`DELIVERY_NO_SYNC=1` disables sync for local/offline use). Until
-that bootstrap has run (neither skill has wired it yet), records ride the main tree as a **plain
-directory** instead — fully usable, just not yet split into its own history/push cadence.
-`delivery.mjs doctor` and `install-hooks.mjs --doctor` report which mode is active
-(`telemetry: submodule` vs `telemetry: plain-dir`); `install-hooks.mjs --no-submodule` keeps
-plain-dir mode explicitly; `--remove` unwires the hook and ignore blocks without touching ledger
-data.
+The records are plain files under `.agents/telemetry/delivery/`. The monitor never commits, pushes or creates a
+repository; whether and how the records are shared is the project's choice. If `.agents/telemetry/` is its own
+repository (for example a submodule set up by `tokenomics` or by an older version of this skill), the monitor
+writes into it and leaves its index, branch and remote alone. `tokenomics`, when it is switched on, commits and
+pushes that whole folder. `delivery.mjs doctor` and `install-hooks.mjs --doctor` report the form in use
+(`telemetry: submodule` or `telemetry: plain-dir`). `--remove` unwires the hooks without touching ledger data.
 
 ## Roster
 

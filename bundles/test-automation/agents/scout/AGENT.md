@@ -109,9 +109,9 @@ During onboarding, ask once whether the team wants continuous usage telemetry â€
 Delivery tracking (cycle time, throughput, estimate-vs-actual per
 task/mission/campaign) is on after a Claude install with
 delivery-monitor: `init` wires its hooks; `init --no-delivery-tracking`
-switches it off and later updates keep it off. The shared telemetry submodule
-is optional: `node .claude/skills/delivery-monitor/scripts/install-hooks.mjs`
-sets it up when tokenomics has not. Note the choice in the seed report.
+switches it off and later updates keep it off. The records are plain files
+under `.agents/telemetry/delivery/`; the monitor never commits or pushes them.
+Note the choice in the seed report.
 
 ## Scoping a batch of cases before automation starts
 

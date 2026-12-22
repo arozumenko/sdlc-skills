@@ -367,11 +367,10 @@ export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry }
 async function main() {
   try {
     const raw = await readStdinBounded(); let payload = null; try { payload = JSON.parse(raw); } catch { return; }
-    // The session Stop runs every turn: no telemetry sync here, only the SubagentStop path syncs.
+    // The session Stop runs every turn.
     if (process.argv.includes('--session-stop')) { handleSessionStop(payload, { repo: ownerRepo(payload, process.env) }); return; }
     if (!process.argv.includes('--stop')) return;
     const repo = ownerRepo(payload, process.env); handleStop(payload, { repo });
-    if (process.env.DELIVERY_NO_SYNC !== '1') { try { const { bestEffortSync } = await import('../scripts/lib/sync.mjs'); bestEffortSync(repo, { env: process.env }); } catch { /* best effort */ } }
   } catch { /* hooks never fail the host */ }
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main().then(() => process.exit(0), () => process.exit(0));
