@@ -3831,10 +3831,12 @@ async function main() {
       .filter((id) => !excluded.has(id) && !externalSkills.some((e) => e.id === id));
     for (const t of targets) {
       const missing = needed.filter((id) => !existsSync(join(CWD, t.dir, "skills", id, "SKILL.md")) && !codexUsesClaudeSkill(t.dir, id));
+      const broken = missing.map((id) => `${t.dir}/skills/${id}`).filter((dir) => existsSync(join(CWD, dir)));
       if (missing.length)
         console.log(
           `\n  ! ${t.label}: the agents in this run declare external skills that are not installed:\n    ${missing.join(", ")}` +
-            `\n    To add them, run init with: --skills ${missing.join(",")} --target ${t.id} --update`
+            `\n    To add them, run init with: --skills ${missing.join(",")} --target ${t.id}` +
+            (broken.length ? `\n    First delete the folders without a SKILL.md: ${broken.join(", ")}` : "")
         );
     }
   }
@@ -3842,6 +3844,7 @@ async function main() {
   // Scout always writes .agents/profile.md; without it the project is not mapped yet.
   const scoutPending =
     [...agentsSelection, ...(factoryPlan ? factoryPlan.localAgents : [])].some((a) => a.split("/").pop() === "scout") &&
+    targets.some((t) => ["scout/AGENT.md", "scout.agent.md", "scout.toml"].some((f) => existsSync(join(CWD, t.dir, "agents", f)))) &&
     !existsSync(join(CWD, ".agents", "profile.md"));
   const launchNames = targets.map((t) => t.label).join(", ");
   console.log(

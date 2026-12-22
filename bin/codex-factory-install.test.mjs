@@ -67,7 +67,7 @@ test("an installed Codex agent has an underscore name, no model line, and defers
     const toml = readFileSync(join(proj, ".codex/agents/security-lead.toml"), "utf8");
     assert.match(toml, /^name = "security_lead"$/m);
     assert.doesNotMatch(toml, /^model\s*=/m);
-    assert.match(toml, /^developer_instructions = '''\nThe project's AGENTS\.md and CLAUDE\.md, and your task brief, take precedence/m);
+    assert.match(toml, /^developer_instructions = '''\nThe project's AGENTS\.md and CLAUDE\.md, and your task brief, take precedence over these role instructions, except their safety rules\./m);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

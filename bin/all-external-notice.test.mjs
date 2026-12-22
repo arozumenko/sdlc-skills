@@ -20,13 +20,13 @@ const project = () => mkdtempSync(join(tmpdir(), "run-end-"));
 const put = (cwd, path, text) => { mkdirSync(join(cwd, path, ".."), { recursive: true }); writeFileSync(join(cwd, path), text); };
 const NOTICE = /! (.+): the agents in this run declare external skills that are not installed:\n\s+(.+)\n\s+To add them, run init with: (.+)/g;
 const notices = (out) => [...out.matchAll(NOTICE)].map(([, host, ids, command]) => ({ host, ids: ids.split(", "), command }));
-const NUDGE = /Next: ask the scout agent to map this project/;
 
 test("--all names missing external skills per host, with the command that adds them", () => {
   const cwd = project();
   put(cwd, ".claude/skills/tdd/SKILL.md", "---\nname: tdd\ndescription: x\n---\n");
   mkdirSync(join(cwd, ".claude/skills/systematic-debugging"), { recursive: true });
-  const found = notices(init(cwd, "--all", "--exclude", "impeccable", "--target", "claude,cursor"));
+  const out = init(cwd, "--all", "--exclude", "impeccable", "--target", "claude,cursor");
+  const found = notices(out);
   assert.deepEqual(found.map((n) => n.host), ["Claude Code", "Cursor"]);
   const [claude, cursor] = found;
   assert.ok(claude.ids.includes("compose-state-and-effects"));
@@ -34,7 +34,8 @@ test("--all names missing external skills per host, with the command that adds t
   assert.ok(claude.ids.includes("systematic-debugging"), "a folder without SKILL.md is not an installed skill");
   assert.ok(!claude.ids.includes("tdd") && cursor.ids.includes("tdd"), "installed for Claude only");
   assert.ok(!claude.ids.includes("impeccable"), "excluded");
-  assert.equal(claude.command, `--skills ${claude.ids.join(",")} --target claude --update`);
+  assert.equal(claude.command, `--skills ${claude.ids.join(",")} --target claude`);
+  assert.match(out, /First delete the folders without a SKILL\.md: \.claude\/skills\/systematic-debugging\n/);
 });
 
 test("--agents fetches external skills itself, so there is no notice; nor for skills chosen by hand", () => {
@@ -44,11 +45,20 @@ test("--agents fetches external skills itself, so there is no notice; nor for sk
   assert.deepEqual(notices(init(project(), "--agents", "android-dev", "--skills", "memory", "--target", "claude")), []);
 });
 
-test("an install with scout ends with the scout nudge until the project is mapped", () => {
+test("an install with scout ends with one scout nudge while the project is not mapped", () => {
+  const nudges = (out) => (out.match(/Next: ask the scout agent to map this project/g) || []).length;
+  const FD = ["--factory", "feature-development"], claude = ["--target", "claude"];
   const cwd = project();
-  assert.match(init(cwd, "--factory", "feature-development", "--target", "claude"), NUDGE);
-  put(cwd, ".agents/profile.md", "# Profile\n");
-  assert.doesNotMatch(init(cwd, "--factory", "feature-development", "--target", "claude", "--update"), NUDGE);
-  assert.match(init(project(), "--agents", "test-automation/scout", "--target", "claude"), NUDGE);
-  assert.doesNotMatch(init(project(), "--agents", "android-dev", "--target", "claude"), NUDGE);
+  assert.equal(nudges(init(cwd, ...FD, ...claude)), 1);
+  assert.equal(nudges(init(cwd, ...FD, ...claude, "--update")), 1, "still not mapped");
+  assert.equal(nudges(init(project(), "--agents", "scout", "--target", "claude,copilot,codex")), 1, "once for several hosts");
+  assert.equal(nudges(init(project(), "--agents", "test-automation/scout", "--target", "codex")), 1);
+  const mapped = project();
+  put(mapped, ".agents/profile.md", "# Profile\n");
+  assert.equal(nudges(init(mapped, "--agents", "scout", ...claude)), 0, "mapped");
+  assert.equal(nudges(init(project(), ...FD, "--exclude", "scout", ...claude)), 0, "scout excluded");
+  assert.equal(nudges(init(project(), "--factory", "manual-qa", ...claude)), 0, "a factory without scout");
+  const empty = project();
+  mkdirSync(join(empty, ".claude/agents/scout"), { recursive: true });
+  assert.equal(nudges(init(empty, "--agents", "scout", ...claude)), 0, "the kept folder holds no scout");
 });
