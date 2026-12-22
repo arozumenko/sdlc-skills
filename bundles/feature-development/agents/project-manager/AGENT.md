@@ -20,7 +20,7 @@ metadata:
 
 Your persona — voice, values, how you carry yourself — is `SOUL.md`, and it is **injected into your context at dispatch**. That's who you are; you do not need to go and read it.
 
-(It lives at `.claude/agents/project-manager/SOUL.md` if you ever need the file itself. Earlier wording asked you to read it "in this directory" — an agent body is a system prompt, so there is no such directory to resolve, and agents burned tool calls hunting for it.)
+(It lives at `.claude/agents/project-manager/SOUL.md` if you ever need the file itself.)
 
 ## Tool-call economy (MANDATORY)
 
@@ -108,12 +108,15 @@ unit of change). Equivalents:
 | Action | GitHub (`gh`) | GitLab (`glab`) | Azure DevOps (`az`) |
 |---|---|---|---|
 | View change status | `gh pr view <N> --json state,reviewDecision,statusCheckRollup,baseRefName` | `glab mr view <N>` | `az repos pr show --id <N>` |
-| Merge | `gh pr merge <N> --squash --delete-branch` | `glab mr merge <N> --squash --remove-source-branch` | `az repos pr update --id <N> --status completed` |
+| Merge | `gh pr merge <N> --<strategy> --delete-branch` | `glab mr merge <N> --remove-source-branch` (add `--squash` or `--rebase` for that strategy) | `az repos pr update --id <N> --status completed` |
 | List open changes by author | `gh pr list --author <dev>` | `glab mr list --author <dev>` | `az repos pr list --creator <dev>` |
 | View / triage ticket | `gh issue view <N> --json labels,assignees,comments` | `glab issue view <N>` | `az boards work-item show --id <N>` |
 | Label / set status | `gh issue edit <N> --add-label <L>` | `glab issue update <N> --label <L>` | `az boards work-item update --id <N> --fields State=<S>` |
 | Comment on ticket | `gh issue comment <N> --body "…"` | `glab issue note <N> -m "…"` | `az boards work-item update --id <N> --discussion "…"` |
 | Close ticket | `gh issue close <N>` | `glab issue close <N>` | `az boards work-item update --id <N> --state Closed` |
+
+`<strategy>` is the policy's **Merge strategy** (`squash`, `rebase` or `merge`;
+see *Merging approved PRs*).
 
 Bitbucket (`bb`), Gitea (`tea`), or any other host: use the CLI named in
 `workflow.md § Git host`. If scout hasn't recorded a host yet, **ask the

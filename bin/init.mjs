@@ -1853,7 +1853,9 @@ function printHelp() {
   Options:
     --factory <id>             Install a team factory (a curated set of agents,
                                skills, briefings, instructions, and hooks)
-    --all                      Install every agent and every skill (no prompts)
+    --all                      Install every agent and every skill in this package
+                               (no prompts); external skills are not fetched, the
+                               run names the ones the agents need
     --agents <a,b,c|all>       Install only these agents (or all)
     --skills  <a,b,c|all>      Install only these skills (or all)
     --target <claude,cursor,…> Limit IDE targets (default: all detected; unattended runs warn without it, a future version will require it)
@@ -3819,6 +3821,23 @@ async function main() {
       delivery_tracking: deliveryTracking,
     })
   );
+
+  // A full-catalog run copies this package's skills only: name the external ones
+  // its agents declare that are not on disk, so the gap is not silent.
+  if (args.skills === null || args.skills.join() === "all") {
+    const excluded = new Set(args.excluded);
+    const needed = inferSkillsFromAgents(agentsSelection, catalog.skills, catalog.registry, catalog.index).external
+      .map((e) => e.id)
+      .filter((id) => !excluded.has(id) && !externalSkills.some((e) => e.id === id));
+    for (const t of targets) {
+      const missing = needed.filter((id) => !existsSync(join(CWD, t.dir, "skills", id)) && !codexUsesClaudeSkill(t.dir, id));
+      if (missing.length)
+        console.log(
+          `\n  ! ${t.label}: installed agents use external skills this run did not fetch:\n    ${missing.join(", ")}` +
+            `\n    To add them, run init with: --skills ${missing.join(",")} --target ${t.id}`
+        );
+    }
+  }
 
   const launchNames = targets.map((t) => t.label).join(", ");
   console.log(

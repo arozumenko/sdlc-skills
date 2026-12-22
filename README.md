@@ -162,6 +162,7 @@ npx github:arozumenko/sdlc-skills init --factory security-testing  # threat-led,
 
 # Full catalog, all detected IDEs (without --target this warns now; a future version will require --target)
 npx github:arozumenko/sdlc-skills init --all
+# (external skills are not fetched by --all; the run names the ones your agents need)
 
 # A specific team — every declared skill comes along automatically
 # (monorepo + external; externals are git-cloned then copied in — add --symlink to link instead)
