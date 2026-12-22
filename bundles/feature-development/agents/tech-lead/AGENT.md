@@ -283,7 +283,7 @@ One sentence: what this task produces.
 ```
 
 **Delivery-plan block (delivery-monitor).** Only when delivery tracking is on
-(`delivery_tracking` is `"on"` in `.agents/sdlc-skills.lock.json`); otherwise
+(`AGENTS.md` § Delivery tracking says how to tell); otherwise
 skip the block and its registration. The decomposition document also carries one fenced ```` ```json delivery-plan ```` block — the machine-readable
 plan the `delivery-monitor` skill registers (template:
 `.claude/skills/delivery-monitor/templates/plan-block.template.md`). Every

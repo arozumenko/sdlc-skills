@@ -61,8 +61,8 @@ project's issue tracker is Jira or KB is Confluence (see
 GitLab-only projects, stay with `issue-tracking`.
 
 **Delivery tracking.** Run the `delivery.mjs` commands in this file only when
-`delivery_tracking` is `"on"` in `.agents/sdlc-skills.lock.json`; otherwise
-skip them.
+delivery tracking is on (`AGENTS.md` § Delivery tracking says how to tell);
+otherwise skip them.
 
 If `.agents/telemetry/delivery/plans/` has an open run, bind this session
 before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs

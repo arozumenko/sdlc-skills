@@ -211,7 +211,8 @@ export function estimateChange(prev, next) {
 }
 export const estimateStatus = (e, { stale = false } = {}) => (!e ? 'none' : (!stale && e.accepted_by && e.accepted_at ? 'accepted' : 'unaccepted'));
 
-export function planDelta(prev, next, { keepMissing = false } = {}) {
+/** A task `renameMap` gives a new id is not cancelled under its old one. */
+export function planDelta(prev, next, { keepMissing = false, renameMap = null } = {}) {
   const prevBy = new Map(prev.map((i) => [i.item_id, i])); const nextBy = new Map(next.map((i) => [i.item_id, i]));
   const created = [], estimated = [], cancelled = [], reopened = [];
   for (const i of next) {
@@ -222,7 +223,7 @@ export function planDelta(prev, next, { keepMissing = false } = {}) {
     if (ch === 'new' || ch === 'changed' || ch === 'accepted') estimated.push({ item: i, stale: false });
     else if (ch === 'changed-stale-acceptance') estimated.push({ item: i, stale: true });
   }
-  if (!keepMissing) for (const i of prev) if (!nextBy.has(i.item_id) && !i.cancelled) cancelled.push(i);
+  if (!keepMissing) for (const i of prev) if (!nextBy.has(i.item_id) && !i.cancelled && !Object.hasOwn(renameMap ?? {}, i.item_id)) cancelled.push(i);
   return { created, estimated, cancelled, reopened };
 }
 

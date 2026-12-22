@@ -16,7 +16,7 @@ const NOW = Date.parse('2026-11-12T12:00:00Z');
 // Same shapes as delivery.test.mjs (not imported: importing a test file re-runs its tests).
 const CLI = fileURLToPath(new URL('../delivery.mjs', import.meta.url));
 const run = (repo, args, { env = {} } = {}) => {
-  try { return { code: 0, stdout: execFileSync('node', [CLI, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] }), stderr: '' }; }
+  try { return { code: 0, stdout: execFileSync('node', [CLI, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] }), stderr: '' }; }
   catch (e) { return { code: e.status, stdout: e.stdout ?? '', stderr: e.stderr ?? '' }; }
 };
 const initRepo = () => { const r = mkdtempSync(join(tmpdir(), 'dm-cal-')); for (const a of [['init', '-q', '-b', 'main'], ['config', 'user.email', 't@x'], ['config', 'user.name', 'Tester']]) execFileSync('git', a, { cwd: r }); return r; };
@@ -702,7 +702,7 @@ test('a built-in price table with an incomplete entry prices nothing and is repo
   const repo = initRepo(), got = loadPricesChecked(repo);
   assert.match(got.problem, /^built-in .*model "claude-opus-5-5": cache_read/); assert.deepEqual(got.prices, {});
   registerRefs(repo, ['A']);
-  let err = null; try { execFileSync('node', [join(copy, 'scripts', 'delivery.mjs'), 'calibrate'], { cwd: repo, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' }, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { err = e; }
+  let err = null; try { execFileSync('node', [join(copy, 'scripts', 'delivery.mjs'), 'calibrate'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' }, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { err = e; }
   assert.equal(err?.status, 2); assert.match(err.stderr, /^PRICES-INVALID\(built-in .*cache_read/);
 });
 
@@ -777,7 +777,7 @@ test('broken prices warn during register and preserve and fill from the existing
   writeFileSync(calibrationPath(repo), JSON.stringify(buildCalibration(Array.from({ length: 5 }, () => sample({ cost_usd: 7 })))));
   const before = readFileSync(calibrationPath(repo), 'utf8');
   writeFileSync(join(deliveryDir(repo), 'prices.json'), 'broken');
-  const r = spawnSync('node', [CLI, 'plan', 'register', '--from', writePlan(repo, { ...plan(1, [{ ref: 'NEW' }]), run_id: 'next' }), '--id', 'next'], { cwd: repo, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' } });
+  const r = spawnSync('node', [CLI, 'plan', 'register', '--from', writePlan(repo, { ...plan(1, [{ ref: 'NEW' }]), run_id: 'next' }), '--id', 'next'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /WARN PRICES-INVALID .*; calibration not rebuilt/);
   assert.match(r.stdout, /CALIBRATED filled=1/); assert.equal(readFileSync(calibrationPath(repo), 'utf8'), before);
 });

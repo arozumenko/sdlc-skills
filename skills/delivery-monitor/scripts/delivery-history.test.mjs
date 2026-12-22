@@ -20,7 +20,7 @@ const HIST = (repo) => join(deliveryDir(repo), 'history-tester.jsonl');
 const lines = (repo) => { try { return readFileSync(HIST(repo), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const cli = async (repo, argv, { now = T0, env = {} } = {}) => {
   let stdout = '', stderr = '';
-  const code = await main(argv, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { DELIVERY_NO_SYNC: '1', ...env } });
+  const code = await main(argv, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { ...env } });
   return { code, stdout, stderr };
 };
 const plan = (v = 1) => ({

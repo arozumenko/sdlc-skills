@@ -25,7 +25,7 @@ export async function runScenario({ main, makeObservation, snapshotFromTranscrip
     const clean = (s) => tokens.reduce((t, [from, to]) => t.split(from).join(to), s).replace(/[0-9a-f]{64}/g, '<SHA>').replace(/"bytes": \d+/g, '"bytes": 0');
     const cli = async (argv) => {
       let stdout = '', stderr = '';
-      const code = await main(argv, { repo, now: NOW, env: { DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' }, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } });
+      const code = await main(argv, { repo, now: NOW, env: { CLAUDE_CODE_SESSION_ID: '' }, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } });
       return { argv, code, stdout: clean(stdout), stderr: clean(stderr) };
     };
     const plan = { campaign_id: 'sec', run_id: 'run-1', version: 1, factory: 'feature-development', observation_start: '2026-11-01T00:00:00Z',

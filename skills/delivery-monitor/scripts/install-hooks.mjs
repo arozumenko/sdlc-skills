@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // STDLIB ONLY. Claude SubagentStop/Stop capture and PreToolUse budget hooks (spec §6.1, §6.6, D15).
 // It never commits, pushes or creates a repository: what happens to the records is the project's choice.
-// bin/init.mjs runs this by default with --no-submodule (and --remove under init --no-delivery-tracking).
+// bin/init.mjs runs its own copy of this with --skill-dir (and --remove when tracking is switched off).
 import { realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -97,9 +97,8 @@ const recordIgnore = (repo) => join(deliveryDir(repo), '.gitignore');
 export function recordsMode(repo, git = gitq) {
   if (hasBlock(recordIgnore(repo))) return 'local';
   if (hasBlock(join(repo, '.gitignore')) || hasBlock(join(repo, '.agents', 'telemetry', '.gitignore'))) return 'shared';
-  return git(deliveryRoot(repo), ['ls-files', '--', 'dispatches-*.jsonl']) ? 'shared' : 'local';
+  return existsSync(deliveryDir(repo)) && git(deliveryDir(repo), ['ls-files', '--', 'dispatches-*.jsonl']) ? 'shared' : 'local';
 }
-const deliveryRoot = (repo) => (existsSync(deliveryDir(repo)) ? deliveryDir(repo) : repo);
 export function installIgnoreBlocks(repo, { records = recordsMode(repo) } = {}) {
   const note = 'transients only; plans/events/calibration stay COMMITTED';
   spliceBlock(join(repo, '.gitignore'), ROOT_PATTERNS, note);
@@ -306,7 +305,7 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   const host = val('--host') ?? 'claude'; if (host !== 'claude') { process.stderr.write(`UNSUPPORTED-HOST(${host})\n`); return 2; }
   // The package's own copy wires the copy it installed; the caller names that place, because neither copy can infer it.
   const named = val('--skill-dir');
-  if (named != null && !(inside(posix(named)) && HOOK_FILES.every((h) => existsSync(join(repo, named, 'hooks', h))))) { process.stderr.write(`USAGE(--skill-dir ${named} holds no delivery-monitor hooks inside ${repo})\n`); return 2; }
+  if (named != null && !has('--remove') && !(inside(posix(named)) && HOOK_FILES.every((h) => existsSync(join(repo, named, 'hooks', h))))) { process.stderr.write(`USAGE(--skill-dir ${named} holds no delivery-monitor hooks inside ${repo})\n`); return 2; }
   const rel = named != null ? posix(named) : hookRel(repo);
   // Review fix (spec §6.5/D21): doctor always exits 0 — `ok` is informational only, printed as the
   // final `doctor: ok`/`doctor: attention` line (doctorReport), never mapped to a nonzero exit.

@@ -12,6 +12,14 @@ export function composeRenames(prev, renameMap, items) {
   return out;
 }
 
+/** The first new item of `next` whose id is an earlier id of another task: every record under that id already belongs to that
+ * task. A rename back to the earlier id is the same task, and an item the plan already had is not refused now. */
+export function reusedId(prev, renameMap, next) {
+  const before = new Set(prev.items.map((i) => i.item_id)), back = new Set(Object.values(renameMap ?? {})), earlier = { ...renamesOf(prev), ...(renameMap ?? {}) };
+  const hit = next.find((i) => Object.hasOwn(earlier, i.item_id) && !back.has(i.item_id) && (!before.has(i.item_id) || Object.hasOwn(renameMap ?? {}, i.item_id)));
+  return hit ? { id: hit.item_id, now: earlier[hit.item_id] } : null;
+}
+
 /** Maps any id a task of `run` has had to the id `items` holds it under. `items` may be an earlier catalogue of the run (a report
  * that ends before a rename), so ids count as one task when they lead to the same current id. A catalogue lists its own version
  * before the rows it keeps from earlier ones, so the first row of a task is the task. An unknown id maps to itself. */

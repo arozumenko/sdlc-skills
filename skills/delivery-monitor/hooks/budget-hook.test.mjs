@@ -45,7 +45,7 @@ function child(f,aid,usd,ref='T') {
 }
 function usage(path,usd,id='more',tail='\n') {appendFileSync(path,JSON.stringify({type:'assistant',timestamp:'2026-11-20T11:00:00Z',message:{id,model:'test',content:'progress',usage:{output_tokens:Math.round(usd*1e6)}}})+tail);}
 function hook(f,payload) {
- const p=spawnSync(process.execPath,[SCRIPT],{input:JSON.stringify(payload),encoding:'utf8',env:{...process.env,DELIVERY_NO_SYNC:'1',CLAUDE_PROJECT_DIR:f.repo}});
+ const p=spawnSync(process.execPath,[SCRIPT],{input:JSON.stringify(payload),encoding:'utf8',env:{...process.env,CLAUDE_PROJECT_DIR:f.repo}});
  assert.equal(p.status,0,p.stderr);assert.equal(p.stderr,'');return p.stdout.trim()?JSON.parse(p.stdout):{};
 }
 const denied=r=>r.hookSpecificOutput?.permissionDecision==='deny';
@@ -288,7 +288,7 @@ test('SubagentStop removes the cache of an unbudgeted subagent too',()=>{
 test('a call in a bound session that the hook does not budget does not ask git who the user is',{skip:process.platform==='win32'},()=>{
  const f=fixture(),bin=mkdtempSync(join(tmpdir(),'dm-budget-git-')),marker=join(bin,'git-ran');
  writeFileSync(join(bin,'git'),`#!/bin/sh\necho "$@" >> ${JSON.stringify(marker)}\nexit 1\n`);chmodSync(join(bin,'git'),0o755);
- const run=payload=>{const p=spawnSync(process.execPath,[SCRIPT],{input:JSON.stringify(payload),encoding:'utf8',env:{...process.env,PATH:`${bin}:${process.env.PATH}`,DELIVERY_NO_SYNC:'1',CLAUDE_PROJECT_DIR:f.repo}});assert.equal(p.status,0,p.stderr);return p.stdout.trim()?JSON.parse(p.stdout):{};};
+ const run=payload=>{const p=spawnSync(process.execPath,[SCRIPT],{input:JSON.stringify(payload),encoding:'utf8',env:{...process.env,PATH:`${bin}:${process.env.PATH}`,CLAUDE_PROJECT_DIR:f.repo}});assert.equal(p.status,0,p.stderr);return p.stdout.trim()?JSON.parse(p.stdout):{};};
  const c=child(f,'a',100,'H');
  assert.deepEqual(run(c.payload),{});assert.deepEqual(run(c.payload),{});assert.deepEqual(run(pre('H')),{});
  const calls=existsSync(marker)?readFileSync(marker,'utf8'):'';
@@ -480,7 +480,7 @@ function linkFixture(mode) {
 const dispatchOf = (session, extra = {}) => ({ ...pre(), session_id: session, ...extra });
 const context = (r) => r.hookSpecificOutput?.additionalContext;
 const diagnostics = (f) => readdirSync(f.d).filter((n) => n.startsWith('diagnostics-')).flatMap((n) => readFileSync(join(f.d, n), 'utf8').trim().split('\n').map(JSON.parse));
-const cliMain = (f, argv, env = {}) => { let stdout = '', stderr = ''; return main(argv, { repo: f.repo, now: NOW, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { DELIVERY_NO_SYNC: '1', ...env } }).then((code) => ({ code, stdout, stderr })); };
+const cliMain = (f, argv, env = {}) => { let stdout = '', stderr = ''; return main(argv, { repo: f.repo, now: NOW, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { ...env } }).then((code) => ({ code, stdout, stderr })); };
 
 for (const [mode, linked, unlinked] of [['off', 'allowed', 'allowed'], ['warn', 'allowed', 'warned'], ['require', 'allowed', 'refused']]) {
   test(`planLink ${mode}: bound session ${linked}; unbound ${unlinked}; branch that maps to one task is linked (and binds)`, () => {

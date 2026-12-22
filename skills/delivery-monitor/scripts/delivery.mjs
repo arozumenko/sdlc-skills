@@ -9,7 +9,7 @@ import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
-import { composeRenames } from './lib/renames.mjs';
+import { composeRenames, reusedId } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
@@ -190,6 +190,9 @@ function cmdPlanRegister(repo, f, io, now) {
     ? Object.fromEntries(Object.entries(full.supersedes.item_map ?? {}).filter(([oldId, newId]) => oldId !== newId))
     : null;
 
+  const reused = prev && reusedId(prev, renameMap, next);
+  if (reused) throw cliError('ITEM-ID-REUSED', `${reused.id} is an earlier id of ${reused.now}, so its history belongs to that task; give the new task another ref or item_id`);
+
   const at = f.at ? isoOrThrow(requireValue(f, 'at'), '--at') : nowIso(now);
   const sourceHead = git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']);
   const rel = relPath(repo, file); const tracked = git(repo, ['ls-files', '--error-unmatch', rel]) != null;
@@ -200,7 +203,7 @@ function cmdPlanRegister(repo, f, io, now) {
     const c = firstCommitContaining(repo, sourceHead, rel, i.ref); if (c) created[i.item_id] = c; return c;
   };
   const keepMissing = Boolean(f['keep-missing']);
-  const rawDelta = planDelta(prev?.items ?? [], next, { keepMissing });
+  const rawDelta = planDelta(prev?.items ?? [], next, { keepMissing, renameMap });
   // F10.3: removing delivered scope never cancels its history — an item already `done` when it drops
   // out of the catalogue is counted as scope_removed_delivered, not emitted as a `cancelled` fact.
   const scopeRemovedDelivered = rawDelta.cancelled.filter((i) => terminalState(active, i) === 'done');

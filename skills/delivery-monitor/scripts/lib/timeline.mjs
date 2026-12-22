@@ -278,7 +278,9 @@ function catalogueAt(plan, at) {
     }
     rows = next;
   }
-  return rows.map((i) => ({ ...i, scope_since: scopeSince.get(i.item_id) ?? null, membership_since: membershipSince.get(i.item_id) ?? null }));
+  // A renamed task is one row: the row its earlier id left behind is not a second task.
+  const idIn = itemMapper(plan, rows);
+  return rows.filter((i) => idIn(i.item_id) === i.item_id).map((i) => ({ ...i, scope_since: scopeSince.get(i.item_id) ?? null, membership_since: membershipSince.get(i.item_id) ?? null }));
 }
 
 /** The last snapshot only, replayed with no end: the cost outputs (`cost_gaps`, `hook_spans`) of every item, without the

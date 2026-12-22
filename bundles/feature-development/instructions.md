@@ -185,8 +185,10 @@ Use the `memory` skill for the per-role layer and `knowledge-curation` for the s
 
 ## Delivery tracking
 
-Applies only when delivery tracking is on: `delivery_tracking` is `"on"` in `.agents/sdlc-skills.lock.json`.
-Otherwise skip every `delivery.mjs` step in your role.
+Delivery tracking is on when `.claude/settings.json` or `.claude/settings.local.json` has hook entries
+marked `_delivery`. In a project without Claude Code it is on when `.agents/telemetry/delivery/plans/`
+holds a plan; there, run the commands from the folder where your host keeps the `delivery-monitor` skill.
+When it is not on, skip every `delivery.mjs` step in your role.
 
 Register the plan (`delivery.mjs plan register`) **before the first dispatch** and record every
 merge or landing at the moment it happens; the full rules are in the `delivery-monitor` skill.

@@ -171,7 +171,7 @@ test('a malformed line is skipped and the cursor moves past it', () => {
 
 test('a main.* key changes no task cost, no budget verdict, no calibration input', async () => {
   const repo = repoOf(); execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
-  const io = { repo, now: NOW, env: { DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' }, stdout: { write() {} }, stderr: { write() {} } };
+  const io = { repo, now: NOW, env: { CLAUDE_CODE_SESSION_ID: '' }, stdout: { write() {} }, stderr: { write() {} } };
   const estimate = { unit: 'usd', low: 2, high: 3, tier: 'budgetary', proposed_by: 'test', proposed_at: '2026-11-01T00:00:00Z' };
   const plan = { campaign_id: 'camp', run_id: 'r1', version: 1, factory: 'feature-development', observation_start: '2026-11-01T00:00:00Z',
     source_epoch: { from: '2026-11-01T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'camp' }, mission_kind: 'group',
@@ -282,7 +282,7 @@ test('a lock held through every retry: one main-session-capture-failed diagnosti
 
 test('dispatch-hook.mjs --session-stop records the main session, prints nothing and exits 0', () => {
   const repo = repoOf(), p = transcript([H(0), A('m1', 5)]);
-  const r = spawnSync('node', [HOOK, '--session-stop'], { input: JSON.stringify({ session_id: 'S', transcript_path: p, cwd: repo, hook_event_name: 'Stop' }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '' } });
+  const r = spawnSync('node', [HOOK, '--session-stop'], { input: JSON.stringify({ session_id: 'S', transcript_path: p, cwd: repo, hook_event_name: 'Stop' }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo } });
   assert.equal(r.status, 0); assert.equal(r.stdout, '');
   assert.deepEqual(mainKeys(repo).map(([k]) => k), ['claude:S:main.unbound']);
 });

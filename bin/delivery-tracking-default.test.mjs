@@ -10,7 +10,7 @@
 // The tests run concurrently, each in its own project.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -166,6 +166,70 @@ describe("delivery tracking default", { concurrency: true }, () => {
     await assert.rejects(tracking(cwd, "on"), (e) => e.code === 1 && /delivery-monitor is not installed/.test(e.stdout));
     assert.equal(existsSync(join(cwd, ".agents")), false);
     assert.equal(existsSync(join(cwd, ".claude")), false);
+  });
+
+  const code = (promise) => promise.then(() => 0, (e) => e.code);
+  test("on refuses an installed monitor from a version that still pushes, and wires nothing", async () => {
+    const cwd = project(), old = join(cwd, ".claude/skills/delivery-monitor/scripts/lib/sync.mjs");
+    await init(cwd, "--factory", "feature-development", "--no-delivery-tracking");
+    writeFileSync(old, "");
+    await assert.rejects(tracking(cwd, "on"), (e) => e.code === 1 && /commits and pushes .+ update it first: .+ init --skills delivery-monitor --target claude --update/.test(e.stdout));
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "off");
+  });
+
+  test("an old monitor that an update left in place is not said to have stopped pushing", async () => {
+    const cwd = project(), tel = join(cwd, ".agents", "telemetry");
+    await init(cwd, "--factory", "feature-development");
+    mkdirSync(tel, { recursive: true });
+    git(tel, "init", "-q");
+    git(tel, "remote", "add", "origin", join(sandbox, "nowhere.git"));
+    writeFileSync(join(cwd, ".claude/skills/delivery-monitor/scripts/lib/sync.mjs"), "");
+    const out = await init(cwd, "--skills", "delivery-monitor", "--agents", "personal-assistant");
+    assertWired(cwd);
+    assert.doesNotMatch(out, /no longer commits/);
+    assert.match(out, /the installed delivery-monitor is an older version that commits and pushes/);
+  });
+
+  test("off is remembered in a project without a lock", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    rmSync(join(cwd, ".agents", "sdlc-skills.lock.json"));
+    await tracking(cwd, "off");
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "off");
+    await init(cwd, "--factory", "feature-development", "--update");
+    assertNone(cwd);
+  });
+
+  test("off removes the hooks when the skill's files are gone, also from settings.local.json", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    writeFileSync(join(cwd, ".claude", "settings.local.json"), readFileSync(join(cwd, ".claude", "settings.json")));
+    rmSync(join(cwd, ".claude/skills/delivery-monitor"), { recursive: true });
+    await tracking(cwd, "off");
+    assertNone(cwd);
+    assert.doesNotMatch(readFileSync(join(cwd, ".claude", "settings.local.json"), "utf8"), /_delivery/);
+  });
+
+  test("off that cannot remove the hooks fails and says so", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    const inner = join(cwd, "inner");
+    mkdirSync(join(inner, ".claude"), { recursive: true });
+    writeFileSync(join(inner, ".claude", "settings.json"), readFileSync(join(cwd, ".claude", "settings.json")));
+    assert.equal(await code(tracking(inner, "off")), 1);
+  });
+
+  test("an explicit off is carried out with an unreadable lock; the file is left alone and the user is told", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    const file = join(cwd, ".agents", "sdlc-skills.lock.json");
+    writeFileSync(file, "<<<<<<< ours\n");
+    const r = await run("node", [INIT, "init", "delivery-tracking", "off"], { cwd, env, encoding: "utf8" });
+    assertNone(cwd);
+    assert.equal(readFileSync(file, "utf8"), "<<<<<<< ours\n");
+    assert.match(r.stderr, /was not recorded/);
   });
 
   test("init --no-delivery-tracking alone on an installed project only switches tracking off", async () => {

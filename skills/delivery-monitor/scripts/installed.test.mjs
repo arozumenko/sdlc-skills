@@ -12,7 +12,7 @@ if (!inSourceRepo) test('installed CLI (source repo only)', { skip: 'not in the 
 else {
 const sandbox = mkdtempSync(join(tmpdir(), 'dm-installed-'));
 const config = join(sandbox, 'gitconfig'); writeFileSync(config, '');
-const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file', SDLC_SKILLS_CACHE_DIR: join(sandbox, 'cache'), DELIVERY_NO_SYNC: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
+const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file', SDLC_SKILLS_CACHE_DIR: join(sandbox, 'cache'), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const entries = JSON.parse(readFileSync(join(root, 'skills.json'), 'utf8')).skills.filter((e) => e.repo);
 for (const repo of new Set(entries.map((e) => e.repo))) {

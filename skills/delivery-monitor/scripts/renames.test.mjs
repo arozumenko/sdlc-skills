@@ -28,31 +28,32 @@ async function project(t) {
   };
   let version = 0;
   /** Registers the next version of the plan with one task, `ref`, renamed from `from`. */
-  const register = async (ref, from) => {
+  const register = async (ref, from, others = []) => {
     version++;
     const plan = { campaign_id: 'sec', run_id: 'run-1', version, factory: 'feature-development', observation_start: '2026-11-01T00:00:00Z', source_epoch: { from: '2026-11-01T00:00:00Z', until: null, integration_ref: 'main' },
-      campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [{ ref }] }], ...(from ? { supersedes: { run: RUN, item_map: { [id(from)]: id(ref) } } } : {}) };
+      campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [ref, ...others].map((x) => ({ ref: x })) }], ...(from ? { supersedes: { run: RUN, item_map: { [id(from)]: id(ref) } } } : {}) };
     writeFileSync(join(repo, 'plan.md'), `\`\`\`json delivery-plan\n${JSON.stringify(plan)}\n\`\`\`\n`);
-    await cli(['plan', 'register', '--from', 'plan.md', '--id', `reg-${version}`, '--no-calibrate', '--no-bind', ...(from ? ['--at', new Date(RECUT + version * 60_000).toISOString()] : ['--created-at', '2026-11-01T00:00:00Z'])], RECUT + version * 60_000);
+    await cli(['plan', 'register', '--from', 'plan.md', '--id', `reg-${version}`, '--no-calibrate', '--no-bind', ...(version > 1 ? ['--at', new Date(RECUT + version * 60_000).toISOString()] : ['--created-at', '2026-11-01T00:00:00Z'])], RECUT + version * 60_000);
   };
   /** A $7 dispatch and a done event, both recorded under the id `ref` has now. */
-  const work = (ref) => {
+  const work = (ref, { at = T, end = END, doneAt = DONE } = {}) => {
     const one = { plan: RUN, item_id: id(ref), ref, level: 'task', user: null, basis: 'observed' };
     const hook = { ...one, host: 'claude', source: 'hook', source_record_id: 'claude:s:a', agentId: 'a' }, meta = { stage: 'build', version: 1 };
     const obs = [
-      { ...hook, event: 'dispatched', at: T, transition_id: `${id(ref)}/dispatched/a`, meta },
-      { ...hook, event: 'dispatch_ended', at: END, transition_id: `${id(ref)}/dispatch_ended/a`, meta: { ...meta, agent: { turns: 10, usage, cost_usd: USD, split: 1 } } },
-      { ...one, host: 'cli', source: 'cli', source_record_id: 'done-1', event: 'done', at: DONE, transition_id: `${id(ref)}/done/episode-1`, meta: { version: 1 } },
+      { ...hook, event: 'dispatched', at, transition_id: `${id(ref)}/dispatched/a`, meta },
+      { ...hook, event: 'dispatch_ended', at: end, transition_id: `${id(ref)}/dispatch_ended/a`, meta: { ...meta, agent: { turns: 10, usage, cost_usd: USD, split: 1 } } },
+      { ...one, host: 'cli', source: 'cli', source_record_id: 'done-1', event: 'done', at: doneAt, transition_id: `${id(ref)}/done/episode-1`, meta: { version: 1 } },
     ];
-    writeFileSync(join(deliveryDir(repo), 'events-t.jsonl'), obs.map((o) => JSON.stringify(makeObservation(o, { now: NOW }))).join('\n') + '\n');
-    writeFileSync(join(deliveryDir(repo), 'dispatches-t.jsonl'), JSON.stringify(snapshotFromTranscript({ firstTs: T, lastRecordAt: END, records: 2, complete: true, last_uuid: 'u', messages: { x: { model: 'm', input: USD * 1e6 } } }, { session: 's', agent_id: 'a', description: ref, now: NOW })) + '\n');
+    writeFileSync(join(deliveryDir(repo), 'events-w.jsonl'), obs.map((o) => JSON.stringify(makeObservation(o, { now: NOW }))).join('\n') + '\n');
+    writeFileSync(join(deliveryDir(repo), 'dispatches-t.jsonl'), JSON.stringify(snapshotFromTranscript({ firstTs: at, lastRecordAt: end, records: 2, complete: true, last_uuid: 'u', messages: { x: { model: 'm', input: USD * 1e6 } } }, { session: 's', agent_id: 'a', description: ref, now: NOW })) + '\n');
   };
   const row = async (ref) => {
     const doc = JSON.parse(await cli(['report', '--json']));
     const it = doc.plans[0].items.find((i) => i.ref === ref);
     return { state: it.state, done_at: it.done_at, cost_usd: it.cost_usd };
   };
-  return { repo, register, work, row };
+  const refs = async () => JSON.parse(await cli(['report', '--json'])).plans[0].items.filter((i) => i.level === 'task').map((i) => `${i.ref}:${i.state}`);
+  return { repo, register, work, row, refs };
 }
 const KEPT = { state: 'done', done_at: DONE, cost_usd: USD };
 
@@ -78,4 +79,19 @@ test('a plan without a dollar estimate keeps its map too', async (t) => {
 test('calibration learns from the task after two renames', async (t) => {
   const p = await project(t); await p.register('A'); p.work('A'); await p.register('B', 'A'); await p.register('C', 'B');
   assert.deepEqual(collectSamples(p.repo, { now: NOW }).map((x) => ({ ref: x.ref, cost_usd: x.cost_usd, done_at: x.done_at })), [{ ref: 'C', cost_usd: USD, done_at: DONE }]);
+});
+test('a task renamed, finished, and renamed back is done under its first id', async (t) => {
+  const p = await project(t); await p.register('A'); await p.register('B', 'A');
+  const at = new Date(RECUT + 150_000).toISOString(), doneAt = new Date(RECUT + 170_000).toISOString();
+  p.work('B', { at, end: new Date(RECUT + 160_000).toISOString(), doneAt }); await p.register('A', 'B');
+  assert.deepEqual(await p.row('A'), { state: 'done', done_at: doneAt, cost_usd: USD });
+});
+test('a rename leaves one row, not a second open task under the old id', async (t) => {
+  const p = await project(t); await p.register('A'); await p.register('B', 'A');
+  assert.deepEqual((await p.refs()).filter((x) => !x.endsWith(':cancelled')), ['B:planned']);
+});
+test('a new task may not take the earlier id of a renamed one', async (t) => {
+  const p = await project(t); await p.register('A'); p.work('A'); await p.register('B', 'A');
+  await assert.rejects(p.register('B', null, ['A']), /earlier id of/);
+  assert.deepEqual(await p.row('B'), KEPT);
 });

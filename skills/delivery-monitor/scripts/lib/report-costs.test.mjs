@@ -25,7 +25,7 @@ const tok = (usd) => Math.round(usd * 1e6);
 
 async function cli(repo, args, { now = NOW } = {}) {
   let stdout = '', stderr = '';
-  const code = await main(args, { repo, now, env: { DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' }, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } });
+  const code = await main(args, { repo, now, env: { CLAUDE_CODE_SESSION_ID: '' }, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } });
   return { code, stdout, stderr };
 }
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });

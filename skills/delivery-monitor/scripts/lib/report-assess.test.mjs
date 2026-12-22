@@ -39,7 +39,7 @@ function fixture(t) {
     if (f.snaps.length) writeFileSync(join(deliveryDir(repo), 'dispatches-t.jsonl'), f.snaps.map((s) => JSON.stringify(s)).join('\n') + '\n');
     let stdout = '', stderr = '';
     const code = await main(['report', '--assess', ...args, ...(prsJson ? ['--prs-json', prs] : [])], { repo, now: NOW,
-      env: { DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '', CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: config, HOME: config },
+      env: { CLAUDE_CODE_SESSION_ID: '', CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: config, HOME: config },
       stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } });
     return { code, stdout, stderr };
   };

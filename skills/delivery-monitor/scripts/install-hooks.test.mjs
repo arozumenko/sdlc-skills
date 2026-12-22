@@ -16,7 +16,7 @@ const ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME:
  * a global `commit.gpgsign=true` with no key, or any other personal setting, must not reach them. */
 const SANDBOX = mkdtempSync(join(tmpdir(), 'dm-install-home-'));
 const ISOLATED = { HOME: SANDBOX, XDG_CONFIG_HOME: join(SANDBOX, '.config'), XDG_CACHE_HOME: join(SANDBOX, '.cache'), SDLC_SKILLS_CACHE_DIR: join(SANDBOX, '.cache', 'sdlc-skills'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-const isolated = (repo) => ({ ...process.env, ...ENV, ...ISOLATED, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1' });
+const isolated = (repo) => ({ ...process.env, ...ENV, ...ISOLATED, CLAUDE_PROJECT_DIR: repo });
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...ENV, ...ISOLATED } }).trim();
 const tmp = () => { const r = mkdtempSync(join(tmpdir(), 'dm-install-')); g(r, 'init', '-q', '-b', 'main'); g(r, 'commit', '-q', '--allow-empty', '-m', 'root'); return r; };
 const REL = '.claude/skills/delivery-monitor';
@@ -71,8 +71,9 @@ test('a new install ignores the step and diagnostic files, and keeps events, pla
 test('a telemetry repository that another tool stages whole does not get the step files, also after --remove', () => {
   const repo = tmp(), tel = join(repo, '.agents', 'telemetry'), dir = join(tel, 'delivery');
   mkdirSync(dir, { recursive: true }); g(tel, 'init', '-q');
-  installIgnoreBlocks(repo);
-  runScript(['--remove', '--repo', repo], { cwd: repo, env: isolated(repo) });
+  stubHooks(repo);
+  assert.equal(runScript(['--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0); assert.equal(hookCommands(repo).length, 3);
+  assert.equal(runScript(['--remove', '--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0); assert.doesNotMatch(readFileSync(join(repo, '.claude', 'settings.json'), 'utf8'), /_delivery/);
   for (const f of ['dispatches-t.jsonl', 'diagnostics-t.jsonl', 'events-t.jsonl']) writeFileSync(join(dir, f), '{}\n');
   g(tel, 'add', '-A');
   assert.deepEqual(g(tel, 'ls-files', 'delivery').split('\n'), ['delivery/.gitignore', 'delivery/events-t.jsonl']);
@@ -89,6 +90,12 @@ test('step files that are already tracked stay shared when the ignore block is m
   mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'dispatches-t.jsonl'), '{}\n'); g(repo, 'add', '-A');
   installIgnoreBlocks(repo);
   assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+});
+
+test('a tracked file of the same name elsewhere in the project does not make a new install shared', () => {
+  const repo = tmp(); writeFileSync(join(repo, 'dispatches-example.jsonl'), '{}\n'); g(repo, 'add', '-A');
+  installIgnoreBlocks(repo);
+  assert.ok(ignored(repo, 'dispatches-t.jsonl'));
 });
 
 test('--records shared and --records local switch the choice, wire nothing, and later installs keep it', () => {
@@ -257,7 +264,7 @@ test('doctorReport: git-state surfaces a dirty telemetry tree without touching i
 
 test('doctorReport: per-open-run roster validity (tampered map_sha256 → INVALID) and per-session ok/closed/missing lines', () => {
   const repo = tmp();
-  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1' } });
+  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo } });
   const block = (runId, ref) => ({ campaign_id: 'sec', run_id: runId, version: 1, factory: 'feature-development', observation_start: '2026-09-14T00:00:00Z', source_epoch: { from: '2026-09-14T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [{ ref }] }] });
   const write = (name, obj) => { writeFileSync(join(repo, name), `\`\`\`json delivery-plan\n${JSON.stringify(obj)}\n\`\`\`\n`); return name; };
   cli('plan', 'register', '--from', write('p1.md', block('run-1', 'TASK-001')), '--id', 'reg-1', '--created-at', '2026-09-14T00:00:00Z');
@@ -296,7 +303,7 @@ test('script: --host copilot exits 2 UNSUPPORTED-HOST; default installs and prin
 
 test('doctor: says whether THIS session is bound; a binding to a closed plan is history, not attention', () => {
   const repo = tmp();
-  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' } });
+  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_SESSION_ID: '' } });
   const block = (runId) => ({ campaign_id: 'sec', run_id: runId, version: 1, factory: 'feature-development', observation_start: '2026-09-14T00:00:00Z', source_epoch: { from: '2026-09-14T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [{ ref: 'TASK-001' }] }] });
   for (const r of ['run-1', 'run-2']) { writeFileSync(join(repo, `${r}.md`), `\`\`\`json delivery-plan\n${JSON.stringify(block(r))}\n\`\`\`\n`); cli('plan', 'register', '--from', `${r}.md`, '--id', r, '--created-at', '2026-09-14T00:00:00Z'); }
   const unbound = doctorReport(repo, REL, { env: { CLAUDE_CODE_SESSION_ID: 'me' } }).lines;
@@ -324,8 +331,8 @@ test('doctor: says whether THIS session is bound; a binding to a closed plan is 
  test('delivery doctor resolves an aliased repository before deriving hook script paths', () => {
   const repo=freshPrices(stubHooks(tmp())), base=mkdtempSync(join(tmpdir(),'dm-doctor-alias-')), alias=join(base,'a/b/c/d/e/alias');
   mkdirSync(join(base,'a/b/c/d/e'),{recursive:true});symlinkSync(repo,alias,'dir');
-  execFileSync('node',[SCRIPT,'--no-submodule'],{cwd:repo,env:{...process.env,CLAUDE_PROJECT_DIR:repo,DELIVERY_NO_SYNC:'1'}});
-  const output=execFileSync('node',[DELIVERY,'doctor'],{cwd:alias,encoding:'utf8',env:{...process.env,CLAUDE_PROJECT_DIR:alias,DELIVERY_NO_SYNC:'1',CLAUDE_CODE_SESSION_ID:''}});
+  execFileSync('node',[SCRIPT,'--no-submodule'],{cwd:repo,env:{...process.env,CLAUDE_PROJECT_DIR:repo}});
+  const output=execFileSync('node',[DELIVERY,'doctor'],{cwd:alias,encoding:'utf8',env:{...process.env,CLAUDE_PROJECT_DIR:alias,CLAUDE_CODE_SESSION_ID:''}});
   assert.match(output,/hook: wired/);assert.match(output,/budget hook: wired/);assert.match(output,/doctor: ok/);
  });
 

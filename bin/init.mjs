@@ -3415,13 +3415,16 @@ function runDeliveryTracking([value, ...rest]) {
   }
   const prevLock = readLock(CWD);
   const lockUnreadable = !prevLock && existsSync(join(CWD, LOCK_FILE));
-  const recorded = applyTracking({
-    cwd: CWD, pkgRoot: PKG_ROOT, before: trackingState(CWD), asked: value, lock: prevLock?.delivery_tracking ?? null, lockUnreadable,
+  const before = trackingState(CWD);
+  const { ok, lock } = applyTracking({
+    cwd: CWD, pkgRoot: PKG_ROOT, before, asked: value, lock: prevLock?.delivery_tracking ?? null, lockUnreadable,
     bringsMonitor: false, byDefault: false, linkedMain: linkedWorktreeMain(CWD),
   });
   if (lockUnreadable) console.error(`  ! ${LOCK_FILE} cannot be read, so the choice was not recorded; repair or delete the file and run this again.`);
-  else if (recorded && prevLock) writeLock(CWD, { ...prevLock, delivery_tracking: recorded });
-  if (recorded !== value) process.exitCode = 1;
+  else if (lock && prevLock) writeLock(CWD, { ...prevLock, delivery_tracking: lock });
+  // A project installed before the lock existed: remember the choice, and claim nothing about what installed it.
+  else if (lock && (before.hadMonitor || before.wiredIn.length)) writeLock(CWD, mergeLock(null, { package: null, installed_at: null, targets: ["claude"], delivery_tracking: lock }));
+  if (!ok) process.exitCode = 1;
 }
 
 async function main() {
@@ -3788,7 +3791,7 @@ async function main() {
     bringsMonitor: skillsSelection.includes("delivery-monitor"),
     byDefault: tracksByDefault([...new Set([...(prevLock?.factories ?? []), ...(factory ? [factory.id] : [])])]),
     linkedMain: linkedWorktreeMain(CWD),
-  });
+  }).lock;
 
   // The install record, written last: only a run that got this far is recorded.
   if (!lockUnreadable) writeLock(
