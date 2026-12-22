@@ -3,8 +3,8 @@
 // really went to, never another host's copy.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -19,13 +19,14 @@ for (const owner of ["", ...readdirSync(join(ROOT, "bundles")).map((b) => join("
 
 const made = [];
 after(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
-function convert(sources, args, dir = ".github/agents") {
+function convert(sources, args, dir = ".github/agents", before = () => {}) {
   const cwd = mkdtempSync(join(tmpdir(), "fix-copilot-"));
   made.push(cwd);
   mkdirSync(join(cwd, dir), { recursive: true });
-  for (const src of sources) cpSync(src, join(cwd, dir, src.split("/").at(-1)), { recursive: true });
+  for (const src of sources) cpSync(src, join(cwd, dir, basename(src)), { recursive: true });
+  before(cwd);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  const r = spawnSync(process.execPath, [join(ROOT, "bin/init.mjs"), ...args], { cwd, encoding: "utf8", env: { ...env, HOME: cwd } });
+  const r = spawnSync(process.execPath, [join(ROOT, "bin/init.mjs"), ...args], { cwd, encoding: "utf8", env: { ...env, HOME: cwd, SDLC_SKILLS_CACHE_DIR: join(cwd, ".cache"), GIT_CONFIG_GLOBAL: join(ROOT, "bin/fixtures/security-testing-e2e/no-network.gitconfig") } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return cwd;
 }
@@ -47,7 +48,7 @@ for (const mode of ["memory", "sibling", "keep", "inline"])
     // The same role name ships in several factories: one project per copy.
     const batches = [];
     for (const src of roles.values()) {
-      const name = src.split("/").at(-1);
+      const name = basename(src);
       (batches.find((b) => !b.has(name)) ?? batches[batches.push(new Map()) - 1]).set(name, src);
     }
     for (const batch of batches) {
@@ -55,19 +56,53 @@ for (const mode of ["memory", "sibling", "keep", "inline"])
       const cwd = convert([...batch.values()], ["init", "fix-copilot", "--soul", mode, "--dir", dir], dir);
       for (const [name, src] of batch) {
         const text = readFileSync(join(cwd, dir, `${name}.agent.md`), "utf8");
-        const namesPersona = readFileSync(join(src, "AGENT.md"), "utf8").includes("SOUL.md");
         assert.doesNotMatch(text, /\.claude\/agents\/[^`\s]*SOUL\.md/, `${src}: names Claude's copy`);
         assert.doesNotMatch(text, /`SOUL\.md` in this directory for/, src);
         if (mode === "inline") {
-          assert.match(text, /^## Persona$/m, src);
-          if (namesPersona) assert.match(text, /Persona section/, src);
+          const body = readFileSync(join(src, "SOUL.md"), "utf8").replace(/^#\s+[^\n]*\n+/, "").trim();
+          assert.ok(text.includes(`## Persona\n\n${body}`), `${src}: persona text is missing`);
         } else {
           const at = WHERE[mode](dir, name);
-          // In memory mode the dispatch hook finds it, also for a role that never names it.
-          if (namesPersona || mode !== "memory") assert.ok(text.includes(`\`${at}\``), `${src}: does not name ${at}`);
+          assert.ok(text.includes(`\`${at}\``), `${src}: does not name ${at}`);
           assert.equal(readFileSync(join(cwd, at), "utf8"), readFileSync(join(src, "SOUL.md"), "utf8"), at);
         }
-        if (mode !== "memory") assert.doesNotMatch(text, /`SOUL\.md`,(?: and it is)?\s+(?:\*\*)?injected into|do not need to\s+go and read it/, `${src}: says the persona is injected`);
+        if (mode !== "memory") assert.ok(!text.includes(`.agents/memory/${name}/SOUL.md`), `${src}: names the memory folder`);
+        if (mode !== "memory") assert.doesNotMatch(text, /role memory \(`SOUL\.md`|`SOUL\.md`,(?: and it is)?\s+(?:\*\*)?injected into|do not need to\s+go and read it/, `${src}: says the persona is injected`);
       }
     }
   });
+
+test("conversion keeps every other file in the agent's folder", () => {
+  const src = roles.get("|personal-assistant");
+  for (const mode of ["memory", "sibling", "inline", "keep"]) {
+    const cwd = convert([src], ["init", "fix-copilot", "--soul", mode]);
+    const at = join(cwd, ".github/agents/personal-assistant");
+    assert.ok(existsSync(join(at, "persona/USER.md")) && existsSync(join(at, "RULES.md")), mode);
+    assert.ok(!existsSync(join(at, "AGENT.md")), mode);
+  }
+});
+
+test("a normal Copilot install names the persona file it wrote", () => {
+  for (const [key, src] of roles) {
+    const [owner, name] = key.split("|");
+    if (!["ba", "release-engineer", "personal-assistant", "security-lead"].includes(name)) continue;
+    const cwd = convert([], ["init", "--agents", owner ? `${basename(owner)}/${name}` : name, "--target", "copilot", "--yes"]);
+    const at = `.agents/memory/${name}/SOUL.md`;
+    const text = readFileSync(join(cwd, `.github/agents/${name}.agent.md`), "utf8");
+    assert.ok(text.includes(`\`${at}\``), `${key}: does not name ${at}`);
+    assert.doesNotMatch(text, /\.claude\/agents\/[^`\s]*SOUL\.md/, key);
+    assert.equal(readFileSync(join(cwd, at), "utf8"), readFileSync(join(src, "SOUL.md"), "utf8"), at);
+  }
+});
+
+test("a persona already at the destination is not overwritten", () => {
+  const src = roles.get("bundles/feature-development|ba");
+  for (const [mode, at] of [["memory", ".agents/memory/ba/SOUL.md"], ["sibling", ".github/agents/ba.soul.md"]]) {
+    const cwd = convert([src], ["init", "fix-copilot", "--soul", mode], ".github/agents", (p) => {
+      mkdirSync(join(p, ".agents/memory/ba"), { recursive: true });
+      writeFileSync(join(p, at), "my own persona");
+    });
+    assert.equal(readFileSync(join(cwd, at), "utf8"), "my own persona", mode);
+    assert.ok(existsSync(join(cwd, ".github/agents/ba/AGENT.md")), `${mode}: the source is left alone`);
+  }
+});

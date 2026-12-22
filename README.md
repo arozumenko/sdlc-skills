@@ -320,10 +320,13 @@ compatibility. Four modes for handling the paired `SOUL.md`:
 
 | `--soul <mode>` | What happens to `SOUL.md` |
 |---|---|
-| `memory` (default) | Relocated to `.agents/memory/<name>/SOUL.md` (IDE-neutral per-role dir, co-located with memory-skill content); source directory removed; in-file reference rewritten to that path |
-| `inline` | Appended as `## Persona` inside the flat agent file; source directory removed |
+| `memory` (default) | Relocated to `.agents/memory/<name>/SOUL.md` (IDE-neutral per-role dir, co-located with memory-skill content); in-file reference rewritten to that path |
+| `inline` | Appended as `## Persona` inside the flat agent file |
 | `keep` | Left in place at `<name>/SOUL.md`; the agent file says to read it there |
 | `sibling` | Moved to `<name>.soul.md` next to the agent file, which says to read it there |
+
+Only `AGENT.md` and `SOUL.md` are removed from the source directory; any other
+file stays, and an empty directory is removed.
 
 Add `--dry-run` to preview, or `--no-normalize-model` to keep the
 original `model:` value. Full help: `init fix-copilot --help`.
