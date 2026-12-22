@@ -1,0 +1,36 @@
+// The commands an agent typed, one by one, each with the folder it ran in. Text inside quotes, here-documents and comments is not a command.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { simpleCommands } from './shell.mjs';
+
+const at = (text, cwd = '/p') => simpleCommands(text, cwd).map((c) => [c.dir, c.argv.join(' ')]);
+const cases = {
+  'one command': ['git commit -m x', [['/p', 'git commit -m x']]],
+  'a folder change holds for the rest': ['cd /w && git add -A; git commit -qm x\ngit push', [['/w', 'git add -A'], ['/w', 'git commit -qm x'], ['/w', 'git push']]],
+  'relative and quoted folders': ['cd "my dir"/a && cd .. && ls', [['/p/my dir', 'ls']]],
+  'a subshell keeps its folder to itself': ['(cd /w && git status); pwd', [['/w', 'git status'], ['/p', 'pwd']]],
+  'a folder in an unknown variable is unknown, until the next absolute one': ['cd $X && git commit -m a; cd /k; ls', [[null, 'git commit -m a'], ['/k', 'ls']]],
+  'a variable set in the same text is known': ['W=/w/one\ncd "$W" && cd ${W}/b && ls', [['/w/one/b', 'ls']]],
+  'separators inside quotes are text': [`git commit -m "a; b && git push | c" -m 'd\n git push'`, [['/p', 'git commit -m a; b && git push | c -m d\n git push']]],
+  'a here-document is text': ["git commit -q -F - <<'EOF' && git push\nfix: x\n\ngit commit -m fake\nEOF\nls", [['/p', 'git commit -q -F -'], ['/p', 'git push'], ['/p', 'ls']]],
+  'a here-document inside a substitution is one argument': ['git commit -m "$(cat <<\'EOF\'\nfix: it\'s "here" (now)\n\ngit push\nEOF\n)" && git push', [['/p', 'git commit -m fix: it\'s "here" (now)\n\ngit push'], ['/p', 'git push']]],
+  'an indented here-document': ['cat <<-EOF > f\n\tgit push\n\tEOF\nls', [['/p', 'cat'], ['/p', 'ls']]],
+  'a comment is not a command': ['ls # git push\n# git commit -m x\npwd', [['/p', 'ls'], ['/p', 'pwd']]],
+  'pipes, redirections and assignments': ['A=1 git commit -m x 2>&1 | tail -1 > /dev/null', [['/p', 'git commit -m x'], ['/p', 'tail -1']]],
+  'a line continuation': ['git commit \\\n  -m x', [['/p', 'git commit -m x']]],
+  'if, then and braces are not commands': ['if git diff --quiet; then { git push; }; fi', [['/p', 'git diff --quiet'], ['/p', 'git push']]],
+  'a script given to a shell': [`cd /w && bash -lc 'git add -A && git commit -m "x y"'`, [['/w', 'git add -A'], ['/w', 'git commit -m x y']]],
+  'a wrapped command': ['timeout -k 5 60 npm test; env CI=1 npm run build', [['/p', 'npm test'], ['/p', 'npm run build']]],
+  'cd - and a bare cd are unknown': ['cd /w; cd -; ls', [[null, 'ls']]],
+  'an unclosed quote ends quietly': ['git commit -m "x', [['/p', 'git commit -m x']]],
+};
+for (const [name, [text, want]] of Object.entries(cases)) test(name, () => assert.deepEqual(at(text), want));
+
+test('a command in a loop is marked, since it may run many times', () => {
+  const c = simpleCommands('for f in a b; do git commit -m "$f"; done; git push', '/p');
+  assert.deepEqual(c.map((x) => [x.argv[1], x.loop]), [['commit', true], ['push', false]]);
+});
+test('an argument with a value that is not known is marked', () => {
+  const [c] = simpleCommands('git commit -m "$MSG" -q', '/p');
+  assert.deepEqual(c.known, [true, true, true, false, true]);
+});
