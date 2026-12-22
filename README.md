@@ -320,10 +320,14 @@ compatibility. Four modes for handling the paired `SOUL.md`:
 
 | `--soul <mode>` | What happens to `SOUL.md` |
 |---|---|
-| `memory` (default) | Relocated to `.agents/memory/<name>/SOUL.md` (IDE-neutral per-role dir, co-located with memory-skill content); source directory removed; in-file reference rewritten as an `@`-prefixed auto-import (matches the existing `@.agents/memory/<name>/snapshot.md` convention) |
-| `inline` | Appended as `## Persona` inside the flat agent file; source directory removed |
-| `keep` | Left in place at `<name>/SOUL.md`; flat agent file's reference rewritten |
-| `sibling` | Moved to `<name>.soul.md` next to the agent file; reference rewritten |
+| `memory` (default) | Relocated to `.agents/memory/<name>/SOUL.md` (IDE-neutral per-role dir, co-located with memory-skill content); in-file reference rewritten to that path |
+| `inline` | Appended as `## Persona` inside the flat agent file |
+| `keep` | Left in place at `<name>/SOUL.md`; the agent file says to read it there |
+| `sibling` | Moved to `<name>.soul.md` next to the agent file, which says to read it there |
+
+Once converted, `AGENT.md` is removed from the source directory, and `SOUL.md`
+too except with `keep`. Any other file stays, and an empty directory is removed.
+An agent whose `SOUL.md` destination already exists is skipped.
 
 Add `--dry-run` to preview, or `--no-normalize-model` to keep the
 original `model:` value. Full help: `init fix-copilot --help`.
@@ -514,10 +518,10 @@ so upstream content can change under an installed project between installs.
 | `fastapi` | [`fastapi/fastapi`](https://github.com/fastapi/fastapi) → `fastapi/.agents/skills/fastapi` | `feature-development` web overlay (`python-dev`, `tech-lead`) |
 | `fastmcp-server` | [`davila7/claude-code-templates`](https://github.com/davila7/claude-code-templates) | `feature-development` web overlay |
 | `vercel-react-best-practices` | [`vercel-labs/agent-skills`](https://github.com/vercel-labs/agent-skills) → `skills/react-best-practices` | `feature-development` web overlay (`js-dev`, `tech-lead`) |
-| `setup-xcuitest` | [`appium/skills`](https://github.com/appium/skills) → `skills/setup-xcuitest` | `feature-development` iOS overlay (`qa-engineer`) |
-| `xcuitest-real-device-config` | [`appium/skills`](https://github.com/appium/skills) → `skills/xcuitest-real-device-config` | `feature-development` iOS overlay (`qa-engineer`) |
-| `appium-troubleshooting` | [`appium/skills`](https://github.com/appium/skills) → `skills/appium-troubleshooting` | `feature-development` iOS + Android overlays (`qa-engineer`) |
-| `setup-uiautomator2` | [`appium/skills`](https://github.com/appium/skills) → `skills/setup-uiautomator2` | `feature-development` Android overlay (`qa-engineer`) |
+| `setup-xcuitest` | [`appium/skills`](https://github.com/appium/skills) → `skills/setup/drivers/setup-xcuitest` | `feature-development` iOS overlay (`qa-engineer`) |
+| `xcuitest-real-device-config` | [`appium/skills`](https://github.com/appium/skills) → `skills/configuration/xcuitest-real-device-config` | `feature-development` iOS overlay (`qa-engineer`) |
+| `appium-troubleshooting` | [`appium/skills`](https://github.com/appium/skills) → `skills/troubleshooting/appium-troubleshooting` | `feature-development` iOS + Android overlays (`qa-engineer`) |
+| `setup-uiautomator2` | [`appium/skills`](https://github.com/appium/skills) → `skills/setup/drivers/setup-uiautomator2` | `feature-development` Android overlay (`qa-engineer`) |
 | `compose-state-and-effects` | [`chrisbanes/skills`](https://github.com/chrisbanes/skills) → `skills/compose-state-and-effects` | `android-dev`, `feature-development` Android overlay (`tech-lead`) |
 | `kotlin-concurrency-and-flow` | [`chrisbanes/skills`](https://github.com/chrisbanes/skills) → `skills/kotlin-concurrency-and-flow` | `android-dev`, `feature-development` Android overlay (`tech-lead`) |
 | `compose-ui-testing-patterns` | [`chrisbanes/skills`](https://github.com/chrisbanes/skills) → `skills/compose-ui-testing-patterns` | `android-dev`, `feature-development` Android overlay (`qa-engineer`) |

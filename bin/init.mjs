@@ -57,13 +57,13 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
-  rmSync,
+  rmSync, rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "fs";
-import { join, dirname, basename, resolve, isAbsolute } from "path";
+import { join, dirname, basename, relative, resolve, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import {
   resolveSelection as resolveDevRoleSelection,
@@ -2469,43 +2469,33 @@ function transformAgentForCopilot(
   agentText,
   soulText,
   name,
-  { soulMode = "inline", normalizeModel = true, registry = null } = {},
+  { soulMode = "inline", normalizeModel = true, registry = null, agentsDir = ".github/agents" } = {},
 ) {
-  const SOUL_REF = /Read `SOUL\.md` in this directory for your personality, voice, and values\. That's who you are\./;
   let agent = agentText;
   let soul = null;
 
   if (soulText) {
-    const soulBody = soulText.replace(/^#\s+[^\n]*\n+/, "").trimStart();
-    if (soulMode === "inline") {
-      agent = agent.replace(/\s+$/, "") + "\n\n---\n\n## Persona\n\n" + soulBody;
-    } else if (soulMode === "sibling") {
-      soul = soulText;
-      agent = agent.replace(
-        SOUL_REF,
-        `Read \`${name}.soul.md\` for your personality, voice, and values. That's who you are.`,
-      );
-    } else if (soulMode === "keep") {
-      soul = soulText; // caller keeps it in the source dir
-      agent = agent.replace(
-        SOUL_REF,
-        `Read \`${name}/SOUL.md\` for your personality, voice, and values. That's who you are.`,
-      );
-    } else if (soulMode === "memory") {
-      // Relocate SOUL.md into the IDE-neutral per-role memory dir so the
-      // flat agent file stays lean and the persona is discoverable at a
-      // predictable path across hosts. Caller writes the file to
-      // `<project>/.agents/memory/<name>/SOUL.md`.
-      //
-      // GitHub Copilot does NOT honor Claude's `@`-import directive, so the
-      // reference is rewritten as a plain "Read `<path>`" instruction with a
-      // project-root-relative path the agent can open directly.
-      soul = soulText;
-      agent = agent.replace(
-        SOUL_REF,
-        `Read \`.agents/memory/${name}/SOUL.md\` for your personality, voice, and values. That's who you are.`,
-      );
+    // Where this mode puts the persona, as a project-root path the agent can open.
+    const at = {
+      memory: `.agents/memory/${name}/SOUL.md`,
+      sibling: `${agentsDir}/${name}.soul.md`,
+      keep: `${agentsDir}/${name}/SOUL.md`,
+    }[soulMode];
+    const where = at ? `\`${at}\`` : "the Persona section at the end of this file";
+    agent = agent
+      .replace(/Read `SOUL\.md` in this directory for/, () => `Read ${where} for`)
+      .replaceAll(`\`.claude/agents/${name}/SOUL.md\``, () => where)
+      .replaceAll(`\`.agents/memory/${name}/SOUL.md\``, () => where);
+    // The dispatch hook reads the memory folder, not the other places.
+    if (soulMode !== "memory") {
+      agent = agent
+        .replace(/(`SOUL\.md`,(?: and it is)?\s+)(?:\*\*)?injected into\s+your\s+context at dispatch(?:\*\*)?/, (_, lead) => `${lead}kept in ${where}`)
+        .replace("Your role memory (`SOUL.md`, ", "Your role memory (")
+        .replace(/you do not need to\s+go and read it/, "read it before you start");
     }
+    if (at && !agent.includes(where)) agent = `${agent.replace(/\s+$/, "")}\n\nYour persona is kept in ${where}. Read it before you start if it is not in your context.\n`;
+    if (at) soul = soulText;
+    else agent = agent.replace(/\s+$/, "") + "\n\n---\n\n## Persona\n\n" + soulText.replace(/^#\s+[^\n]*\n+/, "").trimStart();
   }
 
   // Copilot can't expand `@`-imports. Any remaining `@.agents/...` import line
@@ -2993,16 +2983,20 @@ function printFixCopilotHelp() {
     --soul <mode>           How to handle the paired SOUL.md (default: memory)
         memory    relocate SOUL.md to \`.agents/memory/<name>/SOUL.md\`
                   (IDE-neutral per-role dir, co-located with the memory
-                  skill's per-role content); remove the source directory;
-                  rewrite the in-file reference to that path
+                  skill's per-role content) and rewrite the
+                  in-file reference to that path
         inline    append SOUL.md body as a ## Persona section inside the
-                  flat agent file; remove the source directory
+                  flat agent file
         keep      only flatten AGENT.md; leave SOUL.md where it is (source
-                  dir kept with SOUL.md only) and rewrite the in-file
-                  reference to \`<name>/SOUL.md\`
-        sibling   move SOUL.md to a sibling flat file <name>.soul.md;
-                  remove the source directory; rewrite the in-file
-                  reference to \`<name>.soul.md\`
+                  dir) and rewrite the in-file
+                  reference to \`.github/agents/<name>/SOUL.md\`
+        sibling   move SOUL.md to a sibling flat file <name>.soul.md and
+                  rewrite the in-file reference to
+                  \`.github/agents/<name>.soul.md\`
+
+    Once converted, AGENT.md is removed from the source directory, and SOUL.md
+    too except with keep. Any other file stays; an empty directory is removed.
+    An agent whose SOUL.md destination already exists is skipped.
 
     --no-normalize-model    Keep 'model: sonnet' as-is (default: rewrite
                             to 'model: Claude Sonnet 5' — Copilot's
@@ -3061,7 +3055,7 @@ function runFixCopilot(argv) {
         readFileSync(agentFile, "utf8"),
         soulText,
         name,
-        { soulMode: opts.soul, normalizeModel: opts.normalizeModel, registry },
+        { soulMode: opts.soul, normalizeModel: opts.normalizeModel, registry, agentsDir: relative(CWD, agentsDir).replaceAll("\\", "/") || "." },
       );
 
       // Work out what happens to SOUL.md + the source directory given the mode
@@ -3070,7 +3064,15 @@ function runFixCopilot(argv) {
       const memoryDest = willWriteMemory
         ? join(CWD, ".agents", "memory", name, "SOUL.md")
         : null;
+      const soulDest = willWriteMemory ? memoryDest : willWriteSibling ? destSoulSibling : null;
+      // Any entry there is the user's, a symlink back to the source included.
+      if (soulDest && entryAt(soulDest)) {
+        console.log(`  — ${name} skipped: ${relative(CWD, soulDest)} already exists`);
+        skipped++;
+        continue;
+      }
       const removeDir = opts.soul !== "keep"; // keep leaves dir with SOUL.md
+      let left = [];
 
       if (opts.dryRun) {
         console.log(
@@ -3078,7 +3080,7 @@ function runFixCopilot(argv) {
             (willWriteSibling ? `, write ${name}.soul.md` : "") +
             (willWriteMemory ? `, write .agents/memory/${name}/SOUL.md` : "") +
             (opts.soul === "keep" ? `, keep ${name}/SOUL.md` : "") +
-            (removeDir ? ", remove source dir" : ""),
+            (removeDir ? ", remove source dir if nothing else is in it" : ""),
         );
       } else {
         writeFileSync(destAgent, agent);
@@ -3087,11 +3089,12 @@ function runFixCopilot(argv) {
           mkdirSync(dirname(memoryDest), { recursive: true });
           writeFileSync(memoryDest, soulText);
         }
-        if (opts.soul === "keep") {
-          // Delete only AGENT.md, leave the directory with SOUL.md intact.
-          rmSync(agentFile);
-        } else if (removeDir) {
-          rmSync(srcDir, { recursive: true, force: true });
+        // Remove only what was converted: the folder can hold the user's own files.
+        rmSync(agentFile);
+        if (removeDir) {
+          rmSync(soulFile, { force: true });
+          left = readdirSync(srcDir);
+          if (!left.length) try { rmdirSync(srcDir); } catch (err) { if (err.code !== "ENOTEMPTY") throw err; }
         }
         const tail = willWriteSibling
           ? ` + ${name}.soul.md`
@@ -3101,6 +3104,7 @@ function runFixCopilot(argv) {
               ? ` (kept ${name}/SOUL.md)`
               : "";
         console.log(`  ✓ ${name} → ${name}.agent.md${tail}`);
+        if (left.length) console.log(`      ℹ kept in ${name}/: ${left.join(", ")}`);
       }
       converted++;
     } catch (err) {
@@ -3460,8 +3464,9 @@ async function main() {
   const argv = process.argv.slice(2);
 
   // Subcommand routing — default is install.
-  if (argv[0] === "fix-copilot") {
-    return runFixCopilot(argv.slice(1));
+  // Through npx both arrive with a leading `init`, as the docs write them.
+  if (argv[0] === "fix-copilot" || (argv[0] === "init" && argv[1] === "fix-copilot")) {
+    return runFixCopilot(argv.slice(argv.indexOf("fix-copilot") + 1));
   }
 
   if (argv[0] === "doctor" || (argv[0] === "init" && argv[1] === "doctor")) {

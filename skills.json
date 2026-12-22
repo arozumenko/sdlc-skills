@@ -219,28 +219,28 @@
       "id": "setup-xcuitest",
       "repo": "appium/skills",
       "ref": "main",
-      "subdir": "skills/setup-xcuitest",
+      "subdir": "skills/setup/drivers/setup-xcuitest",
       "description": "Set up and validate an XCUITest Appium environment on macOS for iOS UI automation (official Appium, Apache-2.0)"
     },
     {
       "id": "xcuitest-real-device-config",
       "repo": "appium/skills",
       "ref": "main",
-      "subdir": "skills/xcuitest-real-device-config",
+      "subdir": "skills/configuration/xcuitest-real-device-config",
       "description": "Prepare a real iOS/tvOS device for Appium XCUITest automation \u2014 device trust, Developer Mode, provisioning, WebDriverAgent code-signing (official Appium)"
     },
     {
       "id": "appium-troubleshooting",
       "repo": "appium/skills",
       "ref": "main",
-      "subdir": "skills/appium-troubleshooting",
+      "subdir": "skills/troubleshooting/appium-troubleshooting",
       "description": "Diagnose Appium failures (XCUITest/UiAutomator2) \u2014 startup, driver readiness, WebDriverAgent, element lookup (official Appium)"
     },
     {
       "id": "setup-uiautomator2",
       "repo": "appium/skills",
       "ref": "main",
-      "subdir": "skills/setup-uiautomator2",
+      "subdir": "skills/setup/drivers/setup-uiautomator2",
       "description": "Prepare and verify Appium UiAutomator2 \u2014 Node/Appium, Android SDK and Java prerequisites, driver install, doctor output, server smoke evidence (official Appium, Apache-2.0)"
     },
     {
