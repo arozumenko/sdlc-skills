@@ -302,6 +302,9 @@ function main() {
         err(id, `agent "${la}" must be a real directory, not a symlink`);
     }
 
+    if (b.deliveryTracking !== undefined && typeof b.deliveryTracking !== "boolean")
+      err(id, `deliveryTracking must be true or false, not ${JSON.stringify(b.deliveryTracking)}`);
+
     for (const src of Object.keys(b.seed || {}))
       if (!existsSync(join(dir, src))) err(id, `seed source missing: ${src}`);
 

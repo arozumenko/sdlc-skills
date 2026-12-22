@@ -81,6 +81,7 @@ import { buildItemIndex, resolveItem, catalogIds, itemKnown } from "./lib/item-r
 import { extractSkillMdName } from "./lib/skill-md.mjs";
 import { CORE_HOOK_FILES, CORE_HOOK_EXE, expectedCoreHookSpec } from "./lib/core-hook-spec.mjs";
 import { LOCK_FILE, readLock, writeLock, mergeLock, packageInfo } from "./lib/lock.mjs";
+import { applyTracking, trackingState } from "./lib/delivery-tracking.mjs";
 import { execSync, execFileSync, spawnSync } from "child_process";
 import { homedir, userInfo } from "os";
 
@@ -1443,54 +1444,6 @@ function installCoreHooks(targets) {
   }
 }
 
-// Delivery tracking: delivery-monitor's Claude hooks (SubagentStop, Stop,
-// PreToolUse), on by default. The installed copy of the skill wires them with
-// its own scripts/install-hooks.mjs, run as a child process, so the hook
-// layout has one owner. `off` (--no-delivery-tracking now, or "off" in the
-// previous lock) wires nothing and removes the hooks if they are present.
-// Returns the lock value: "on", "off", "n/a" (a Claude target without an
-// installed delivery-monitor), or null to keep the previous lock's value, "n/a"
-// when there is none (no Claude target in this run, or the hook installer
-// refused). A refusal only warns: the install goes on.
-const DELIVERY_NOTICE =
-  "delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; init --no-delivery-tracking to switch off)";
-
-function applyDeliveryTracking(targets, off, cwd = CWD) {
-  const claude = targets.find((t) => t.id === "claude");
-  if (!claude) return off ? "off" : null;
-  const rel = join(claude.dir, "skills", "delivery-monitor", "scripts", "install-hooks.mjs");
-  const script = join(cwd, rel);
-  // install-hooks maps a linked worktree to its main checkout, so from a linked
-  // worktree init would edit another checkout's settings. Run nothing there.
-  const main = linkedWorktreeMain(cwd);
-  if (main) {
-    if (off) console.log(`\n  delivery tracking: off, hooks in ${main} not changed from this linked worktree; to remove them there (from ${main}): node ${rel} --remove`);
-    else console.log(`\n  delivery tracking: on, not wired from this linked worktree (init never writes another checkout's settings); once this install reaches ${main}, wire it there (from ${main}): node ${rel} --no-submodule`);
-    return off ? "off" : "on";
-  }
-  const runHooks = (...flags) => {
-    const r = spawnSync(process.execPath, [script, ...flags, "--repo", cwd], { cwd, encoding: "utf8", timeout: 60000 });
-    if (r.status === 0) return null;
-    const msg = (r.stderr || "").trim().split("\n")[0].replace(/^[A-Z-]+\((.*)\)$/, "$1");
-    return msg || (r.error ? r.error.message : `exit ${r.status}`);
-  };
-  if (off) {
-    if (!deliveryHooksWired(join(cwd, claude.dir, "settings.json"))) return "off";
-    const failed = existsSync(script) ? runHooks("--remove") : `no ${rel} to remove them with`;
-    if (failed) console.log(`\n  ! delivery tracking: off, but its hooks are still in ${claude.dir}/settings.json (${failed}); delete the entries marked _delivery`);
-    else console.log(`\n  delivery tracking: off (hooks removed from ${claude.dir}/settings.json)`);
-    return "off";
-  }
-  if (!existsSync(script)) return "n/a";
-  const failed = runHooks("--no-submodule");
-  if (failed) {
-    console.log(`\n  ! delivery tracking: not wired (${failed}); the install continues; to wire it by hand: node ${rel} --no-submodule`);
-    return null;
-  }
-  console.log(`\n  ${DELIVERY_NOTICE}`);
-  return "on";
-}
-
 // The main checkout's path when `cwd` is a linked git worktree, else null (a
 // plain repo, not a repo, or git missing).
 function linkedWorktreeMain(cwd) {
@@ -1506,17 +1459,6 @@ export function parseLinkedWorktreeMain(stdout) {
   if (!gitDir || !common || !isAbsolute(gitDir) || !isAbsolute(common)) return null;
   if (gitDir === common || basename(common) !== ".git") return null;
   return dirname(common);
-}
-
-// Whether a Claude settings file holds a delivery-monitor hook entry (the
-// `_delivery` marker its install-hooks.mjs writes).
-function deliveryHooksWired(settingsPath) {
-  try {
-    const hooks = JSON.parse(readFileSync(settingsPath, "utf8")).hooks || {};
-    return Object.values(hooks).some((list) => Array.isArray(list) && list.some((e) => e && e._delivery));
-  } catch {
-    return false;
-  }
 }
 
 // Ensure .agents/memory/<role>/MEMORY.md carries an index line pointing at
@@ -1865,8 +1807,8 @@ function printHelp() {
                                the list. Never deletes what is already installed.
     --no-delivery-tracking     Do not wire delivery-monitor's hooks (on by default
                                for Claude), and remove them if present. Remembered
-                               in the lock file; set its delivery_tracking to "on"
-                               and run --update to switch tracking back on.
+                               in the lock file. On an installed project, use
+                               "init delivery-tracking on|off": it changes only this.
     --update                   Overwrite existing installs
     --force                    With --update: also replace items that have local changes
     --interactive, -i          Menu to pick optional MCP servers (and, for
@@ -3460,6 +3402,28 @@ function unsafeProjectRoot(cwd = CWD, pkgRoot = PKG_ROOT) {
   return null;
 }
 
+/** Whether any of these factories tracks delivery by default. No factory at all (single agents or skills) does. */
+const tracksByDefault = (factoryIds) =>
+  !factoryIds.length || factoryIds.some((id) => existsSync(join(PKG_ROOT, FACTORIES_DIR, id)) && loadFactory(id).deliveryTracking !== false);
+
+/** `init delivery-tracking on|off`: changes the delivery-monitor hooks and the lock's choice, and installs nothing. */
+function runDeliveryTracking([value, ...rest]) {
+  if (!["on", "off"].includes(value) || rest.length) {
+    console.error("\n  ! Usage: init delivery-tracking on|off\n");
+    process.exitCode = 1;
+    return;
+  }
+  const prevLock = readLock(CWD);
+  const lockUnreadable = !prevLock && existsSync(join(CWD, LOCK_FILE));
+  const recorded = applyTracking({
+    cwd: CWD, pkgRoot: PKG_ROOT, before: trackingState(CWD), asked: value, lock: prevLock?.delivery_tracking ?? null, lockUnreadable,
+    bringsMonitor: false, byDefault: false, linkedMain: linkedWorktreeMain(CWD),
+  });
+  if (lockUnreadable) console.error(`  ! ${LOCK_FILE} cannot be read, so the choice was not recorded; repair or delete the file and run this again.`);
+  else if (recorded && prevLock) writeLock(CWD, { ...prevLock, delivery_tracking: recorded });
+  if (recorded !== value) process.exitCode = 1;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
 
@@ -3474,6 +3438,10 @@ async function main() {
     const { doctorMain } = await import("./lib/doctor/index.mjs");
     process.exitCode = await doctorMain(rest, { cwd: CWD, pkgRoot: PKG_ROOT });
     return;
+  }
+
+  if (argv[0] === "delivery-tracking" || (argv[0] === "init" && argv[1] === "delivery-tracking")) {
+    return runDeliveryTracking(argv.slice(argv.indexOf("delivery-tracking") + 1));
   }
 
   const args = parseArgs(argv);
@@ -3513,6 +3481,10 @@ async function main() {
     console.error(`  ! ${LOCK_FILE} cannot be read (not JSON, or not a v1 lock): its remembered exclusions and delivery-tracking choice were not applied,`);
     console.error(`    the delivery hooks were left as they are, and the file was not rewritten. To fix: repair or delete it, then run init again.`);
   }
+  // The advice printed by earlier versions. On an installed project it means "switch tracking off", not "install everything".
+  if (args.noDeliveryTracking && prevLock && argv.every((a) => ["init", "--no-delivery-tracking", "--yes"].includes(a))) return runDeliveryTracking(["off"]);
+  // Read before anything is copied: afterwards a manual removal looks like a first install.
+  const trackingBefore = trackingState(CWD);
   args.excluded = args.exclude ?? (prevLock && Array.isArray(prevLock.excluded) ? prevLock.excluded : []);
 
   const catalog = loadCatalog();
@@ -3810,9 +3782,13 @@ async function main() {
   }
 
   // Delivery tracking, after every other settings.json writer of this run.
-  const deliveryTracking = mcpOnly || (lockUnreadable && !args.noDeliveryTracking)
-    ? null
-    : applyDeliveryTracking(targets, args.noDeliveryTracking || (prevLock && prevLock.delivery_tracking === "off"));
+  const wantsTracking = !mcpOnly && targets.some((t) => t.id === "claude");
+  const deliveryTracking = !wantsTracking && !args.noDeliveryTracking ? null : applyTracking({
+    cwd: CWD, pkgRoot: PKG_ROOT, before: trackingBefore, asked: args.noDeliveryTracking ? "off" : null, lock: prevLock?.delivery_tracking ?? null, lockUnreadable,
+    bringsMonitor: skillsSelection.includes("delivery-monitor"),
+    byDefault: tracksByDefault([...new Set([...(prevLock?.factories ?? []), ...(factory ? [factory.id] : [])])]),
+    linkedMain: linkedWorktreeMain(CWD),
+  });
 
   // The install record, written last: only a run that got this far is recorded.
   if (!lockUnreadable) writeLock(

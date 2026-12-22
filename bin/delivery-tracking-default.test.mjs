@@ -1,6 +1,6 @@
 // Delivery tracking is on by default: a Claude install whose skills include
 // delivery-monitor wires that skill's hooks (SubagentStop, Stop, PreToolUse)
-// through the installed copy of its install-hooks.mjs, and records the state in
+// through this package's own install-hooks.mjs, and records the state in
 // .agents/sdlc-skills.lock.json. --no-delivery-tracking switches it off, and the
 // lock keeps it off on every later --update.
 //
@@ -10,7 +10,7 @@
 // The tests run concurrently, each in its own project.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ import { parseLinkedWorktreeMain } from "./init.mjs";
 const run = promisify(execFile);
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const INIT = join(root, "bin", "init.mjs");
-const NOTICE = "delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; init --no-delivery-tracking to switch off)";
+const NOTICE = "delivery tracking: on (writes cost and step records to .agents/telemetry/delivery; to switch off: npx github:arozumenko/sdlc-skills init delivery-tracking off)";
 const EXTERNALS = JSON.parse(readFileSync(join(root, "skills.json"), "utf8")).skills.filter((e) => e.repo).map((e) => e.id).join(",");
 
 const sandbox = mkdtempSync(join(tmpdir(), "dm-default-"));
@@ -108,14 +108,101 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.equal(lock(cwd).delivery_tracking, "off");
   });
 
-  test("init --update with lock delivery_tracking off removes hooks that were wired back by hand", async () => {
+  test("hooks wired by hand after off are left alone and named; the lock stays off", async () => {
     const cwd = project();
     await init(cwd, "--factory", "feature-development", "--no-delivery-tracking");
-    await run("node", [join(cwd, ".claude/skills/delivery-monitor/scripts/install-hooks.mjs"), "--no-submodule", "--repo", cwd], { cwd, env });
+    await run("node", [join(cwd, ".claude/skills/delivery-monitor/scripts/install-hooks.mjs"), "--repo", cwd], { cwd, env });
+    const out = await init(cwd, "--factory", "feature-development", "--update");
     assertWired(cwd);
-    await init(cwd, "--factory", "feature-development", "--update");
-    assertNone(cwd);
+    assert.match(out, /delivery tracking: off, but its hooks are wired in \.claude\/settings\.json/);
     assert.equal(lock(cwd).delivery_tracking, "off");
+  });
+
+  const unwire = (cwd) => {
+    const s = settings(cwd);
+    for (const event of Object.keys(s.hooks)) s.hooks[event] = s.hooks[event].filter((e) => !e._delivery);
+    writeFileSync(join(cwd, ".claude", "settings.json"), JSON.stringify(s, null, 2));
+  };
+  test("hooks removed by hand stay removed after an unrelated install and after an update of the same factory", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    unwire(cwd);
+    await init(cwd, "--skills", "memory", "--agents", "personal-assistant");
+    assertNone(cwd);
+    const out = await init(cwd, "--factory", "feature-development", "--update");
+    assertNone(cwd);
+    assert.match(out, /removed by hand, so they stay removed; to switch it on: .+ init delivery-tracking on/);
+  });
+
+  test("the project's own copy of the hook installer is never run", async () => {
+    const cwd = project(), ran = join(cwd, "RAN");
+    await init(cwd, "--factory", "feature-development");
+    writeFileSync(join(cwd, ".claude/skills/delivery-monitor/scripts/install-hooks.mjs"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(ran)}, "");\n`);
+    await init(cwd, "--skills", "memory", "--agents", "personal-assistant");
+    await tracking(cwd, "off");
+    await tracking(cwd, "on");
+    assertWired(cwd);
+    assert.equal(existsSync(ran), false);
+  });
+
+  const tracking = async (cwd, value) => (await run("node", [INIT, "init", "delivery-tracking", value], { cwd, env, encoding: "utf8" })).stdout;
+  const installed = (cwd) => ["agents", "skills"].map((d) => (existsSync(join(cwd, ".claude", d)) ? readdirSync(join(cwd, ".claude", d)).sort() : null));
+  test("the on and off command changes the hooks and the lock value, and installs nothing", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    const files = installed(cwd), before = lock(cwd);
+    await tracking(cwd, "off");
+    assertNone(cwd);
+    assert.deepEqual(lock(cwd), { ...before, delivery_tracking: "off" });
+    await tracking(cwd, "on");
+    assertWired(cwd);
+    assert.deepEqual(lock(cwd), before);
+    assert.deepEqual(installed(cwd), files);
+  });
+
+  test("the command refuses a value other than on or off, and on without the monitor", async () => {
+    const cwd = project();
+    await assert.rejects(tracking(cwd, "maybe"), /delivery-tracking on\|off/);
+    await assert.rejects(tracking(cwd, "on"), (e) => e.code === 1 && /delivery-monitor is not installed/.test(e.stdout));
+    assert.equal(existsSync(join(cwd, ".agents")), false);
+    assert.equal(existsSync(join(cwd, ".claude")), false);
+  });
+
+  test("init --no-delivery-tracking alone on an installed project only switches tracking off", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "test-automation");
+    await tracking(cwd, "on");
+    const files = installed(cwd);
+    await run("node", [INIT, "init", "--no-delivery-tracking"], { cwd, env, encoding: "utf8" });
+    assertNone(cwd);
+    assert.deepEqual(installed(cwd), files);
+    assert.equal(lock(cwd).delivery_tracking, "off");
+  });
+
+  test("test-automation alone does not track, and says n/a; feature-development added later switches tracking on", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "test-automation");
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "n/a");
+    await init(cwd, "--factory", "feature-development");
+    assertWired(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "on");
+  });
+
+  test("test-automation added to a project that tracks leaves tracking on", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "feature-development");
+    await init(cwd, "--factory", "test-automation");
+    assertWired(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "on");
+  });
+
+  test("an update of a telemetry folder with a remote says that nothing is pushed any more", async () => {
+    const cwd = project(), tel = join(cwd, ".agents", "telemetry");
+    mkdirSync(tel, { recursive: true });
+    git(tel, "init", "-q");
+    git(tel, "remote", "add", "origin", join(sandbox, "nowhere.git"));
+    assert.match(await init(cwd, "--factory", "feature-development"), /the monitor no longer commits or pushes \.agents\/telemetry/);
   });
 
   test("an unreadable lock after an off install: warns, leaves the hooks absent and the lock bytes unchanged", async () => {
@@ -196,7 +283,7 @@ describe("delivery tracking default", { concurrency: true }, () => {
     return { main, wt };
   }
 
-  test("init in a linked worktree leaves the main checkout's settings.json untouched and prints the wire-it-there notice; lock says on", async () => {
+  test("init in a linked worktree leaves the main checkout's settings.json untouched and prints the wire-it-there notice; lock says n/a, and an install in the main checkout wires the hooks", async () => {
     const { main, wt } = linked();
     const seeded = '{"permissions":{"allow":[]}}\n';
     mkdirSync(join(main, ".claude"), { recursive: true });
@@ -205,9 +292,14 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.equal(readFileSync(join(main, ".claude", "settings.json"), "utf8"), seeded);
     assertNone(wt);
     assert.ok(!out.includes(NOTICE));
-    assert.ok(out.includes("delivery tracking: on, not wired from this linked worktree (init never writes another checkout's settings); once this install reaches "));
-    assert.match(out, /wire it there \(from .+\): node \.claude\/skills\/delivery-monitor\/scripts\/install-hooks\.mjs --no-submodule/);
-    assert.equal(lock(wt).delivery_tracking, "on");
+    assert.match(out, /hooks in .+ not changed from this linked worktree; run there: .+ init delivery-tracking on/);
+    assert.equal(lock(wt).delivery_tracking, "n/a");
+    git(wt, "add", "-A");
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "install");
+    git(main, "clean", "-qfd");
+    git(main, "merge", "-q", "wt-branch");
+    await init(main, "--factory", "feature-development", "--update");
+    assertWired(main);
   });
 
   test("--no-delivery-tracking in a linked worktree leaves a wired main checkout's hooks in place and prints the remove-there notice; lock says off", async () => {
@@ -217,7 +309,7 @@ describe("delivery tracking default", { concurrency: true }, () => {
     writeFileSync(join(main, ".claude", "settings.json"), seeded);
     const out = await init(wt, "--factory", "feature-development", "--no-delivery-tracking");
     assert.equal(readFileSync(join(main, ".claude", "settings.json"), "utf8"), seeded);
-    assert.match(out, /delivery tracking: off, hooks in .+ not changed from this linked worktree; to remove them there \(from .+\): node \.claude\/skills\/delivery-monitor\/scripts\/install-hooks\.mjs --remove/);
+    assert.match(out, /hooks in .+ not changed from this linked worktree; run there: .+ init delivery-tracking off/);
     assert.equal(lock(wt).delivery_tracking, "off");
   });
 

@@ -107,11 +107,11 @@ During onboarding, ask once whether the team wants continuous usage telemetry â€
 ## Delivery tracking
 
 Delivery tracking (cycle time, throughput, estimate-vs-actual per
-task/mission/campaign) is on after a Claude install with
-delivery-monitor: `init` wires its hooks; `init --no-delivery-tracking`
-switches it off and later updates keep it off. The records are plain files
-under `.agents/telemetry/delivery/`; the monitor never commits or pushes them.
-Note the choice in the seed report.
+task/mission/campaign) is off when this factory is installed alone, and on in a
+project that already tracks. `npx github:arozumenko/sdlc-skills init delivery-tracking on`
+(or `off`) changes it, and later updates keep the choice. The records are plain
+files under `.agents/telemetry/delivery/`; the monitor never commits or pushes
+them. Note the choice in the seed report.
 
 ## Scoping a batch of cases before automation starts
 

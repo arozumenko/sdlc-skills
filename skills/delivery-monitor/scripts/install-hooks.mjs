@@ -249,13 +249,14 @@ export function doctorReport(repo, rel, opts = {}) {
   return { lines, ok };
 }
 
-const SWITCHES = ['--doctor', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host'];
+const SWITCHES = ['--doctor', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host', '--skill-dir'];
 const USAGE_TEXT = `Usage: node install-hooks.mjs [--repo <dir>] [--local] [--remove] [--doctor]
 
 With no flag: wires the SubagentStop and Stop capture hooks and the PreToolUse budget hook into .claude/settings.json of the
 project and adds the managed .gitignore blocks. It never commits, pushes or creates a repository.
 
   --repo <dir>     the project to write to (default: CLAUDE_PROJECT_DIR, else the working directory)
+  --skill-dir <d>  the installed copy of this skill to wire, relative to the project (default: found by itself)
   --local          write .claude/settings.local.json instead of .claude/settings.json
   --no-submodule   accepted for older callers; it changes nothing, since no submodule is ever created
   --remove         take this skill's hook entries and ignore blocks out again
@@ -285,7 +286,10 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   if (problem) { process.stderr.write(`USAGE(${problem})\n`); return 2; }
   repo = resolveOwnerRepo(explicit ?? repo);
   const host = val('--host') ?? 'claude'; if (host !== 'claude') { process.stderr.write(`UNSUPPORTED-HOST(${host})\n`); return 2; }
-  const rel = hookRel(repo);
+  // The package's own copy wires the copy it installed; the caller names that place, because neither copy can infer it.
+  const named = val('--skill-dir');
+  if (named != null && !(inside(posix(named)) && HOOK_FILES.every((h) => existsSync(join(repo, named, 'hooks', h))))) { process.stderr.write(`USAGE(--skill-dir ${named} holds no delivery-monitor hooks inside ${repo})\n`); return 2; }
+  const rel = named != null ? posix(named) : hookRel(repo);
   // Review fix (spec §6.5/D21): doctor always exits 0 — `ok` is informational only, printed as the
   // final `doctor: ok`/`doctor: attention` line (doctorReport), never mapped to a nonzero exit.
   if (has('--doctor')) { const d = doctorReport(repo, rel ?? posix(relative(repo, skillRootOf())), { env: process.env }); for (const l of d.lines) console.log(l); return 0; }
