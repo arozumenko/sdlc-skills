@@ -376,7 +376,9 @@ function conflictingRecord(activeList, rec, history) {
 
 function cmdEvent(repo, p, io, now) {
   const run = resolveRun(repo, p.flags.plan);
-  const recorded = resolveObservations(repo).active, active = underCurrentIds(run, recorded), idNow = itemMapper(run);
+  const ledger = resolveObservations(repo), active = underCurrentIds(run, ledger.active), idNow = itemMapper(run);
+  // Every recorded id with the item it was written for, also those whose copies disagree.
+  const writtenFor = [...ledger.active, ...ledger.conflicts.flatMap((c) => c.variants.map((v) => ({ ...v, observation_id: c.observation_id })))].filter((o) => o.plan === run.run && o.item_id != null);
   // F10.1: a batch must validate each row against history including rows appended earlier in the
   // SAME batch, not just the pre-batch ledger snapshot. Accumulate per-item history as rows succeed.
   const historyByItem = new Map();
@@ -390,12 +392,13 @@ function cmdEvent(repo, p, io, now) {
     const item = resolveRef(run, ref, { allowCancelled: defectEv || Boolean(f['allow-cancelled']) });
     // Without --id a defect event's retry token is its defect id, so the same command twice is the same observation.
     if (defectEv) token ??= defectMeta(ev, f).defect;
-    let rec = buildEvent(repo, run, item, ev, f, token, now);
-    // The same record made before a rename: a correction or a retraction has to name it as it was written.
-    const before = recorded.find((o) => o.plan === run.run && o.source === 'cli' && o.source_record_id === token && o.event === ev && o.item_id !== item.item_id && idNow(o.item_id) === item.item_id);
-    if (before) rec = buildEvent(repo, run, { ...item, item_id: before.item_id, ref: before.ref }, ev, f, token, now);
+    const build = (it, flags = f) => buildEvent(repo, run, it, ev, flags, token, now);
+    // A record made before a rename: a correction or a retraction has to name it as it was written.
+    const earlier = writtenFor.filter((o) => o.item_id !== item.item_id && idNow(o.item_id) === item.item_id).map((o) => ({ o, as: { ...item, item_id: o.item_id, ref: o.ref ?? item.ref } }));
+    const as = earlier.find(({ o, as }) => build(as).observation_id === o.observation_id)?.as ?? item;
+    let rec = build(as);
     // A defect retried without --at/--sha keeps the clock it was first recorded with (not "now" again), so the retry SKIPs.
-    if (defectEv && !f.at && !f.sha) { const prior = seenActive.find((o) => o.observation_id === rec.observation_id); if (prior) rec = buildEvent(repo, run, item, ev, { ...f, at: prior.at }, token, now); }
+    if (defectEv && !f.at && !f.sha) { const prior = seenActive.find((o) => o.observation_id === rec.observation_id); if (prior) rec = build(as, { ...f, at: prior.at }); }
     // A consumer project, 2026-10-08: an infra task landed no commit, so `done --sha <main HEAD>` stamped it with an unrelated earlier
     // merge's time — before its own dispatch. A sha-derived `done` earlier than the item's first observed dispatch (this
     // episode) is not this item's merge; an explicit --at correction (meta.clock 'corrected') is the caller's decision.

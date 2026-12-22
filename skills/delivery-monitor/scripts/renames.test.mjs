@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { main } from './delivery.mjs';
 import { collectSamples } from './lib/calibrate.mjs';
 import { snapshotFromTranscript } from './lib/dispatches.mjs';
-import { makeObservation } from './lib/events.mjs';
+import { makeObservation, resolveObservations } from './lib/events.mjs';
 import { deliveryDir, runPath } from './lib/paths.mjs';
 
 const NOW = Date.parse('2026-11-18T12:00:00Z'), RUN = 'sec/run-1';
@@ -152,4 +152,16 @@ test('a cancellation by hand counts beside the one an older version wrote for a 
   const p = await project(t); await p.register('A'); await p.register('B', 'A');
   record(p, 'old', { item_id: id('A'), ref: 'A', host: 'cli', source: 'cli', source_record_id: 'reg-2', event: 'cancelled', raw: 'removed-from-plan', at: new Date(RECUT + 120_000).toISOString(), transition_id: `${id('A')}/cancelled/episode-1` });
   await p.register('A', 'B'); await p.cli(['event', 'A', 'cancelled', '--id', 'x1', '--at', '2026-11-05T10:00:00Z']); assert.equal((await p.row('A')).state, 'cancelled');
+});
+test('a defect found before a rename is re-rated and withdrawn under the new id, without repeating its time', async (t) => {
+  const p = await project(t); await p.register('A'); await p.cli(['event', 'A', 'done', '--id', 'd1', '--at', DONE]); await p.cli(['event', 'A', 'defect_found', '--defect', 'BUG-1', '--found-stage', 'review', '--severity', 'critical', '--at', '2026-11-03T11:00:00Z']); await p.register('B', 'A');
+  const defects = () => resolveObservations(p.repo).active.filter((o) => o.event === 'defect_found').map((o) => [o.meta.severity, o.at]);
+  await p.cli(['event', 'B', 'defect_found', '--defect', 'BUG-1', '--found-stage', 'review', '--severity', 'minor', '--revision', '1']); assert.deepEqual(defects(), [['minor', '2026-11-03T11:00:00.000Z']]);
+  await p.cli(['event', 'B', 'defect_found', '--defect', 'BUG-1', '--found-stage', 'review', '--severity', 'minor', '--revision', '2', '--status', 'retracted']); assert.deepEqual(defects(), []);
+});
+test('two disagreeing copies of a record made before a rename are settled by a correction under the new id', async (t) => {
+  const p = await project(t); await p.register('A');
+  for (const [name, at] of [['one', DONE], ['two', '2026-11-03T09:00:00.000Z']]) record(p, name, { item_id: id('A'), ref: 'A', host: 'cli', source: 'cli', source_record_id: 'd1', event: 'done', at, transition_id: `${id('A')}/done/episode-1` });
+  await p.register('B', 'A'); await p.cli(['event', 'B', 'done', '--id', 'd1', '--at', DONE, '--revision', '1']);
+  assert.equal(resolveObservations(p.repo).conflicts.length, 0); assert.equal((await p.row('B')).done_at, DONE);
 });

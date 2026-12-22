@@ -65,8 +65,8 @@ GitLab-only projects, stay with `issue-tracking`.
 Code, when `.agents/telemetry/delivery/plans/` of the main checkout holds a plan. When it is not
 on, skip every `delivery.mjs` command in this file.
 
-If `.agents/telemetry/delivery/plans/` has an open run, bind this session
-before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs
+If `.agents/telemetry/delivery/plans/` of the main checkout has an open run,
+bind this session before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs
 session set <run>` (the session id comes from `CLAUDE_CODE_SESSION_ID`).
 Binding gives tasks their cost and cycle time. Unbound dispatches are still
 captured when their transcripts are available and appear as unattributed spend
