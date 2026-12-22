@@ -517,6 +517,7 @@ function validateProfile(obj, tpl) {
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
     else if (k === 'housekeepingTypes') { if (!Array.isArray(v) || !v.every((t) => typeof t === 'string' && HOUSEKEEPING_TYPE.test(t))) errs.push('profile.housekeepingTypes must be an array of words (letters, digits, -)'); }
+    else if (k === 'factories') { const text = (x) => typeof x === 'string' && x.trim() !== ''; if (!Array.isArray(v) || !v.every((x) => text(x?.name) && text(x.owner) && Array.isArray(x.roles) && x.roles.length && x.roles.every(text))) errs.push('profile.factories must be an array of {name, owner, roles: [role, …]}'); }
     else if (k === 'tokenomics') { if (typeof v !== 'string' || !v) errs.push('profile.tokenomics must be a non-empty string'); }
     else if (k === 'baselines') {
       if (v == null || typeof v !== 'object' || Array.isArray(v)) errs.push('profile.baselines must be an object');

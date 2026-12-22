@@ -1,0 +1,66 @@
+// The links file: one line per step stop, only ever appended. A later reader puts a step's lines together and settles what two steps both claim.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendLinks, factoryOf, readLinks } from './links.mjs';
+import { deliveryDir } from './paths.mjs';
+import { ShellRuns } from './shell-runs.mjs';
+
+const tmp = (t) => { const d = mkdtempSync(join(tmpdir(), 'dm-links-')); t.after(() => rmSync(d, { recursive: true, force: true })); mkdirSync(deliveryDir(d), { recursive: true }); return d; };
+const NOW = Date.parse('2026-11-02T10:00:00Z'), sha = (c) => c.repeat(40);
+const rec = (agent, evidence, o = {}) => ({ step: `claude:s:${agent}`, role: 'js-dev', factory: 'f', factory_version: '1', evidence, ...o });
+const commit = (s, kind = 'wrote', how = 'message', o = {}) => ({ t: 'commit', sha: s, kind, how, at: NOW, branch: 'b', ...o });
+const kinds = (repo) => Object.fromEntries([...readLinks(repo).steps].map(([k, s]) => [k.split(':').pop(), s.evidence.map((e) => [e.sha ?? e.pr ?? null, e.kind ?? e.t])]));
+
+test('a step is written once, also without evidence, and again only when it has something new', (t) => {
+  const repo = tmp(t);
+  assert.equal(appendLinks(repo, rec('a', []), { now: NOW }), true); assert.equal(appendLinks(repo, rec('a', []), { now: NOW + 1 }), false);
+  assert.equal(appendLinks(repo, rec('a', [commit(sha('1'))]), { now: NOW + 2 }), true); assert.equal(appendLinks(repo, rec('a', [commit(sha('1'))]), { now: NOW + 3 }), false);
+  const file = readdirSync(deliveryDir(repo)).filter((f) => f.startsWith('links-')); assert.equal(file.length, 1);
+  assert.equal(readFileSync(join(deliveryDir(repo), file[0]), 'utf8').trim().split('\n').length, 2);
+});
+test('later lines add to a step; what was proven once is not lost when its folder is gone', (t) => {
+  const repo = tmp(t); appendLinks(repo, rec('a', [commit(sha('1'))]), { now: NOW }); appendLinks(repo, rec('a', [commit(null, 'unclear', 'log gone'), commit(sha('2'))]), { now: NOW + 1 });
+  assert.deepEqual(kinds(repo), { a: [[sha('1'), 'wrote'], [sha('2'), 'wrote']] });
+});
+test('the factory and version of the first capture stay, also after an update', (t) => {
+  const repo = tmp(t); appendLinks(repo, rec('a', []), { now: NOW }); appendLinks(repo, rec('a', [commit(sha('1'))], { factory_version: '2' }), { now: NOW + 1 });
+  const s = readLinks(repo).steps.get('claude:s:a'); assert.deepEqual([s.factory, s.factory_version, s.role], ['f', '1', 'js-dev']);
+});
+test('a commit two steps claim: the one whose message or id shows it has it; otherwise it is unclear for both', (t) => {
+  const repo = tmp(t); appendLinks(repo, rec('a', [commit(sha('1')), commit(sha('2'), 'wrote', 'time')]), { now: NOW }); appendLinks(repo, rec('b', [commit(sha('1'), 'wrote', 'time'), commit(sha('2'), 'wrote', 'time')]), { now: NOW });
+  assert.deepEqual(kinds(repo), { a: [[sha('1'), 'wrote'], [sha('2'), 'unclear']], b: [[sha('2'), 'unclear']] });
+});
+test('a line that is torn, or of a later version, is counted and passed', (t) => {
+  const repo = tmp(t); appendLinks(repo, rec('a', []), { now: NOW });
+  appendFileSync(join(deliveryDir(repo), 'links-x.jsonl'), '{"v":"link.v9","step":"claude:s:b"}\n{"v":\n'); const r = readLinks(repo);
+  assert.deepEqual([[...r.steps.keys()], r.malformed], [['claude:s:a'], 2]);
+});
+
+const lock = (repo, roles) => writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ roles })), profile = (repo, factories) => writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories }));
+test('a role belongs to the factory the installer recorded for that host, or to the project\'s own', (t) => {
+  const repo = tmp(t); lock(repo, { claude: { 'js-dev': { factory: 'feature-development', version: '1.2' } } }); profile(repo, [{ name: 'data-team', owner: 'Data', roles: ['etl-dev'] }]);
+  assert.deepEqual(factoryOf(repo, 'claude', 'js-dev'), { factory: 'feature-development', factory_version: '1.2' });
+  assert.deepEqual(factoryOf(repo, 'claude', 'etl-dev'), { factory: 'data-team', factory_version: null });
+  for (const [h, r] of [['codex', 'js-dev'], ['claude', 'Explore'], ['claude', null]]) assert.deepEqual(factoryOf(repo, h, r), { factory: null, factory_version: null });
+});
+test('a role two factories claim, or an unreadable lock or profile, gives no factory', (t) => {
+  const repo = tmp(t); lock(repo, { claude: { 'js-dev': { factory: 'feature-development', version: '1.2' } } }); profile(repo, [{ name: 'mine', owner: 'x', roles: ['js-dev'] }]);
+  assert.equal(factoryOf(repo, 'claude', 'js-dev').factory, null);
+  writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), '<<<<'); writeFileSync(join(deliveryDir(repo), 'profile.json'), '<<<'); assert.equal(factoryOf(repo, 'claude', 'js-dev').factory, null);
+});
+
+const call = (id, command, at, o = {}) => ({ type: 'assistant', timestamp: at, cwd: '/p', gitBranch: 'b', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] }, ...o });
+const result = (id, content, at, { error = false, ...r } = {}) => ({ type: 'user', timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: error }] }, toolUseResult: { stdout: content, stderr: '', interrupted: false, ...r } });
+test('shell calls are read from the transcript with their folder, time, output and success', () => {
+  const s = new ShellRuns(); for (const r of [call('1', 'ls', '2026-11-02T10:00:00.500Z'), result('1', 'f', '2026-11-02T10:00:02Z'), call('2', 'x', '2026-11-02T10:01:00Z'), result('2', 'no', '2026-11-02T10:01:01Z', { error: true })]) s.add(r);
+  assert.deepEqual(s.runs, [{ command: 'ls', cwd: '/p', branch: 'b', start: Date.parse('2026-11-02T10:00:00.500Z'), end: Date.parse('2026-11-02T10:00:02Z'), text: 'f', ok: true, background: false },
+    { command: 'x', cwd: '/p', branch: 'b', start: Date.parse('2026-11-02T10:01:00Z'), end: Date.parse('2026-11-02T10:01:01Z'), text: 'no', ok: false, background: false }]);
+});
+test('a hidden failure, an interruption, a missing result and a background call are no success', () => {
+  const s = new ShellRuns(); const at = '2026-11-02T10:00:00Z';
+  for (const r of [call('1', 'a', at), result('1', '', at, { hiddenRunFailure: 'tests' }), call('2', 'b', at), result('2', '', at, { interrupted: true }), call('3', 'c', at), result('3', '', at, { backgroundTaskId: 'x' }), call('4', 'd', at)]) s.add(r);
+  assert.deepEqual(s.runs.map((r) => [r.command, r.ok, r.background, r.end == null]), [['a', false, false, false], ['b', false, false, false], ['c', false, true, false], ['d', false, false, true]]);
+});

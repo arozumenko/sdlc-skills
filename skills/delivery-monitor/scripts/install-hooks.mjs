@@ -79,9 +79,9 @@ export function installClaude(repo, rel, { local = false, remove = false } = {})
 const BEGIN = '# >>> delivery-monitor (managed)', END = '# <<< delivery-monitor';
 const ROOT_PATTERNS = ['.agents/telemetry/delivery/reports/', '.agents/telemetry/delivery/.lock/', '.agents/telemetry/delivery/.pending-*'];
 const INNER_PATTERNS = ['/delivery/reports/', '/delivery/.lock/', '/delivery/.pending-*'];
-// The step and diagnostic files. Their lines live in the delivery folder's own .gitignore, so they hold whichever repository
+// The step, link and diagnostic files. Their lines live in the delivery folder's own .gitignore, so they hold whichever repository
 // the folder belongs to, now or later.
-const RECORD_PATTERNS = ['/dispatches-*.jsonl', '/diagnostics-*.jsonl'];
+const RECORD_PATTERNS = ['/dispatches-*.jsonl', '/links-*.jsonl', '/diagnostics-*.jsonl'];
 const RECORD_MODES = ['local', 'shared'];
 const blockRe = () => new RegExp(`\\n?${BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n]*[\\s\\S]*?${END}\\n?`);
 const textOf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');

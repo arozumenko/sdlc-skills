@@ -1,0 +1,82 @@
+// STDLIB ONLY. The links file, `links-<user>.jsonl`: what each step proved about commits and pull requests, and which factory its
+// role belonged to when it ran. Append-only and apart from the step file, whose older readers drop records with fields they do not know.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { deliveryDir, nowIso, profilePath, resolveOwnerRepo, whoAmI, withLock } from './paths.mjs';
+
+const VERSION = 'link.v1';
+const isObject = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
+const readJson = (file) => { try { const j = JSON.parse(readFileSync(file, 'utf8')); return isObject(j) ? j : {}; } catch { return {}; } };
+
+/** Links are part of what `captureBranch` allows. */
+export const linksOn = (repo) => readJson(profilePath(repo)).captureBranch !== false;
+
+/** The factory `role` belongs to on `host`: the one the installer recorded, or one the project names in its profile. Null when
+ * none or more than one claims it. */
+export function factoryOf(repo, host, role) {
+  const owner = resolveOwnerRepo(repo), claims = [];
+  if (role) {
+    const roles = readJson(join(owner, '.agents', 'sdlc-skills.lock.json')).roles, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
+    if (typeof installed?.factory === 'string') claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
+    const own = readJson(profilePath(owner)).factories;
+    for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role)) claims.push({ factory: f.name, factory_version: f.version ?? null });
+  }
+  return claims.length === 1 ? claims[0] : { factory: null, factory_version: null };
+}
+
+const keyOf = (e) => JSON.stringify([e.t, e.sha ?? null, e.sha == null ? e.branch ?? null : null, e.from ?? null, e.to ?? null, e.verb ?? null, e.pr ?? null, e.repo ?? null]);
+const RANK = { wrote: 3, 'took part': 2, unclear: 1 };
+const problem = (r) => !isObject(r) || r.v !== VERSION || typeof r.step !== 'string' || !Array.isArray(r.evidence) || !r.evidence.every((e) => isObject(e) && typeof e.t === 'string');
+
+function readLines(repo) {
+  const dir = deliveryDir(repo), lines = []; let malformed = 0;
+  for (const name of existsSync(dir) ? readdirSync(dir).filter((f) => /^links-.*\.jsonl$/.test(f)).sort() : []) {
+    for (const line of readFileSync(join(dir, name), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      let r = null; try { r = JSON.parse(line); } catch { /* counted below */ }
+      if (problem(r)) malformed++; else lines.push(r);
+    }
+  }
+  return { lines, malformed };
+}
+/** A step's lines as one: all evidence, the strongest kind of each commit, and the role and factory of the first capture that knew them. */
+function together(lines) {
+  const steps = new Map();
+  for (const r of [...lines].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
+    const s = steps.get(r.step) ?? { step: r.step, role: null, factory: null, factory_version: null, capture: r.capture, at: r.at, found: new Map() };
+    s.role ??= r.role ?? null; if (s.factory == null && r.factory != null) { s.factory = r.factory; s.factory_version = r.factory_version ?? null; }
+    for (const e of r.evidence) { const k = keyOf(e), had = s.found.get(k); if (!had || (RANK[e.kind] ?? 0) > (RANK[had.kind] ?? 0)) s.found.set(k, e); }
+    steps.set(r.step, s);
+  }
+  return steps;
+}
+const recordOf = ({ step, role = null, factory = null, factory_version = null, capture = 'hook', evidence }, now) => ({ v: VERSION, step, role, factory, factory_version, capture, at: nowIso(now), evidence });
+
+/** Appends what a stop of `rec.step` proved. Returns false, and writes nothing, when the file already says all of it. */
+export function appendLinks(repo, rec, { now = Date.now(), dryRun = false } = {}) {
+  const had = together(readLines(repo).lines.filter((l) => l.step === rec.step)).get(rec.step);
+  if (had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); })) return false;
+  if (dryRun) return true;
+  const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = `${JSON.stringify(recordOf(rec, now))}\n`;
+  withLock(repo, () => { mkdirSync(deliveryDir(repo), { recursive: true }); appendFileSync(file, line); });
+  return true;
+}
+
+/** `{steps: Map(step key → {step, role, factory, factory_version, capture, at, evidence}), malformed}`. A commit that several steps
+ * claim belongs to the one whose command shows its message or id; when that is not exactly one, it is unclear for those who
+ * claim it equally well, and nobody else's. */
+export function readLinks(repo) {
+  const { lines, malformed } = readLines(repo), steps = together(lines), claims = new Map();
+  const shows = (e) => e.how === 'id' || e.how === 'message';
+  for (const s of steps.values()) for (const e of s.found.values()) if (e.t === 'commit' && e.sha && e.kind !== 'unclear') claims.set(e.sha, [...(claims.get(e.sha) ?? []), { s, e }]);
+  const settled = new Map();
+  for (const [sha, all] of claims) if (all.length > 1) { const best = all.filter((x) => shows(x.e)), pool = best.length ? best : all; settled.set(sha, { holders: new Set(pool.map((x) => x.s)), alone: pool.length === 1 }); }
+  for (const s of steps.values()) {
+    let ev = [...s.found.values()]; delete s.found;
+    ev = ev.flatMap((e) => { const c = e.t === 'commit' && e.sha && e.kind !== 'unclear' ? settled.get(e.sha) : null; return !c ? [e] : !c.holders.has(s) ? [] : c.alone ? [e] : [{ ...e, kind: 'unclear' }]; });
+    // Without its folder a later stop only knows the branch; a commit an earlier one proved on it says more.
+    const proven = new Set(ev.filter((e) => e.t === 'commit' && e.sha).map((e) => e.branch));
+    s.evidence = ev.filter((e) => e.t !== 'commit' || e.sha || !proven.has(e.branch));
+  }
+  return { steps, malformed };
+}
