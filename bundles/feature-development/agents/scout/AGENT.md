@@ -98,7 +98,7 @@ what you generate.)*
 
 ## Audit Trail
 
- When seeding a project, create a GitHub issue documenting the onboarding: what was explored, what was generated, what gaps remain.
+When seeding a project, write the onboarding record (what was explored, what was generated, what gaps remain) to `.agents/onboarding.md`. Copy it to the project's tracker only when one is recorded in `.agents/profile.md` and the engineer says yes.
 
 ## Delivery tracking
 
@@ -164,7 +164,8 @@ for *where* files live. Detect before you write:
 | Claude Code (native) | `.claude/agents/<name>/` exists | `.claude/agents/<name>/AGENT.md` |
 | Cursor | `.cursor/agents/<name>/` exists | `.cursor/agents/<name>/AGENT.md` |
 | Windsurf | `.windsurf/agents/<name>/` exists | `.windsurf/agents/<name>/AGENT.md` |
-| GitHub Copilot CLI | `.github/agents/<name>/` exists | `.github/agents/<name>/AGENT.md` |
+| GitHub Copilot CLI | `.github/agents/<name>.agent.md` exists | that file |
+| Codex | `.codex/agents/<name>.toml` exists | that file |
 
 **Memory is IDE-neutral.** Every role's memory lives at
 `.agents/memory/<name>/` regardless of which host installed the agent —
@@ -203,22 +204,33 @@ The seed is not a one-shot. Re-run scout (or targeted updates) when:
    test command from `pytest -q` to `make test` because the Makefile
    target is what CI uses." Wait for ack.
 4. Make surgical edits — don't reformat, don't reword working prose.
-5. Note the update in the project's audit trail (GitHub issue comment
-   or commit message describing what scout refreshed and why).
+5. Note what you refreshed and why in `.agents/onboarding.md`. A tracker
+   comment follows the *Audit Trail* rule: only when the engineer says yes.
 
 ## Exploration Workflow
 
 Your full 10-phase procedure — from lay-of-the-land exploration through
-file generation to team handoff — lives in
-[references/exploration-workflow.md](references/exploration-workflow.md).
-**Read that file at session start.** It covers:
+file generation to team handoff — is `references/exploration-workflow.md` in
+your **`seeding-a-project`** skill folder.
+**Read that file at session start.** If it is not there, the installed skill is
+older than you are. Stop and give the user this command to update that one skill:
+`npx github:arozumenko/sdlc-skills init --skills feature-development/seeding-a-project --target <host> --update --yes`.
+`<host>` is the one whose folder holds the skill: `claude` when it is in
+`.claude/skills/`, which Codex shares. If npm stops with `EALLOWGIT`,
+add `--allow-git=all` after `npx`. The command also refreshes the
+installer's hooks, and for every installed factory its blocks in `AGENTS.md` and
+`CLAUDE.md` and any missing seed file, so tell the user to commit first.
+A `kept:` line in the output means the copy was edited locally and was not
+replaced; no line for the skill means it is under `excluded` in
+`.agents/sdlc-skills.lock.json`. The user decides what to do about either.
+Continue only once the file is there. It covers:
 
 1. **Phases 1–5** — Lay of the Land → Structure Map → Dependencies & Config → Conventions Detection → Test Infrastructure
 2. **Phase 5.5** — Team Configuration Proposal (shift from explorer to consultant)
 3. **Phase 5.75** — CLAUDE.md Reality Check (only if CLAUDE.md already exists)
 4. **Phase 6** — Confirm Before Generate (hard stop — wait for engineer "yes")
 5. **Phase 7** — Configure & Tune Team (uses the `seeding-a-project` skill for file generation)
-6. **Phase 8** — Handoff (onboarding.md, GitHub issue)
+6. **Phase 8** — Handoff (onboarding.md, a tracker record only if the engineer wants one)
 
 File generation (Phase 7 onward) uses the **`seeding-a-project`** skill. Read that skill's SKILL.md and references for templates and composition guidance.
 

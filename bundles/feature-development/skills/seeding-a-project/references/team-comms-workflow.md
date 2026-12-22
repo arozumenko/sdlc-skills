@@ -5,7 +5,7 @@
 - [6.5a — Detect the installed hosts](#65a--detect-the-installed-hosts)
 - [6.5b — Enumerate installed personas](#65b--enumerate-installed-personas)
 - [6.5c — Write `.agents/team-comms.md` from templates](#65c--write-agentsteam-commsmd-from-templates)
-- [6.5d — Declare Copilot subagent capability (Copilot only)](#65d--declare-copilot-subagent-capability-copilot-only)
+- [6.5d — Declare subagent capability](#65d--declare-subagent-capability)
 - [6.5e — Add the `team-comms.md` reference to agent "Project Context"](#65e--add-the-team-commsmd-reference-to-agent-project-context)
 - [6.5f — Idempotence](#65f--idempotence)
 
@@ -30,6 +30,7 @@ writes tailored content, every agent points at the same file.
 [ -d .github/agents ]   && have_copilot=1
 [ -d .cursor/agents ]   && have_cursor=1
 [ -d .windsurf/agents ] && have_windsurf=1
+[ -d .codex/agents ]    && have_codex=1
 ```
 
 A project can have more than one host — in that case, `team-comms.md`
@@ -40,8 +41,13 @@ contains one section per host.
 ## 6.5b — Enumerate installed personas
 
 List each detected host's agent directory (`.claude/agents/`,
-`.github/agents/`, etc.) and read each entry's `AGENT.md` YAML frontmatter
-for `name` and `description`. Only list personas actually present.
+`.github/agents/`, etc.) and read each entry's `name` and `description`: from
+the YAML frontmatter of `<name>/AGENT.md`, or of `<name>.agent.md` on Copilot;
+from the keys of `<name>.toml` on Codex. Only list personas actually present.
+
+The folder or file name is the role id: use it for `.agents/memory/<role>/` and
+to check whether a role is installed. The `name` inside the file is what you
+call it by; on Codex it has underscores (`test-runner.toml` → `test_runner`).
 
 ---
 
@@ -61,15 +67,27 @@ This header is non-negotiable — it marks the file as scout-owned so that
 future seeds know it is safe to overwrite, and so human readers don't
 hand-edit content that will be clobbered.
 
+**Codex, Cursor and Windsurf have no template.** Take the Claude Code one and
+keep its structure. In the roster, replace the `subagent_type` column and the
+line below the table with the name this host calls each role by (6.5b). Replace
+the setup and hand-off sections with what the host's current docs say about
+calling another agent. If you cannot confirm
+the syntax, write that in the file and in your report; never leave Claude's
+`Agent(...)` syntax in another host's section.
+
 Multi-host projects (e.g. both Claude Code and Copilot installed)
 concatenate the matching host templates into a single file, with a one-line
 note at the top telling each runtime which section applies.
 
 ---
 
-## 6.5d — Declare Copilot subagent capability (Copilot only)
+## 6.5d — Declare subagent capability
 
-This sub-step only runs when `have_copilot=1`.
+**Codex, Cursor, Windsurf:** check the current custom-agent docs for each one
+installed and apply the equivalent declaration. If none is documented, note the
+gap in your scout report.
+
+**Copilot** (the rest of this step, only when `have_copilot=1`).
 
 GitHub Copilot requires every agent that spawns subagents to declare the
 capability in its YAML frontmatter. For each installed Copilot agent file
@@ -98,10 +116,6 @@ ignores these fields if present. Safe to leave them in a shared file.
 renders as user-clickable buttons for post-run navigation. The `agent`
 tool is for programmatic mid-run delegation. Scout wires the `agent` tool;
 `handoffs:` is out of scope for this step.
-
-If `have_cursor=1` or `have_windsurf=1`, check the current custom-agent
-docs for those hosts and apply the equivalent capability declaration. If
-no declaration is documented, note the gap in your scout report.
 
 ---
 

@@ -144,6 +144,13 @@ value or `ASK`:
 - **If scout is running non-interactively** (no stdin / batch mode)
   and the value is `ASK`, scout writes `Unconfirmed` and continues.
   The operator fills the gap later by editing `profile.md`.
+- **Re-seed stomp protection.** On a re-seed, an existing
+  non-`Unconfirmed` value in `.agents/profile.md` counts as a
+  pre-filled answer — never downgrade a hand-filled field back to
+  `Unconfirmed`. If scout's fresh evidence disagrees, surface the
+  delta and ask (interactive), or keep the existing value and note
+  the discrepancy in the Step 0.7 report (non-interactive).
+  `profile.md` is the one file operators are told to hand-edit.
 
 ### Fields scout captures
 

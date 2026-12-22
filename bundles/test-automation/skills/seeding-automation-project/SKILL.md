@@ -47,7 +47,8 @@ tickets for defects (where, what style)? post status / progress to a tracker? �
 recorded in `.agents/test-automation.yaml` § `tms`, `.agents/profile.md` § Bug
 filing / § Status reporting, and `.agents/workflow.md`, so the pipeline knows
 which writes are part of this project's workflow. Seeding itself **never creates a
-ticket, updates a TMS execution, or posts a comment** — probing a TMS / tracker to
+ticket, updates a TMS execution, or posts a comment** (except the onboarding
+copy, when the engineer says yes) — probing a TMS / tracker to
 detect the adapter is strictly **read-only**, whether run by scout or by
 `test-automation-lead` self-orienting inline. Seeding decides the policy; the
 pipeline executes it.
@@ -66,6 +67,8 @@ API base. Everything else can be filled in later.
 
 Each major step has a focused reference file:
 
+- **[references/exploration-workflow.md](references/exploration-workflow.md)** —
+  scout's full 10-phase procedure, from first look to handoff
 - **[references/scout-survey.md](references/scout-survey.md)** —
   full Step 0.5 (PR sampling) + Step 0.7 (project-systems capture)
   procedure

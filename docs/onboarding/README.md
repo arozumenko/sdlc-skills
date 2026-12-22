@@ -4,7 +4,7 @@ Each sdlc-skills **team factory** has a deep, scenario-based adoption guide that
 takes you from "I want this team in my repo" to "the team is shipping." Pick
 yours below. For the catalog, install paths, and architecture, see the root
 [README.md](../../README.md); for how factories are defined, see
-[`factories/SPEC.md`](../../factories/SPEC.md).
+[`bundles/SPEC.md`](../../bundles/SPEC.md).
 
 ## Pick your team
 
@@ -32,12 +32,13 @@ Every guide builds on the same machinery; learn it once here.
 - **The npx installer** is the happy path: `npx github:arozumenko/sdlc-skills
   init --factory <id>`. It copies agents into your host's native form, fetches
   each agent's declared skills (monorepo + external), wires the context hooks,
-  and splices team conventions into `AGENTS.md` / `CLAUDE.md`. Factory installs
-  currently target **Claude Code**; other hosts use the manual `--agents` form
-  with `--target`. Full flag reference: [README.md](../../README.md).
+  and splices team conventions into `AGENTS.md` / `CLAUDE.md`. `--target <host>`
+  picks Claude Code, Cursor, Windsurf, Copilot or Codex; which context hooks come
+  with it differs per host. Full flag reference: [README.md](../../README.md).
 
 - **Onboarding seeds `.agents/`.** `feature-development` and `test-automation`
-  use **scout** + the `seeding-a-project` skill to write `AGENTS.md` and the
+  use **scout** with its seeding skill (`seeding-a-project` and
+  `seeding-automation-project`) to write `AGENTS.md` and the
   `.agents/` content docs (architecture, testing, workflow, profile,
   team-comms). `manual-qa` has no scout — **app-profiler** writes
   `.agents/manual-qa/app_profile.md` instead; `product-management` also has no

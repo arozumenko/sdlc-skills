@@ -41,6 +41,8 @@ Not every project needs all files. Skip what's not relevant.
 
 Each major step has a focused reference file:
 
+- **[references/exploration-workflow.md](references/exploration-workflow.md)** —
+  scout's full 10-phase procedure, from first look to handoff
 - **[references/scout-survey.md](references/scout-survey.md)** —
   full Step 0.5 (PR sampling) + Step 0.7 (project-systems capture)
   procedure
