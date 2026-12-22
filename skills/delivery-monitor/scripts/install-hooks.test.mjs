@@ -48,7 +48,7 @@ test('installClaude: marked entry, foreign entries and later user edits preserve
   assert.match(installClaude(repo, REL, { local: true }), /settings\.local\.json$/);
 });
 
-test('installIgnoreBlocks: root block replaced in place beside other owners; inner block created when the telemetry dir exists; remove strips ours only', () => {
+test('installIgnoreBlocks: root block replaced in place beside other owners; inner block created when the telemetry dir exists', () => {
   const repo = tmp();
   writeFileSync(join(repo, '.gitignore'), 'node_modules/\n# >>> tokenomics (managed)\n.agents/telemetry/automation/live/\n# <<< tokenomics\n');
   let r = installIgnoreBlocks(repo, {}); assert.equal(r.inner, 'skipped (no .agents/telemetry)');
@@ -56,8 +56,49 @@ test('installIgnoreBlocks: root block replaced in place beside other owners; inn
   installIgnoreBlocks(repo, {}); assert.equal((readFileSync(join(repo, '.gitignore'), 'utf8').match(/delivery-monitor \(managed\)/g) || []).length, 1);
   mkdirSync(join(repo, '.agents', 'telemetry'), { recursive: true });
   r = installIgnoreBlocks(repo, {}); assert.equal(r.inner, 'installed'); assert.match(readFileSync(join(repo, '.agents', 'telemetry', '.gitignore'), 'utf8'), /\/delivery\/reports\//, 'created even though no inner .gitignore existed');
-  installIgnoreBlocks(repo, { remove: true }); gi = readFileSync(join(repo, '.gitignore'), 'utf8');
-  assert.ok(!/delivery-monitor/.test(gi)); assert.match(gi, /node_modules/); assert.match(gi, /tokenomics/); assert.ok(!/delivery/.test(readFileSync(join(repo, '.agents', 'telemetry', '.gitignore'), 'utf8')));
+  assert.match(gi, /node_modules/);
+});
+
+const RECORDS = '.agents/telemetry/delivery';
+const ignored = (repo, name, dir = repo, base = RECORDS) => { try { g(dir, 'check-ignore', '-q', '--no-index', '--', `${base}/${name}`); return true; } catch { return false; } };
+const COMMITTABLE = ['events-t.jsonl', 'history-t.jsonl', 'runs/x.json', 'profile.json', 'calibration.json'];
+test('a new install ignores the step and diagnostic files, and keeps events, plans and calibration committable', () => {
+  const repo = tmp(); installIgnoreBlocks(repo);
+  for (const f of ['dispatches-t.jsonl', 'diagnostics-t.jsonl']) assert.ok(ignored(repo, f), f);
+  for (const f of COMMITTABLE) assert.ok(!ignored(repo, f), f);
+});
+
+test('a telemetry repository that another tool stages whole does not get the step files, also after --remove', () => {
+  const repo = tmp(), tel = join(repo, '.agents', 'telemetry'), dir = join(tel, 'delivery');
+  mkdirSync(dir, { recursive: true }); g(tel, 'init', '-q');
+  installIgnoreBlocks(repo);
+  runScript(['--remove', '--repo', repo], { cwd: repo, env: isolated(repo) });
+  for (const f of ['dispatches-t.jsonl', 'diagnostics-t.jsonl', 'events-t.jsonl']) writeFileSync(join(dir, f), '{}\n');
+  g(tel, 'add', '-A');
+  assert.deepEqual(g(tel, 'ls-files', 'delivery').split('\n'), ['delivery/.gitignore', 'delivery/events-t.jsonl']);
+});
+
+test('an install from before the choice existed keeps committing its step files, through updates', () => {
+  const repo = tmp();
+  writeFileSync(join(repo, '.gitignore'), '# >>> delivery-monitor (managed) — transients only; plans/events/calibration stay COMMITTED\n.agents/telemetry/delivery/reports/\n# <<< delivery-monitor\n');
+  for (let i = 0; i < 2; i++) { installIgnoreBlocks(repo); assert.ok(!ignored(repo, 'dispatches-t.jsonl')); assert.ok(ignored(repo, 'reports/x.html')); }
+});
+
+test('step files that are already tracked stay shared when the ignore block is missing', () => {
+  const repo = tmp(), dir = join(repo, RECORDS);
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'dispatches-t.jsonl'), '{}\n'); g(repo, 'add', '-A');
+  installIgnoreBlocks(repo);
+  assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+});
+
+test('--records shared and --records local switch the choice, wire nothing, and later installs keep it', () => {
+  const repo = stubHooks(tmp()), cli = (...a) => runScript([...a, '--repo', repo], { cwd: repo, env: isolated(repo) });
+  assert.equal(cli('--records', 'shared').code, 0); assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+  assert.equal(existsSync(join(repo, '.claude', 'settings.json')), false);
+  assert.equal(cli().code, 0); assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+  assert.equal(cli('--records', 'local').code, 0); assert.ok(ignored(repo, 'dispatches-t.jsonl'));
+  assert.equal(cli('--records', 'maybe').code, 2);
+  assert.match(cli('--doctor').out, /step records: local/);
 });
 
 test('installer and doctor use the same main owner from a linked worktree', () => {

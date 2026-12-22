@@ -54,6 +54,10 @@ writes into it and leaves its index, branch and remote alone. `tokenomics`, when
 pushes that whole folder. `delivery.mjs doctor` and `install-hooks.mjs --doctor` report the form in use
 (`telemetry: submodule` or `telemetry: plain-dir`). `--remove` unwires the hooks without touching ledger data.
 
+On a new install, git ignores the step and diagnostic files (`dispatches-*.jsonl`, `diagnostics-*.jsonl`); plans, events
+and calibration stay committable, because a teammate needs them to see what is done. `install-hooks.mjs --records shared`
+commits the step files too, `--records local` stops that for new files. An older install keeps committing them.
+
 ## Roster
 
 `plan register` snapshots which installed agents are eligible to attribute dispatches to this
