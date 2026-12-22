@@ -62,7 +62,7 @@ GitLab-only projects, stay with `issue-tracking`.
 
 **Delivery tracking.** Delivery tracking is on when `.claude/settings.json` or
 `.claude/settings.local.json` has hook entries marked `_delivery`; without Claude
-Code, when `.agents/telemetry/delivery/plans/` holds a plan. When it is not
+Code, when `.agents/telemetry/delivery/plans/` of the main checkout holds a plan. When it is not
 on, skip every `delivery.mjs` command in this file.
 
 If `.agents/telemetry/delivery/plans/` has an open run, bind this session

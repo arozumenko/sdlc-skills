@@ -54,6 +54,17 @@ export function underCurrentIds(run, observations) {
   return withoutRenameCancellations(run, observations).map((o) => {
     const id = o.plan === run.run && o.item_id != null && !staysWithId(o) ? idNow(o.item_id) : o.item_id;
     if (id === o.item_id) return o;
-    return { ...o, item_id: id, ref: refOf.get(id), transition_id: o.transition_id.startsWith(`${o.item_id}/`) ? id + o.transition_id.slice(o.item_id.length) : o.transition_id };
+    // Each id of a task has its own creation; the two do not compete, and the task was created at the first.
+    const own = o.event !== 'created' && o.transition_id.startsWith(`${o.item_id}/`);
+    const moved = { ...o, item_id: id, ref: refOf.get(id), transition_id: own ? id + o.transition_id.slice(o.item_id.length) : o.transition_id };
+    if (o._at) Object.defineProperty(moved, '_at', { value: o._at, enumerable: false }); // where it was read from
+    return moved;
   });
+}
+
+/** What `resolveObservations` returned, with every run's records under current ids. Applied before a reader chooses between
+ * competing records, so two about one task compete also when a rename lies between them. */
+export function resolvedUnderCurrentIds(resolved, runs) {
+  const move = (list) => runs.reduce((all, run) => underCurrentIds(run, all), list);
+  return { ...resolved, active: move(resolved.active), conflicts: resolved.conflicts.map((c) => ({ ...c, variants: move(c.variants ?? []) })) };
 }

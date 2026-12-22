@@ -9,7 +9,7 @@ import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
-import { composeRenames, reusedId, underCurrentIds } from './lib/renames.mjs';
+import { composeRenames, itemMapper, reusedId, underCurrentIds } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
@@ -376,7 +376,7 @@ function conflictingRecord(activeList, rec, history) {
 
 function cmdEvent(repo, p, io, now) {
   const run = resolveRun(repo, p.flags.plan);
-  const active = underCurrentIds(run, resolveObservations(repo).active);
+  const recorded = resolveObservations(repo).active, active = underCurrentIds(run, recorded), idNow = itemMapper(run);
   // F10.1: a batch must validate each row against history including rows appended earlier in the
   // SAME batch, not just the pre-batch ledger snapshot. Accumulate per-item history as rows succeed.
   const historyByItem = new Map();
@@ -391,6 +391,9 @@ function cmdEvent(repo, p, io, now) {
     // Without --id a defect event's retry token is its defect id, so the same command twice is the same observation.
     if (defectEv) token ??= defectMeta(ev, f).defect;
     let rec = buildEvent(repo, run, item, ev, f, token, now);
+    // The same record made before a rename: a correction or a retraction has to name it as it was written.
+    const before = recorded.find((o) => o.plan === run.run && o.source === 'cli' && o.source_record_id === token && o.event === ev && o.item_id !== item.item_id && idNow(o.item_id) === item.item_id);
+    if (before) rec = buildEvent(repo, run, { ...item, item_id: before.item_id, ref: before.ref }, ev, f, token, now);
     // A defect retried without --at/--sha keeps the clock it was first recorded with (not "now" again), so the retry SKIPs.
     if (defectEv && !f.at && !f.sha) { const prior = seenActive.find((o) => o.observation_id === rec.observation_id); if (prior) rec = buildEvent(repo, run, item, ev, { ...f, at: prior.at }, token, now); }
     // A consumer project, 2026-10-08: an infra task landed no commit, so `done --sha <main HEAD>` stamped it with an unrelated earlier
@@ -408,7 +411,7 @@ function cmdEvent(repo, p, io, now) {
       const why = validateTransition(historyFor(item), ev) ?? (defectEv ? validateDefectPair(seenActive, item, rec) : null);
       if (why) throw cliError('INVALID-TRANSITION', `${ref}: ${why}`);
       // A defect id names one occurrence on the item across every episode, so reopen episodes do not separate two of them.
-      const conflict = conflictingRecord(seenActive, rec, defectEv ? [] : historyFor(item));
+      const conflict = conflictingRecord(seenActive, underCurrentIds(run, [rec])[0] ?? rec, defectEv ? [] : historyFor(item));
       if (conflict) throw cliError('CONFLICT', `${ref} ${ev}: an equal-priority record disagrees (${conflict.observation_id} rev ${conflict.revision}); record a correction with --revision or retract it`);
     }
     const res = appendObservation(repo, rec, { now });
@@ -416,7 +419,7 @@ function cmdEvent(repo, p, io, now) {
     // input file lists them out of chronological order (historyFor returns the live array reference,
     // so sorting in place keeps every later lookup for this item consistent).
     if (res.result === 'EVENT' && TERMINAL_HISTORY_EVENTS.includes(ev)) { const h = historyFor(item); h.push({ event: ev, at: rec.at }); h.sort((a, b) => a.at.localeCompare(b.at)); }
-    if (res.result === 'EVENT') seenActive.push(rec);
+    if (res.result === 'EVENT') seenActive.push(...underCurrentIds(run, [rec]));
     out(io, `${res.result} ${res.observation_id} ${rec.at}`);
     return res;
   };

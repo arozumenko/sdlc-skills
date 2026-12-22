@@ -5,7 +5,7 @@ import { loadRunsChecked } from './attribution.mjs';
 import { appendObservation, makeObservation, resolveObservations, validateEstimate } from './events.mjs';
 import { loadPricesChecked } from './cost.mjs';
 import { deliveryDir, nowIso, profilePath } from './paths.mjs';
-import { itemMapper } from './renames.mjs';
+import { itemMapper, resolvedUnderCurrentIds } from './renames.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { selectOccurrences } from './timeline.mjs';
 
@@ -103,7 +103,7 @@ export function budgetSummary(repo, { tc = null, runs = null, resolved = null } 
   runs ??= loadRunsChecked(repo).runs; resolved ??= resolveObservations(repo); tc ??= taskCosts(repo, { resolved });
   const open = runs.filter(r => r.status === 'open'), plans = Object.fromEntries(open.map(r => [r.run, { budget_exceeded: 0, budget_stopped: 0, coverage: coverage() }]));
   const known = new Set(open.flatMap(r => r.items.filter(budgetedItem).map(i => taskKey(r.run, i.item_id))));
-  const { occurrences } = selectOccurrences(resolved.active, resolved.conflicts);
+  const current = resolvedUnderCurrentIds(resolved, runs), { occurrences } = selectOccurrences(current.active, current.conflicts);
   for (const r of open) {
     const seen = new Set();
     for (const o of occurrences.filter(o => o.plan === r.run && BUDGET_EVENTS.includes(o.event))) {

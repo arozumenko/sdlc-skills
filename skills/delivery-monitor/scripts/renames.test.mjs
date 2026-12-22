@@ -136,3 +136,20 @@ test('a task that left the plan stays cancelled', async (t) => {
   const p = await project(t); await p.register('A', null, ['X']); await p.register('X');
   assert.equal((await p.row('A')).state, 'cancelled');
 });
+const record = (p, name, o) => writeFileSync(join(deliveryDir(p.repo), `events-${name}.jsonl`), `${JSON.stringify(makeObservation({ plan: RUN, level: 'task', user: null, basis: 'observed', meta: { version: 1 }, ...o }, { now: NOW }))}\n`);
+test('a better source wins also when it was recorded under the new id', async (t) => {
+  const p = await project(t); await p.register('A');
+  record(p, 'git', { item_id: id('A'), ref: 'A', host: 'git', source: 'git', source_record_id: 'g1', event: 'done', at: '2026-11-03T09:00:00.000Z', transition_id: `${id('A')}/done/episode-1` });
+  await p.register('B', 'A'); record(p, 'cli2', { item_id: id('B'), ref: 'B', host: 'cli', source: 'cli', source_record_id: 'c1', event: 'done', at: DONE, transition_id: `${id('B')}/done/episode-1` });
+  assert.equal((await p.row('B')).done_at, DONE);
+});
+test('done recorded before a rename can be corrected and withdrawn under the new id', async (t) => {
+  const p = await project(t), later = '2026-11-03T12:00:00.000Z'; await p.register('A'); await p.cli(['event', 'A', 'done', '--id', 'd1', '--at', DONE]); await p.register('B', 'A');
+  await p.cli(['event', 'B', 'done', '--id', 'd1', '--at', later, '--revision', '1']); assert.equal((await p.row('B')).done_at, later);
+  await p.cli(['event', 'B', 'done', '--id', 'd1', '--at', later, '--revision', '2', '--status', 'retracted']); assert.equal((await p.row('B')).state, 'planned');
+});
+test('a cancellation by hand counts beside the one an older version wrote for a rename', async (t) => {
+  const p = await project(t); await p.register('A'); await p.register('B', 'A');
+  record(p, 'old', { item_id: id('A'), ref: 'A', host: 'cli', source: 'cli', source_record_id: 'reg-2', event: 'cancelled', raw: 'removed-from-plan', at: new Date(RECUT + 120_000).toISOString(), transition_id: `${id('A')}/cancelled/episode-1` });
+  await p.register('A', 'B'); await p.cli(['event', 'A', 'cancelled', '--id', 'x1', '--at', '2026-11-05T10:00:00Z']); assert.equal((await p.row('A')).state, 'cancelled');
+});

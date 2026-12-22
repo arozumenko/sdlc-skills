@@ -406,7 +406,7 @@ describe("delivery tracking default", { concurrency: true }, () => {
   test("a Codex-only install in a linked worktree says that the main checkout's ignore lines are missing", async () => {
     const { main, wt } = linked();
     assert.match(await init(wt, "--factory", "feature-development", "--target", "codex"), /git may pick up its step records.+run .+--ignore-only.+main checkout/s);
-    assert.equal(existsSync(join(main, ".gitignore")), false);
+    assert.equal(git(main, "status", "--porcelain"), "");
   });
 
   test("an install with --no-delivery-tracking fails when the hooks could not be removed", async () => {

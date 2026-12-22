@@ -14,7 +14,7 @@ import { git } from './git.mjs';
 import { readCalibration, classOf } from './calibrate.mjs';
 import { computeMetrics, estimateBands, planCost, plannerSizeBands, toHours, usableCost, validBounds } from './metrics.mjs';
 import { cliError, decodeSegment, deliveryDir, nowIso, plansDir, profilePath, resolveOwnerRepo, sha256, isInputError } from './paths.mjs';
-import { itemMapper, staysWithId } from './renames.mjs';
+import { itemMapper, resolvedUnderCurrentIds, staysWithId } from './renames.mjs';
 import { costView, mappedOccurrences, taskCosts } from './task-costs.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './budget.mjs';
 import { SPEND_SCOPE, TASK_COST_SCOPE } from './spend.mjs';
@@ -160,7 +160,7 @@ export function assemble(repo, { plans = null, since = null, until = null, cutof
 
   const { profile, sha256: profileSha, source: profileSource } = loadProfile(repo);
   const res = resolveObservations(repo);
-  const { occurrences, conflicts } = selectOccurrences(res.active, res.conflicts);
+  const current = resolvedUnderCurrentIds(res, allRunFiles.filter((f) => f.rec).map((f) => f.rec)), { occurrences, conflicts } = selectOccurrences(current.active, current.conflicts);
 
   const unregistered = occurrences.filter((o) => !known.has(o.plan) || (o.item_id != null && !isKnown(o.plan, o.item_id))).length;
   if (!occurrences.some((o) => runs.some((r) => r.run === o.plan) && o.at < end)) throw cliError('NO-EVENTS', `no observations before ${end} for ${runs.map((r) => r.run).join(',')}`);

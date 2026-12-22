@@ -284,7 +284,7 @@ One sentence: what this task produces.
 
 **Delivery-plan block (delivery-monitor).** Delivery tracking is on when `.claude/settings.json` or
 `.claude/settings.local.json` has hook entries marked `_delivery`; without Claude
-Code, when `.agents/telemetry/delivery/plans/` holds a plan. When it is not
+Code, when `.agents/telemetry/delivery/plans/` of the main checkout holds a plan. When it is not
 on, skip the block and its registration. The decomposition document also carries
 one fenced ```` ```json delivery-plan ```` block — the machine-readable
 plan the `delivery-monitor` skill registers (template:
