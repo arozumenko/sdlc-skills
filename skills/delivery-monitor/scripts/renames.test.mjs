@@ -124,3 +124,15 @@ test('a report that ends before a rename keeps the estimate of that time', async
   await p.register('B', 'A', [], estimate);
   assert.deepEqual(await before(), was);
 });
+test('a cancellation an older version wrote for a rename does not hit the task when it is renamed back', async (t) => {
+  const p = await project(t); await p.register('A'); await p.register('B', 'A');
+  const old = makeObservation({ plan: RUN, item_id: id('A'), ref: 'A', level: 'task', user: null, basis: 'observed', host: 'cli', source: 'cli', source_record_id: 'reg-2', event: 'cancelled', raw: 'removed-from-plan', at: new Date(RECUT + 120_000).toISOString(), transition_id: `${id('A')}/cancelled/episode-1`, meta: { version: 2 } }, { now: NOW });
+  writeFileSync(join(deliveryDir(p.repo), 'events-old.jsonl'), `${JSON.stringify(old)}\n`);
+  const at = new Date(RECUT + 150_000).toISOString(), doneAt = new Date(RECUT + 170_000).toISOString();
+  p.work('B', { at, end: new Date(RECUT + 160_000).toISOString(), doneAt }); await p.register('A', 'B');
+  assert.deepEqual(await p.row('A'), { state: 'done', done_at: doneAt, cost_usd: USD });
+});
+test('a task that left the plan stays cancelled', async (t) => {
+  const p = await project(t); await p.register('A', null, ['X']); await p.register('X');
+  assert.equal((await p.row('A')).state, 'cancelled');
+});

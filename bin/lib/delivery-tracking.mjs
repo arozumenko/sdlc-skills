@@ -30,13 +30,13 @@ export function decideTracking({ asked, lock, lockUnreadable, wired, hadMonitor,
  * cannot be parsed counts: its hooks come back once it is repaired, so "off" has to report it. */
 function wiredFiles(claudeDir) {
   return SETTINGS.filter((name) => {
-    let text = "";
+    let text = null;
     try {
       text = readFileSync(join(claudeDir, name), "utf8");
       const hooks = JSON.parse(text).hooks || {};
       return Object.values(hooks).some((list) => Array.isArray(list) && list.some((e) => e && e._delivery));
     } catch (e) {
-      return e.code !== "ENOENT" && (text === "" || text.includes('"_delivery"'));
+      return e.code !== "ENOENT" && (text == null || text.includes('"_delivery"'));
     }
   });
 }

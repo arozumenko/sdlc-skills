@@ -3422,8 +3422,8 @@ function runDeliveryTracking([value, ...rest]) {
   });
   if (lockUnreadable) console.error(`  ! ${LOCK_FILE} cannot be read, so the choice was not recorded; repair or delete the file and run this again.`);
   else if (lock && prevLock) writeLock(CWD, { ...prevLock, delivery_tracking: lock });
-  // A project installed before the lock existed: remember the choice, and claim nothing about what installed it.
-  else if (lock && (before.hadMonitor || before.wiredIn.length)) writeLock(CWD, mergeLock(null, { package: null, installed_at: null, targets: ["claude"], delivery_tracking: lock }));
+  // No lock yet: remember the choice, and claim nothing about what is installed.
+  else if (lock) writeLock(CWD, mergeLock(null, { package: null, installed_at: null, targets: ["claude"], delivery_tracking: lock }));
   if (!ok) process.exitCode = 1;
 }
 

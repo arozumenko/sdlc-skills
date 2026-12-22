@@ -8,7 +8,7 @@ import { attributeSpend, loadRunsChecked, rejectedQualifiers, runsInScope } from
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
-import { itemMapper, staysWithId } from './renames.mjs';
+import { itemMapper, staysWithId, withoutRenameCancellations } from './renames.mjs';
 import { cliError, isInputError } from './paths.mjs';
 import { spendReport } from './spend.mjs';
 import { carriesCrossing, costTimeline, markCostGap } from './timeline.mjs';
@@ -127,7 +127,7 @@ export function taskCosts(repo, { resolved = resolveObservations(repo), enriched
  * dispatch with no item: it says which tasks miss part of their cost. */
 export function mappedOccurrences(run, occurrences) {
   const known = new Set(run.items.map((i) => i.item_id)), idNow = itemMapper(run);
-  const mine = occurrences.filter((o) => o.plan === run.run).map((o) => {
+  const mine = withoutRenameCancellations(run, occurrences.filter((o) => o.plan === run.run)).map((o) => {
     const to = o.item_id != null && !staysWithId(o) ? idNow(o.item_id) : o.item_id, r = to !== o.item_id ? { ...o, item_id: to } : o;
     return carriesCrossing(r) && Array.isArray(r.meta.agent.crossed) ? { ...r, meta: { ...r.meta, agent: { ...r.meta.agent, crossed: r.meta.agent.crossed.map(idNow) } } } : r;
   });

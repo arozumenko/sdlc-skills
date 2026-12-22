@@ -34,7 +34,7 @@ import { cliError, deliveryDir, profilePath, resolveOwnerRepo, sha256 } from './
 import { PR_LIMIT, readMergedPrs, resolvePr } from './pr-backfill.mjs';
 import { validRoster } from './roster.mjs';
 import { spendReport } from './spend.mjs';
-import { itemMapper } from './renames.mjs';
+import { itemMapper, underCurrentIds } from './renames.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { coverage } from './transcript-backfill.mjs';
 
@@ -114,7 +114,8 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
   const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
   const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
   const launches = new Map();
-  for (const o of resolved.active) { const tool = launchToolOf(o); if (tool) launches.set(tool, o); }
+  const now = new Map(runs.map((r) => [r.run, underCurrentIds(r, resolved.active.filter((o) => o.plan === r.run && launchToolOf(o)))]));
+  for (const o of [...resolved.active.filter((x) => launchToolOf(x) && !now.has(x.plan)), ...[...now.values()].flat()]) launches.set(launchToolOf(o), o);
   const owner = (key, s) => {
     const kind = stepKind(key), out = { plan: null, item: null, items: [], factory: false };
     if (kind === 'sub-agent') {

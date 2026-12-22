@@ -202,6 +202,18 @@ test('a launch-linked Codex run on the PR task puts the PR in A and is a factory
   assert.equal(s.plan, R); assert.equal(s.item, 'T1'); assert.equal(s.limit.kind, 'default-dispatch');
 });
 
+test('a renamed task keeps its Codex run and its PR', (t) => {
+  const f = fixture(t);
+  recordLaunch(f.repo, { run: f.run, item: f.run.items.find((i) => i.ref === 'T1'), session: 's', toolUseId: 'toolu_1', cwd: f.repo, now: Date.parse(T) });
+  codexStep(f, { thread: 'th1', tool: 'toolu_1', at: later(T, 30_000) });
+  done(f, 'T1', { sha: 'c0ffee'.padEnd(40, '0') });
+  const renamed = { ...f.run, budget_item_map: { [id('T1')]: id('T9') }, items: f.run.items.map((i) => (i.ref === 'T1' ? { ...i, item_id: id('T9'), ref: 'T9' } : i)) };
+  saveRun(f.repo, renamed);
+  const doc = f.assess({ prs: [pr(1, 'some/other', { sha: 'c0ffee'.padEnd(40, '0') })] });
+  assert.equal(doc.rows.R9.denominator, 1); assert.equal(doc.rows.R9.numerator, 1);
+  assert.equal(doc.steps.find((x) => x.kind === 'codex').item, 'T9');
+});
+
 test('gh unavailable → R1 and R9 "no data"', (t) => {
   const f = fixture(t);
   subagent(f, { agent: 'a1', ref: 'T1' });

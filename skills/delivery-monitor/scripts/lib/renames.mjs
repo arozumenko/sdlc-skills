@@ -40,10 +40,18 @@ export function itemMapper(run, items = run.items) {
  * versions wrote a cancellation for the earlier id of every renamed task. A cancellation by hand is about the task and moves. */
 export const staysWithId = (o) => o.event === 'estimated' || (o.event === 'cancelled' && o.raw === 'removed-from-plan');
 
+/** The cancellations an older version wrote for a rename, when the task has its earlier id again: the plan has the item, and
+ * nothing ever put it back. A task that did leave the plan is marked so there, or was reopened. */
+export function withoutRenameCancellations(run, observations) {
+  const live = new Set(run.items.filter((i) => !i.cancelled).map((i) => i.item_id));
+  const reopened = new Set(observations.filter((o) => o.event === 'reopened').map((o) => o.item_id));
+  return observations.filter((o) => !(o.plan === run.run && o.event === 'cancelled' && staysWithId(o) && live.has(o.item_id) && !reopened.has(o.item_id)));
+}
+
 /** `observations` as if every one of `run` had been recorded under the id its task has now. */
 export function underCurrentIds(run, observations) {
   const idNow = itemMapper(run), refOf = new Map(run.items.map((i) => [i.item_id, i.ref]));
-  return observations.map((o) => {
+  return withoutRenameCancellations(run, observations).map((o) => {
     const id = o.plan === run.run && o.item_id != null && !staysWithId(o) ? idNow(o.item_id) : o.item_id;
     if (id === o.item_id) return o;
     return { ...o, item_id: id, ref: refOf.get(id), transition_id: o.transition_id.startsWith(`${o.item_id}/`) ? id + o.transition_id.slice(o.item_id.length) : o.transition_id };

@@ -235,6 +235,23 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.doesNotMatch(readFileSync(join(cwd, ".claude", "settings.local.json"), "utf8"), /_delivery/);
   });
 
+  test("an empty settings file has no hooks in it", async () => {
+    const cwd = project();
+    mkdirSync(join(cwd, ".claude"));
+    writeFileSync(join(cwd, ".claude", "settings.local.json"), "");
+    await init(cwd, "--factory", "test-automation");
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "n/a");
+  });
+
+  test("off is remembered in a project that has nothing installed yet", async () => {
+    const cwd = project();
+    await tracking(cwd, "off");
+    await init(cwd, "--factory", "feature-development");
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "off");
+  });
+
   test("off fails when a settings file cannot be read, since hooks may still be in it", async () => {
     const cwd = project();
     await init(cwd, "--factory", "feature-development");
