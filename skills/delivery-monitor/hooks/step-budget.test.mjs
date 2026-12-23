@@ -125,8 +125,10 @@ test('a planned task whose plan file cannot be read at the stop is not compared 
     const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12);
     writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), damage); assert.equal(context(pre(f, a.call)), undefined, damage); stop(f, a); assert.deepEqual(notices(f), [], damage);
   }
-  const gone = project(t, { plan: true }), g = agent(gone, 'g1', { text: 'Build T' }); g.spend(12); rmSync(join(gone.d, 'plans', readdirSync(join(gone.d, 'plans'))[0]));
-  assert.equal(context(pre(gone, g.call)), undefined, 'no plan file'); stop(gone, g); assert.deepEqual([notices(gone), kinds(gone)], [[], ['notice-failed']]);
+  for (const [what, damage] of [['no plan file', (f) => rmSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]))], ['a binding cut short', (f) => writeFileSync(sessionPath(f.repo, 'claude', 's'), '{"cut')]]) {
+    const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12); damage(f);
+    assert.equal(context(pre(f, a.call)), undefined, what); stop(f, a); assert.deepEqual([notices(f), kinds(f)], [[], ['notice-failed']], what);
+  }
   const f = project(t, { plan: true }), b = agent(f, 'b1', { session: 'free' }); b.spend(12); writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), '{}'); stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
 });
 test('the main session: a replaced transcript is not counted twice', (t) => {
@@ -136,8 +138,7 @@ test('the main session: a replaced transcript is not counted twice', (t) => {
 });
 test('a damaged notice does not swallow a good one', (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a);
-  put(join(f.d, '.pending-notice-0.json'), { id: 'run:zz', kind: 'run', session: 's', at: '2026-12-23T00:00:00Z', cost_usd: null, limit_usd: 10 });
-  put(join(f.d, '.pending-notice-1.json'), { id: 'task:x', kind: 'task', session: 's', at: '2026-12-23T00:00:00Z', run: 'c/r', ref: 'T', cost_usd: 4, limit_usd: 3, high_usd: '3' }); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
+  put(join(f.d, '.pending-notice-0.json'), '{"v":1,"cut'); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
 });
 test('a main session that cannot be priced still tells the user what its agents passed', (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a); put(join(f.d, 'profile.json'), { budgetSessionUsd: 0 });

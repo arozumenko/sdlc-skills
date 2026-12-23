@@ -143,10 +143,10 @@ export function saveRun(repo, rec, { by, now, slug, onHistoryError } = {}) {
   if (by) logWrite(repo, { by, now, slug, onHistoryError }, 'run', rec.run, prev, runSummary(rec));
 }
 export function loadRun(repo, runId) { const p = runPath(repo, runId); if (!existsSync(p)) return null; try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }
-/** The id of the plan a host session is bound to, or null (no binding, or one that cannot be read). */
-export function sessionPlan(repo, host, sessionId) { try { return JSON.parse(readFileSync(sessionPath(repo, host, sessionId), 'utf8')).plan ?? null; } catch { return null; } }
+/** The id of the plan a host session is bound to; null without a binding. Throws when the binding cannot be read. */
+export function sessionPlan(repo, host, sessionId) { const p = sessionPath(repo, host, sessionId); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')).plan ?? null : null; }
 /** The open run a host session is bound to, or null (no binding, unreadable, or the run is not open). */
-export function sessionRun(repo, host, sessionId) { const plan = sessionPlan(repo, host, sessionId), r = typeof plan === 'string' ? loadRun(repo, plan) : null; return r?.status === 'open' ? r : null; }
+export function sessionRun(repo, host, sessionId) { try { const r = loadRun(repo, sessionPlan(repo, host, sessionId)); return r && r.status === 'open' ? r : null; } catch { return null; } }
 export function listRuns(repo) {
   if (!existsSync(plansDir(repo))) return [];
   return readdirSync(plansDir(repo)).filter((f) => f.endsWith('.json')).sort().map((f) => loadRun(repo, decodeSegment(f.replace(/\.json$/, '')))).filter(Boolean);
