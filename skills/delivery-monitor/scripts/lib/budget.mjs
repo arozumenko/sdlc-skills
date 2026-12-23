@@ -15,7 +15,7 @@ export const DEFAULT_CAPS = { budgetDefaultUsd: 10, budgetSessionUsd: 250 };
 /** The one test of a cost against a limit, for the hooks and the report: strictly over, apart from floating-point noise. */
 export const overLimit = (cost, limit) => cost - limit > Number.EPSILON * Math.max(1, Math.abs(cost), Math.abs(limit)) * 4;
 /** Profile limits for steps with no plan range (a sub-agent or Codex run; a main-session segment). The hooks warn above them
- * (notices.mjs), and `report --trace` compares them. */
+ * (step-notices.mjs), and `report --trace` compares them. */
 export function stepLimits(profile = {}) {
   const v = { ...DEFAULT_CAPS };
   for (const k of Object.keys(DEFAULT_CAPS)) {
@@ -24,6 +24,15 @@ export function stepLimits(profile = {}) {
     v[k] = profile[k];
   }
   return { dispatchUsd: v.budgetDefaultUsd, sessionUsd: v.budgetSessionUsd };
+}
+export const STEP_BUDGET_MODES = ['warn', 'off'];
+/** The profile problem with a stepBudget value, or null (used by `profile set`). */
+export const stepBudgetProblem = (v) => (STEP_BUDGET_MODES.includes(v) ? null : `profile.stepBudget must be one of ${STEP_BUDGET_MODES.map((m) => `"${m}"`).join(', ')}`);
+/** Whether a step over its limit warns (the default) or not. */
+export function stepBudgetMode(profile) {
+  const v = profile?.stepBudget ?? 'warn', bad = stepBudgetProblem(v);
+  if (bad) throw new Error(bad);
+  return v;
 }
 export function budgetProfile(repo) {
   let local = {};

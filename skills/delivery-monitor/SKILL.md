@@ -223,10 +223,9 @@ not on repair.
 run, `budgetSessionUsd` (250) for one main-session segment (its work on one plan). Passing it warns once and never stops work;
 the same goes for a planned task over its range, before the guard's threshold. Told once each: the running agent, the
 orchestrating session at its next launch of an agent, and the user at the end of the session's next turn. When you get such a
-warning as the orchestrator, take it into account for the next steps; it is not a refusal. `status` prints `NOTICE` for a warning
-nobody was told, a planned task over its range with no warning on this computer, and a run that cannot be compared because a
-model has no price (then the known part counts as a minimum). Profile setting `stepBudget`: `"warn"` (default) or `"off"`; off
-silences only the warnings. The state is local (`.pending-notice-*`, `.pending-step-*`, ignored by git); `report --trace` lists
+warning as the orchestrator, take it into account for the next steps; it is not a refusal. A model with no price counts as
+nothing, so the cost shown is then a minimum. `status` prints `NOTICE` for a warning nobody was told. Profile setting
+`stepBudget`: `"warn"` (default) or `"off"`; off silences only the warnings. The state is local (`.pending-notice-*`, `.pending-step-*`, ignored by git); `report --trace` lists
 crossed limits from the shared records, for Codex runs too. Best effort, like the guard: a failure lets the call proceed and
 writes one `notice-failed` diagnostic a session.
 

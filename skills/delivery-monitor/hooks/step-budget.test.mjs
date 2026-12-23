@@ -75,10 +75,10 @@ test('over 3x: refused as before and at once, with custom multipliers too; the s
     assert.equal(denied(pre(f, launch(f, 'Build T'))), false, 'nothing of it is recorded yet'); stop(f, a); assert.equal(denied(pre(f, launch(f, 'Build T'))), true); assert.match(turn(f), /task T of c\/r/);
   }
 });
-test('a crossing recorded elsewhere, with no notice here: status names the task, and the next allowed launch makes the notice', (t) => {
+test('a crossing recorded elsewhere, with no notice here: the next allowed launch makes the notice', (t) => {
   const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(4); stop(f, a);
   for (const n of readdirSync(f.d).filter((x) => x.startsWith('.pending-notice'))) rmSync(join(f.d, n)); // another computer, or 0.3.11
-  assert.equal(resolveObservations(f.repo).active.filter((o) => o.event === 'budget_exceeded').length, 1); assert.deepEqual(status(f), ['NOTICE c/r: T went over the planned range; no notice was made on this computer']);
+  assert.equal(resolveObservations(f.repo).active.filter((o) => o.event === 'budget_exceeded').length, 1);
   assert.match(context(pre(f, launch(f, 'Build T'))), /task T of c\/r/); assert.deepEqual(status(f), []);
 });
 test('the main session: one notice per segment over USD 250, across turns and plans', (t) => {
@@ -86,15 +86,13 @@ test('the main session: one notice per segment over USD 250, across turns and pl
   f.onPlan(R); assert.match(turn(f, 120), /main session, on plan c\/r: cost USD 260\.00, limit USD 250\.00/); assert.equal(turn(f, 300), undefined);
   f.onPlan('c/q'); assert.match(turn(f, 140), /on plan c\/q: cost USD 260\.00/);
 });
-test('the main session: a message that spans two turns counts once, and the first turn after an update starts from the stored steps', (t) => {
+test('the main session: a message that spans two turns counts once', (t) => {
   const f = project(t); assert.equal(turn(f, 100, { id: 'same' }), undefined); assert.equal(turn(f, 130, { id: 'same' }), undefined);
-  const cursor = join(f.d, `.pending-main-${sha256('s')}.json`), { segments, ...old } = JSON.parse(readFileSync(cursor, 'utf8')); assert.ok(segments); put(cursor, old); // as 0.3.11 leaves it
   assert.equal(turn(f, 119), undefined); assert.match(turn(f, 2), /cost USD 251\.00/);
 });
-test('a model without a price: the known part is a minimum, and what cannot be compared is said', (t) => {
+test('a model without a price: the known part is a minimum', (t) => {
   const f = project(t), a = agent(f, 'a1'), b = agent(f, 'b1'); a.spend(12); a.spend(1, 'new'); assert.match(context(pre(f, a.call)), /at least USD 12\.00 \(a model has no price\)/);
   b.spend(2); b.spend(1, 'new'); assert.deepEqual(pre(f, b.call), {}); stop(f, b); assert.match(turn(f), /agent a1/);
-  assert.deepEqual(status(f), ['NOTICE cannot be compared with its limit: js-dev agent b1: this run cost at least USD 2.00 (a model has no price), limit USD 10.00']);
 });
 test('parallel launches and turns tell each listener once', async (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a);
@@ -129,33 +127,17 @@ test('a planned task whose plan file cannot be read at the stop is not compared 
   }
   const f = project(t, { plan: true }), b = agent(f, 'b1', { session: 'free' }); b.spend(12); writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), '{}'); stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
 });
-test('the main session: a replaced transcript is not counted twice, and a damaged total is rebuilt', (t) => {
+test('the main session: a replaced transcript is not counted twice', (t) => {
   const f = project(t), p = join(f.repo, 'tr', 's.jsonl'); for (const id of ['x', 'y', 'z']) assert.equal(turn(f, 60, { id }), undefined);
   const text = readFileSync(p, 'utf8'); writeFileSync(`${p}.new`, text); renameSync(`${p}.new`, p); assert.equal(turn(f), undefined); assert.equal(turn(f, 60, { id: 'w' }), undefined);
-  const file = join(f.d, `.pending-main-${sha256('s')}.json`), saved = JSON.parse(readFileSync(file, 'utf8'));
-  for (const usage of [null, 'x', { test: null }]) { put(file, { ...JSON.parse(readFileSync(file, 'utf8')), segments: { 'main.unbound': { usage, last: null } } }); assert.equal(turn(f, 1), undefined); }
-  const half = JSON.parse(readFileSync(file, 'utf8')); half.segments['main.unbound'].usage = {}; put(file, half);
-  assert.ok(JSON.parse(readFileSync(file, 'utf8')).offset > saved.offset, 'the reader moved on'); assert.match(turn(f, 8), /cost USD 251\.00/); assert.deepEqual(kinds(f), []);
+  assert.match(turn(f, 11), /cost USD 251\.00/);
 });
 test('a damaged notice does not swallow a good one', (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a);
   put(join(f.d, '.pending-notice-0.json'), { id: 'run:zz', kind: 'run', session: 's', at: '2026-12-23T00:00:00Z', cost_usd: null, limit_usd: 10 });
   put(join(f.d, '.pending-notice-1.json'), { id: 'task:x', kind: 'task', session: 's', at: '2026-12-23T00:00:00Z', run: 'c/r', ref: 'T', cost_usd: 4, limit_usd: 3, high_usd: '3' }); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
 });
-test('a run or segment that could not be compared and then crosses is no longer called incomparable', (t) => {
-  const f = project(t), a = agent(f, 'a1'); appendFileSync(join(f.repo, 'tr', 's.jsonl'), line(1, 'n', 'new')); assert.equal(turn(f, 200), undefined); a.spend(2); a.spend(1, 'new'); stop(f, a); assert.equal(status(f).length, 2);
-  a.spend(10); stop(f, a); assert.match(turn(f, 60), /at least USD 260\.00/); assert.deepEqual(status(f), []);
-});
 test('status --plan shows the notices of that plan only', (t) => {
   const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b); assert.equal(status(f).length, 2);
   assert.equal(status(f, ['--plan', R]).length, 1); assert.match(status(f, ['--plan', R])[0], /task T/);
-});
-test('a notice cut short is made again, by whoever finds the step over its limit next', (t) => {
-  const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b);
-  for (const n of notices(f)) writeFileSync(join(f.d, n), '{"v":1,"id"'); assert.match(status(f).join(), /T went over the planned range/);
-  stop(f, a); stop(f, b); const said = turn(f); assert.match(said, /task T/); assert.match(said, /agent b1/); assert.deepEqual(status(f), []);
-});
-test('an agent is told once, also when its notice is damaged and made again', (t) => {
-  const f = project(t), a = agent(f, 'a1'); a.spend(12); assert.ok(context(pre(f, a.call)));
-  writeFileSync(join(f.d, notices(f)[0]), '{'); assert.deepEqual(pre(f, a.call), {}); assert.match(turn(f), /agent a1/);
 });

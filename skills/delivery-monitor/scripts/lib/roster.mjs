@@ -29,6 +29,7 @@ export function installedAgents(repo, hosts = HOSTS) {
 }
 /** The roster of a plan in which no shipped factory takes part. Not valid by itself. */
 export const emptyRoster = () => ({ v: 1, factories: [], agents: [], map_sha256: digest });
+export const isEmptyRoster = (r) => r?.v === 1 && r.map_sha256 === digest && Array.isArray(r.factories) && !r.factories.length && Array.isArray(r.agents) && !r.agents.length;
 export function makeRoster(repo, factories, requested = null) {
   if (!Array.isArray(factories) || !factories.length || factories.some((f) => !FACTORIES.includes(f))) throw cliError('USAGE', 'unknown participating factory');
   const fs = sorted(factories), allowed = new Set(fs.flatMap(rolesOf));

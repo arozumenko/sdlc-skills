@@ -10,7 +10,7 @@ import { associate, wordHit } from '../scripts/lib/associate.mjs';
 import { writeBinding } from '../scripts/lib/history.mjs';
 import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
 import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
-import { listRuns, sessionRun } from '../scripts/lib/plan.mjs';
+import { listRuns, sessionPlan, sessionRun } from '../scripts/lib/plan.mjs';
 import { deliberatelyUnlinked } from '../scripts/lib/plan-link.mjs';
 import { appendLinks, factoryOf, linksOn } from '../scripts/lib/links.mjs';
 import { ShellRuns } from '../scripts/lib/shell-runs.mjs';
@@ -19,11 +19,11 @@ import { git, within } from '../scripts/lib/git.mjs';
 import { planAgents } from '../scripts/lib/plan-agents.mjs';
 import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
-import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
+import { budgetedItem, budgetInputs, budgetRuns, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
 import { takeNotices } from '../scripts/lib/notices.mjs';
-import { noticeMain, noticeRun, noticesOn, noticeTask, userText } from '../scripts/lib/step-notices.mjs';
-import { parseTranscript } from '../scripts/lib/transcript.mjs';
+import { noticeAgent, noticeMain, noticesOn, runCursorPath, userText } from '../scripts/lib/step-notices.mjs';
+import { parseTranscript } from '../scripts/lib/transcript-reader.mjs';
 import { recordMainSession } from '../scripts/lib/main-session.mjs';
 
 export const SUPPORTED_SHAPES = ['claude-projects-subagents-v1'];
@@ -246,10 +246,11 @@ function handleStopUnsafe(payload, { repo, now = Date.now(), later } = {}) {
   return { wrote, diagnostic };
 }
 
-/** The agent of a stop: its transcript, and the one planned task with a USD range it worked on (`item`), if any. Null with no transcript. */
+/** The agent of a stop: its transcript, and the one planned task with a USD range it worked on (`item`), if any. Null with no
+ * transcript. Throws when its session is on a plan and the plans cannot be read: "no planned task" would be a guess. */
 function stoppedAgent(repo, payload) {
   const child = findChildTranscript(payload); if (!child) return null;
-  const run = sessionRun(repo, 'claude', payload.session_id);
+  const plan = sessionPlan(repo, 'claude', payload.session_id), run = (plan && budgetRuns(repo).find((r) => r.run === plan && r.status === 'open')) ?? null;
   // On a plan, metadata that cannot be read stops the check, on record. With no plan it only names the role.
   let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')); } catch (e) { if (run) throw e; }
   const role = meta.agentType ?? payload.agent_type ?? null, tr = parseTranscript(child.path);
@@ -257,7 +258,8 @@ function stoppedAgent(repo, payload) {
   const match = resolveRefs(run, { description: meta.description ?? '', firstUserText: tr.firstUserText, role }), item = match.items.length === 1 && match.how !== 'role' ? match.items[0] : null;
   return { run, role, tr, item: budgetedItem(item) ? item : null };
 }
-const noticeFailed = (repo, payload, e, now) => { try { diagnose(repo, whoAmI(repo).slug, 'notice-failed', payload, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ } };
+/** One line per session when a cost notice could not be worked out or written; the call or stop goes on as without it. */
+export const noticeFailed = (repo, payload, e, now) => { try { diagnose(repo, whoAmI(repo).slug, 'notice-failed', payload, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ } };
 
 export function handleStop(payload, options = {}) {
   let result, links = null;
@@ -282,12 +284,14 @@ export function handleStop(payload, options = {}) {
       }
     } catch (e) { diagnose(repo, whoAmI(repo).slug, 'budget-check-unavailable', payload, String(e.message), now); }
     try {
-      const step = { session: payload.session_id, agent: payload.agent_id, now }, a = noticesOn(repo) ? agent() : null;
-      if (task && a) noticeTask(repo, { ...task, ...step });
-      else if (a && !a.item) noticeRun(repo, { ...step, role: a.role, usage: a.tr.usage });
+      const a = noticesOn(repo) ? agent() : null;
+      // With an item and no task the check above failed: there is no cost to compare.
+      if (a && (task || !a.item)) noticeAgent(repo, { task, session: payload.session_id, agent: payload.agent_id, role: a.role, usage: () => a.tr.usage, now });
     } catch (e) { noticeFailed(repo, payload, e, now); }
-    // The PreToolUse cursor is per agent and has no use once the agent has stopped.
-    try { rmSync(join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), { force: true }); } catch { /* best effort */ }
+    // The PreToolUse cursors are per agent and have no use once the agent has stopped.
+    for (const cursor of [join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), runCursorPath(repo, payload.session_id, payload.agent_id)]) {
+      try { rmSync(cursor, { force: true }); } catch { /* best effort */ }
+    }
   }
   // The links come last: nothing else the monitor records waits for them.
   if (links) recordLinks(resolveOwnerRepo(options.repo ?? ownerRepo(payload)), { ...links, payload, now: options.now ?? Date.now() });
@@ -295,11 +299,10 @@ export function handleStop(payload, options = {}) {
 }
 
 /** The line for the user at the end of a turn: every notice of the session they were not told yet; null when there is none. */
-function turnMessage(repo, payload, { key, plan, usage, totalError }, now) {
+function turnMessage(repo, payload, { key, plan }, now) {
   try {
     if (!noticesOn(repo)) return null;
-    if (totalError) noticeFailed(repo, payload, totalError, now);
-    if (usage) noticeMain(repo, { session: payload.session_id, key, plan, usage, now });
+    noticeMain(repo, { session: payload.session_id, key, plan, now });
     const told = takeNotices(repo, payload.session_id, 'user');
     return told.length ? userText(told) : null;
   } catch (e) { noticeFailed(repo, payload, e, now); return null; }

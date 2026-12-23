@@ -927,21 +927,15 @@ test('a plan saved before its agents could take part: status and doctor name the
   const fix = run(repo, ['plan', 'roster', '--plan', 'sec/run-1']); assert.equal(fix.code, 0, fix.stderr); assert.equal(fix.stdout, 'PLAN sec/run-1 roster=security-lead\n');
   assert.doesNotMatch(run(repo, ['status']).stdout, /ROSTER/);
 });
-test('a factory of the project as the second factory: registered before its agent exists, restored after an older monitor rewrote the plan', () => {
-  const repo = initRepo(); installAgent(repo, 'js-dev'); installAgent(repo, 'qa-auditor');
+test('a factory of the project as the second factory: registered before its agent exists, refreshed after', () => {
+  const repo = initRepo(); installAgent(repo, 'js-dev');
   writeFileSync(join(repo, 'p.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['etl-dev'] }] })); assert.equal(run(repo, ['profile', 'set', '--from', 'p.json']).code, 0);
   const file = runPath(repo, 'sec/run-1'), saved = () => JSON.parse(readFileSync(file, 'utf8')), register = (v, factories) => { writePlan(repo, plan(v, [{ ref: `TASK-00${v}` }])); const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', `reg-${v}`, ...(v > 1 ? ['--at', `2026-09-1${6 + v}T00:00:00Z`] : ['--created-at', '2026-09-16T08:00:00Z']), '--factories', factories], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } }); assert.equal(r.status, 0, r.stderr); return r; };
-  assert.match(register(1, 'feature-development,data-team').stderr, /^WARN ROSTER-EMPTY: no agent of data-team is installed/);
+  assert.match(register(1, 'feature-development,data-team').stderr, /^WARN ROSTER-EMPTY: the plan admits no agent of data-team\./);
   installAgent(repo, 'etl-dev'); assert.match(run(repo, ['status']).stdout, /^ROSTER sec\/run-1 does not admit etl-dev:/m);
   assert.equal(run(repo, ['plan', 'roster', '--plan', 'sec/run-1']).stdout, 'PLAN sec/run-1 roster=etl-dev,js-dev\n');
-  assert.equal(register(2, 'feature-development,data-team').stderr, ''); assert.deepEqual(saved().versions.map((v) => v.added_factories), [['data-team'], ['data-team']]);
-  // 0.3.11 at the next version: no `added`, no `added_factories`, and it changed the shipped factories.
-  assert.equal(register(3, 'feature-development,manual-qa').stderr, ''); const old = saved(); assert.deepEqual(old.versions.at(-1).added_factories, []); assert.doesNotMatch(run(repo, ['status']).stdout, /ROSTER/, 'left out on purpose');
-  delete old.versions.at(-1).added_factories; writeFileSync(file, JSON.stringify(old));
-  assert.match(run(repo, ['status']).stdout, /^ROSTER sec\/run-1 lost the factory data-team \(saved by an older version, or edited\), and does not admit etl-dev:/m);
-  assert.equal(run(repo, ['plan', 'roster', '--plan', 'sec/run-1']).stdout, 'PLAN sec/run-1 roster=etl-dev,js-dev,qa-auditor\n');
-  assert.deepEqual([saved().roster.factories, saved().added], [['feature-development', 'manual-qa'], { factories: ['data-team'], roles: { 'etl-dev': 'data-team' } }]);
-  assert.doesNotMatch(run(repo, ['status']).stdout, /ROSTER/);
+  assert.equal(register(2, 'feature-development,data-team').stderr, ''); assert.deepEqual(saved().added, { factories: ['data-team'], roles: { 'etl-dev': 'data-team' } });
+  register(3, 'feature-development'); assert.equal(saved().added, undefined, 'the factories of a version are the ones it names'); assert.doesNotMatch(run(repo, ['status']).stdout, /ROSTER/);
 });
 test('a plan whose own factory is one of the project', () => {
   const repo = initRepo(); installAgent(repo, 'etl-dev'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
@@ -957,7 +951,7 @@ test('plan register: one WARN ROSTER-EMPTY line when no agent of a mapped partic
     const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = factory; writePlan(repo, p);
     return spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
   };
-  const WARN = "WARN ROSTER-EMPTY: no agent of feature-development is installed in this project. The plan is registered; the dispatch hook records no dispatch and the budget guard checks none until agents are installed and `plan roster` is run again.\n";
+  const WARN = "WARN ROSTER-EMPTY: the plan admits no agent of feature-development. It is registered; the dispatch hook records no dispatch and the budget guard checks none until one is installed and `plan roster` is run again.\n";
   const none = register([]); assert.equal(none.status, 0, none.stderr); assert.equal(none.stderr, WARN);
   const other = register(['security-lead']); assert.equal(other.status, 0, other.stderr); assert.equal(other.stderr, WARN, 'an agent of another factory does not count');
   const one = register(['js-dev']); assert.equal(one.status, 0, one.stderr); assert.equal(one.stderr, '');
@@ -969,7 +963,7 @@ test('plan register: two factories, one without an agent, and a name nobody know
     return spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z', '--factories', factories], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
   };
   const some = register('feature-development,security-testing'); assert.equal(some.status, 0, some.stderr);
-  assert.equal(some.stderr, 'WARN ROSTER-EMPTY: no agent of security-testing is installed in this project. The plan is registered; the dispatch hook records none of its dispatches and the budget guard checks none until agents are installed and `plan roster` is run again.\n');
+  assert.equal(some.stderr, 'WARN ROSTER-EMPTY: the plan admits no agent of security-testing. It is registered; the dispatch hook records none of its dispatches and the budget guard checks none until one is installed and `plan roster` is run again.\n');
   const unknown = register('feature-development,ops'); assert.equal(unknown.status, 2); assert.match(unknown.stderr, /^USAGE\(unknown participating factory\)/);
 });
 
@@ -977,7 +971,7 @@ test('plan register: a disputed agent is called disputed, not missing', () => {
   const repo = initRepo(); installAgent(repo, 'builder'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
   mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['builder'] }, { name: 'ops', owner: 'T', roles: ['builder'] }] }));
   const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
-  assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, 'WARN ROSTER-DISPUTED: builder (claimed by data-team, ops) is left out of the plan: its work is not recorded on it. Repair the install record, or give it to one factory in it or in the profile, then run `plan roster --plan sec/run-1`.\n');
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /^WARN ROSTER: sec\/run-1 leaves out builder \(claimed by data-team, ops\): name one factory for it in the profile or the install record first\. Run `plan roster --plan sec\/run-1`\nWARN ROSTER-EMPTY: the plan admits no agent of data-team\./);
 });
 test('both doctor commands see an install that only the worktree has', () => {
   const repo = initRepo(); git(repo, 'commit', '-q', '--allow-empty', '-m', 'x'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);

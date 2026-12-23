@@ -14,6 +14,8 @@ const call = (dir, args, stderr = 'ignore') => { const timeout = timeLeft(); try
 export function git(repo, args, { cwd } = {}) {
   try { return call(cwd ?? repo, args); } catch (e) { if (e instanceof OutOfTime) throw e; return null; }
 }
+/** The top of the worktree or checkout that `dir` is in. It may have an install of its own, apart from the checkout that owns the records. */
+export const checkoutOf = (dir) => git(dir, ['rev-parse', '--show-toplevel']) ?? dir;
 /** As `git`, but null only when what was asked for does not exist: "no answer" and "cannot read" are errors. */
 export function gitOrThrow(repo, args) {
   try { return call(repo, args, 'pipe'); } catch (e) {

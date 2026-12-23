@@ -127,7 +127,8 @@ function problem(r) {
 function check(r) { const p = problem(r); if (p) throw cliError('SCHEMA-INVALID', p); }
 
 /** File hashes cover the actual bytes, including malformed lines. Canonical content hashes exclude capture provenance for both deduplication and evidence ties. */
-export function readDispatches(repo) {
+/** `key`: only the records of this one step; a line without the key is passed over unparsed, which is much faster. */
+export function readDispatches(repo, { key = null } = {}) {
   const result = { snapshots: [], tombstones: new Set(), gaps: new Set(), gapTimes: new Map(), files: [], malformed: 0 };
   const dir = deliveryDir(repo); if (!existsSync(dir)) return result;
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -135,10 +136,11 @@ export function readDispatches(repo) {
     const path = join(dir, name), fd = openSync(path, 'r'), digest = createHash('sha256');
     let pending = Buffer.alloc(0), bytesTotal = 0;
     const admit = (bytes) => {
-      if (!bytes.length) return;
+      if (!bytes.length || (key && !bytes.includes(key))) return;
       let line, r;
       try { line = decoder.decode(bytes); if (!line.trim()) return; r = JSON.parse(line); } catch { result.malformed++; return; }
       if (problem(r)) { result.malformed++; return; }
+      if (key && r.dispatch_key !== key) return;
       if (r.retracted === true) result.tombstones.add(r.dispatch_key);
       else if (r.gap === true) {
         result.gaps.add(r.dispatch_key);

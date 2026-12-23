@@ -4,8 +4,9 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addNotice, hasNotice, noticeText, openNotices, stepBudgetMode, stepBudgetProblem, takeNotices, taskNoticeId } from './notices.mjs';
-import { overLimit } from './budget.mjs';
+import { addNotice, hasNotice, openNotices, takeNotices, taskNoticeId } from './notices.mjs';
+import { noticeText } from './step-notices.mjs';
+import { overLimit, stepBudgetMode, stepBudgetProblem } from './budget.mjs';
 import { deliveryDir } from './paths.mjs';
 
 const NOW = Date.parse('2026-12-23T12:00:00Z');
@@ -45,7 +46,7 @@ test('the files are ignored by git with the block every install has', (t) => {
 test('the text says what was counted, against which limit, and that work goes on', () => {
   assert.equal(noticeText(run()), 'js-dev agent a1: this run cost USD 10.40, limit USD 10.00');
   assert.equal(noticeText(run({ minimum: true })), 'js-dev agent a1: this run cost at least USD 10.40 (a model has no price), limit USD 10.00');
-  assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 3 }), 'task T1 of c/r: all its runs together cost USD 4.00, planned up to USD 3.00');
+  assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 3, high_usd: 3 }), 'task T1 of c/r: all its runs together cost USD 4.00, planned up to USD 3.00');
   assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 1.5, high_usd: 3 }), 'task T1 of c/r: all its runs together cost USD 4.00, warning set at USD 1.50, planned up to USD 3.00');
   assert.equal(noticeText({ kind: 'main', session: 's', plan: 'c/r', cost_usd: 260, limit_usd: 250 }), 'main session, on plan c/r: cost USD 260.00, limit USD 250.00');
   assert.equal(noticeText({ kind: 'main', session: 's', plan: null, cost_usd: 260, limit_usd: 250 }), 'main session, on no plan: cost USD 260.00, limit USD 250.00');

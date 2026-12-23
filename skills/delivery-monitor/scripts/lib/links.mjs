@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { appendLine, cliError, deliveryDir, nowIso, profilePath, resolveOwnerRepo, retryBusy, whoAmI, withLock } from './paths.mjs';
 
 const VERSION = 'link.v1';
+const isName = (x) => typeof x === 'string' && x.trim() !== '';
 const isObject = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
 const readJson = (file) => { try { const j = JSON.parse(readFileSync(file, 'utf8')); return isObject(j) ? j : {}; } catch { return {}; } };
 
@@ -14,27 +15,44 @@ export function linksOn(repo) {
   try { return JSON.parse(readFileSync(file, 'utf8'))?.captureBranch !== false; } catch (e) { throw cliError('USAGE', `cannot read profile.json (${e.message})`); }
 }
 
-/** Who claims `role` on `host` (null: on any host): the factory the installer recorded, and those the project names in its profile. `unread`: an
- * install record cannot be read. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
-export function claimsOf(repo, host, role, ranIn = null) {
-  const owner = resolveOwnerRepo(repo), claims = []; let unread = false;
-  if (role) {
-    for (const root of new Set([ranIn, owner].filter(Boolean))) {
-      const file = join(root, '.agents', 'sdlc-skills.lock.json'), lock = readJson(file); if (existsSync(file) && !Object.keys(lock).length) unread = true;
-      const roles = lock.v === 1 && isObject(lock.roles) ? lock.roles : {};
-      for (const h of host == null ? Object.keys(roles) : [host]) {
-        const installed = isObject(roles[h]) && Object.hasOwn(roles[h], role) ? roles[h][role] : null;
-        if (typeof installed?.factory === 'string' && !claims.some((c) => c.factory === installed.factory)) claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
+/** What the project says about its factories: the install records of the checkout the agent ran in (`ranIn`, which may have an install of
+ * its own) and of the owner, then the profile. `names`: every factory named. `roles`: {host (null: any), role, factory, factory_version}.
+ * `unread`: an install record cannot be read. */
+export function factoryRecords(repo, ranIn = null) {
+  const owner = resolveOwnerRepo(repo), names = new Set(), roles = []; let unread = false;
+  for (const root of new Set([ranIn, owner].filter(Boolean))) {
+    const file = join(root, '.agents', 'sdlc-skills.lock.json'), lock = readJson(file);
+    if (existsSync(file) && !Object.keys(lock).length) unread = true;
+    if (lock.v !== 1) continue;
+    for (const f of Array.isArray(lock.factories) ? lock.factories : []) if (isName(f)) names.add(f);
+    for (const [host, installed] of Object.entries(isObject(lock.roles) ? lock.roles : {})) {
+      for (const [role, r] of Object.entries(isObject(installed) ? installed : {})) {
+        if (isName(r?.factory)) roles.push({ host, role, factory: r.factory, factory_version: r.version ?? null });
       }
     }
-    const own = readJson(profilePath(owner)).factories;
-    for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role) && !claims.some((c) => c.factory === f.name)) claims.push({ factory: f.name, factory_version: f.version ?? null });
   }
-  return { claims, unread };
+  const own = readJson(profilePath(owner)).factories;
+  for (const f of Array.isArray(own) ? own : []) {
+    if (!isName(f?.name)) continue;
+    names.add(f.name);
+    for (const role of Array.isArray(f.roles) ? f.roles : []) roles.push({ host: null, role, factory: f.name, factory_version: f.version ?? null });
+  }
+  for (const r of roles) names.add(r.factory);
+  return { names: [...names], roles, unread };
+}
+/** The factories that claim `role` on `host` (null: on any host), each once. */
+export function claimsOf(records, host, role) {
+  const claims = new Map();
+  for (const r of records.roles) {
+    if (r.role !== role || (host != null && r.host != null && r.host !== host) || claims.has(r.factory)) continue;
+    claims.set(r.factory, { factory: r.factory, factory_version: r.factory_version });
+  }
+  return [...claims.values()];
 }
 /** The one factory that claims `role`. Null when none does, and also `disputed` when more than one does or an install record cannot be read. */
 export function factoryOf(repo, host, role, ranIn = null) {
-  const { claims, unread } = claimsOf(repo, host, role, ranIn);
+  if (!role) return { factory: null, factory_version: null };
+  const records = factoryRecords(repo, ranIn), claims = claimsOf(records, host, role), { unread } = records;
   return claims.length === 1 && !unread ? claims[0] : { factory: null, factory_version: null, ...(claims.length || unread ? { disputed: true } : {}) };
 }
 

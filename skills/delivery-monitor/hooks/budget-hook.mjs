@@ -12,17 +12,17 @@ import { fileURLToPath } from 'node:url';
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
   deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage,
-  agentText, noticeRun, noticesOn, noticeTask, sessionText, takeNotices, tellAgent;
+  agentText, noticeAgent, noticeFailed, noticesOn, noticeTask, runningUsage, sessionText, takeNotices;
 async function loadEngine() {
-  ({ bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
+  ({ bindByBranch, diagnose, findChildTranscript, noticeFailed, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
   ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
   ({ planLinkMode, deliberatelyUnlinked, planLinkMessage } = await import('../scripts/lib/plan-link.mjs'));
-  ({ agentText, noticeRun, noticesOn, noticeTask, sessionText } = await import('../scripts/lib/step-notices.mjs'));
-  ({ takeNotices, tellAgent } = await import('../scripts/lib/notices.mjs'));
+  ({ agentText, noticeAgent, noticesOn, noticeTask, runningUsage, sessionText } = await import('../scripts/lib/step-notices.mjs'));
+  ({ takeNotices } = await import('../scripts/lib/notices.mjs'));
 }
 /** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
  * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
@@ -201,9 +201,21 @@ export function handleBudget(payload, { repo, now = Date.now(), lockRetry, onTas
     return {};
   }
 }
-/** The call's decision, then what it has to say about cost. A refusal is returned at once. On an allowed call an agent hears
- * once that it, or its task, passed the limit; the main session hears at a launch of its own what its agents and turns passed.
- * Trouble in this part leaves the decision as it is. */
+/** What an allowed call has to say about cost, or null. An agent hears once that it, or its task, passed the limit; the main session
+ * hears at a launch of its own what its agents and turns passed. `task`: the planned task the call was checked against. */
+function costMessage(repo, payload, { task, failed, now }) {
+  const session = payload.session_id, agent = payload.agent_id;
+  if (!agent) {
+    if (task) noticeTask(repo, { task, session, now });
+    const told = takeNotices(repo, session, 'session');
+    return told.length ? sessionText(told) : null;
+  }
+  // After a failed check it is not known whether a task's range applies; the agent's stop looks again.
+  const child = failed ? null : findChildTranscript(payload); if (!child) return null;
+  const made = noticeAgent(repo, { task, session, agent, role: payload.agent_type ?? null, usage: () => runningUsage(repo, { session, agent, path: child.path }), now });
+  return made && agentText(made);
+}
+/** The call's decision, then its cost message. A refusal is returned at once, and trouble with the message leaves the decision as it is. */
 export function handlePreToolUse(payload, options = {}) {
   if (!concernsBudget(payload)) return {};
   let task = null, failed = false;
@@ -212,24 +224,11 @@ export function handlePreToolUse(payload, options = {}) {
   let repo = options.repo;
   try {
     repo ??= ownerRepo(payload, process.env);
-    if (!noticesOn(repo)) return result;
-    const session = payload.session_id, agent = payload.agent_id;
-    let made = task && noticeTask(repo, { ...task, session, agent, now }), text = null;
-    if (agent) {
-      // After a failed check it is not known whether a task's range applies instead; the agent's stop looks again.
-      const child = task || failed ? null : findChildTranscript(payload);
-      if (child) made = noticeRun(repo, { session, agent, role: payload.agent_type ?? null, path: child.path, now });
-      if (made && tellAgent(repo, made.id)) text = agentText(made);
-    } else {
-      const told = takeNotices(repo, session, 'session'); if (told.length) text = sessionText(told);
-    }
+    const text = noticesOn(repo) ? costMessage(repo, payload, { task, failed, now }) : null;
     if (!text) return result;
-    const before = result.hookSpecificOutput?.additionalContext;
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: before ? `${before}\n\n${text}` : text } };
-  } catch (e) {
-    try { diagnose(repo, whoAmI(repo).slug, 'notice-failed', payload, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }
-    return result;
-  }
+    const linkMessage = result.hookSpecificOutput?.additionalContext;
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: [linkMessage, text].filter(Boolean).join('\n\n') } };
+  } catch (e) { noticeFailed(repo, payload, e, now); return result; }
 }
 /** The dispatch hook's `readStdinBounded`, repeated here: importing it would load the engine before the guard. */
 function readStdinBounded(ms = 2000, max = 65536) {

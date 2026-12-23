@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { currentSession, deliveryDir, sessionPath, sessionsDir, resolveOwnerRepo } from './lib/paths.mjs';
 import { peopleWithoutSteps } from './lib/dispatches.mjs';
 import { listRuns } from './lib/plan.mjs';
-import { git as gitq, gitState } from './lib/git.mjs';
+import { checkoutOf, git as gitq, gitState } from './lib/git.mjs';
 import { planAgents, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { UNCONDITIONAL_CAVEATS, budgetCheckText, readDiagnostics } from './lib/report.mjs';
 import { budgetCheckState } from './lib/budget.mjs';
@@ -305,7 +305,7 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   // An explicit --repo wins over cwd and CLAUDE_PROJECT_DIR, and must name the root it means.
   const explicit = val('--repo'); const problem = explicit != null && explicitRepoProblem(explicit);
   if (problem) { process.stderr.write(`USAGE(${problem})\n`); return 2; }
-  const checkout = gitq(explicit ?? repo, ['rev-parse', '--show-toplevel']) ?? explicit ?? repo; repo = resolveOwnerRepo(explicit ?? repo);
+  const checkout = checkoutOf(explicit ?? repo); repo = resolveOwnerRepo(explicit ?? repo);
   const host = val('--host') ?? 'claude'; if (host !== 'claude') { process.stderr.write(`UNSUPPORTED-HOST(${host})\n`); return 2; }
   // The package's own copy wires the copy it installed; the caller names that place, because neither copy can infer it.
   const named = val('--skill-dir');
