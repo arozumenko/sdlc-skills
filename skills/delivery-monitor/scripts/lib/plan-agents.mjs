@@ -104,7 +104,7 @@ export function versionFactories(plan, earlier) {
 
 /** `(run) → {agents, factories, disputed, without, damaged}`: what a refresh of the plan would add, and what needs a person.
  * `disputed`: agents that a factory of the plan claims, or may claim, and that a refresh leaves out. `without`: factories of the
- * plan that have no agent in it, and no disputed one that could explain it. */
+ * plan with no admitted agent of theirs, and no disputed one that could explain it. */
 export function rosterNews(repo, { checkout = repo } = {}) {
   const agents = claudeAgents(repo, checkout), known = knownFactories(repo, { checkout });
   return (run) => {
@@ -112,7 +112,8 @@ export function rosterNews(repo, { checkout = repo } = {}) {
     const now = planAgents(participants(checkout, factories, { agents, known: [...known, ...factories] })) ?? new Set();
     const mayBe = (a) => [...a.claims, ...(a.unread ? [...a.shipped, ...ownNames(factories)] : [])].filter((f) => factories.includes(f));
     const disputed = [...agents].filter(([role, a]) => a.disputed && !now.has(role) && (mayBe(a).length || admitted.has(role)));
-    const explained = disputed.flatMap(([, a]) => mayBe(a));
+    // A roster admits a role for whichever factory lists it, so an admitted agent also counts for the factory that claims it.
+    const explained = [...disputed.flatMap(([, a]) => mayBe(a)), ...[...agents].filter(([role]) => admitted.has(role)).flatMap(([, a]) => a.factories)];
     return {
       agents: [...now].filter((a) => !admitted.has(a)).sort(), factories: droppedFactories(run),
       disputed: disputed.map(([role, { claims }]) => ({ role, claims })),

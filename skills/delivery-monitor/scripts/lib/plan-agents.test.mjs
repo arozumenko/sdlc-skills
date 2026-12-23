@@ -112,3 +112,9 @@ test('an unreadable install record is said to be the trouble, not a missing agen
   assert.deepEqual([news('security-testing').disputed, news('security-testing').without], [[{ role: 'security-lead', claims: [] }], []]);
   assert.deepEqual([news('feature-development').disputed, news('manual-qa').without], [[], ['manual-qa']]);
 });
+test('a factory whose only agent the roster already admits for another one is not called empty', (t) => {
+  const repo = project(t); agents(repo, ['designer', 'js-dev']); lock(repo, { claude: { designer: from('product-management') } });
+  profile(repo, [{ name: 'data-team', owner: 'T', roles: ['js-dev'] }]);
+  const run = planParticipants(repo, ['feature-development', 'product-management', 'data-team', 'security-testing']);
+  assert.deepEqual(run.roster.agents, ['designer', 'js-dev']); assert.deepEqual(rosterNews(repo)(run).without, ['security-testing']);
+});
