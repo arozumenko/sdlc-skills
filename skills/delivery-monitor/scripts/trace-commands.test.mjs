@@ -43,6 +43,8 @@ function project(t) {
 const groupOf = (d) => Object.fromEntries(d.changes.map((c) => [c.number ?? c.subject, c.group]));
 const lockHosts = (repo, targets) => writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ v: 1, targets }));
 
+const diagnose = (p, ...rows) => writeFileSync(join(deliveryDir(p.repo), 'diagnostics-x.jsonl'), rows.map(([kind, at, agent_id = null]) => `${JSON.stringify({ at, kind, session: 's1', agent_id, detail: 'x' })}\n`).join(''));
+
 test('each merged change is in one group, by its strongest evidence', async (t) => {
   const p = project(t), [a, sa] = p.commit('a', 'one'), [b, sb] = p.commit('b', 'two'), [c, sc] = p.commit('c', 'three'), [d, sd] = p.commit('d', 'four');
   p.agent('w', 'js-dev', a); p.agent('x', 'Explore', b); p.session(c, p.run('true')); p.agent('r', 'qa-engineer', p.run('gh pr diff 4; true').map((r) => r));
@@ -138,8 +140,9 @@ test('the direct commits are "no data", not zero, when the default branch is not
   j = await p.trace(); assert.equal(j.totals.direct_commits, null); assert.match(j.source.direct_reason, /shallow/);
 });
 test('a checkout behind the default branch on GitHub says how far it knows the direct commits, also when it has every merge', async (t) => {
-  const p = project(t), [a, sha] = p.commit('a', 'some work'); p.agent('a', 'js-dev', a); p.pr(1, [sha], { mergeCommit: { oid: p.git('rev-parse', 'main') } }); await p.collect(); p.tip.sha = p.git('rev-parse', 'main'); assert.equal((await p.trace()).source.direct_until, undefined);
-  p.tip.sha = 'f'.repeat(40); assert.match((await p.trace()).source.direct_until, /^2020-01-01/); assert.match((await p.cli(['report', '--trace'])).out, /known up to 2020-01-01/);
+  const p = project(t), [a, sha] = p.commit('a', 'some work'); p.agent('a', 'js-dev', a); p.pr(1, [sha], { mergeCommit: { oid: p.git('rev-parse', 'main') } }); await p.collect(); p.tip.sha = p.git('rev-parse', 'main'); assert.equal((await p.trace()).source.direct_reason, undefined);
+  p.tip.sha = 'f'.repeat(40); const j = await p.trace(); assert.equal(j.totals.direct_commits, null); assert.match(j.source.direct_reason, /behind GitHub, known only up to 2020-01-01/);
+  const k = await p.trace('--since', '2019-01-01', '--until', '2019-06-01'); assert.equal(k.totals.direct_commits, 0, 'a period it does know');
 });
 test('commits of a history that is cut short are in no number', async (t) => {
   const p = project(t); p.agent('a', 'js-dev', p.run('git commit -q --allow-empty -m "straight one"')); await p.collect(); execFileSync('git', ['-C', p.repo, 'commit', '-q', '--allow-empty', '-m', 'chore: tip'], { env: { ...ENV, GIT_COMMITTER_DATE: soon() } });
@@ -175,18 +178,17 @@ test('a declared merge commit is its pull request; an old declared pull request 
 });
 test('an agent stop that left no record is counted in its period only, and a later record settles it', async (t) => {
   const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); gap(p.repo, 'claude:s1:gone'); gap(p.repo, 'claude:s1:old', { now: Date.parse('2025-01-01T00:00:00Z') }); gap(p.repo, 'claude:s1:a', { now: Date.now() - DAY });
-  assert.equal((await p.trace('--since', soon(-2))).gaps.stops_without_record, 1); assert.match((await p.cli(['report', '--trace', '--since', soon(-2)])).out, /1 agent stop left no record/);
+  assert.equal((await p.trace('--since', soon(-2))).gaps.stops_without_record, 1); assert.match((await p.cli(['report', '--trace', '--since', soon(-2)])).out, /1 agent stop came without a transcript/); diagnose(p, ['stop-without-transcript', new Date().toISOString(), 'gone'], ['stop-without-transcript', new Date().toISOString(), 'other']); assert.equal((await p.trace('--since', soon(-2))).gaps.stops_without_record, 2, 'each agent once');
 });
 
-const diagnose = (p, ...rows) => writeFileSync(join(deliveryDir(p.repo), 'diagnostics-x.jsonl'), rows.map(([kind, at, agent_id = null]) => `${JSON.stringify({ at, kind, session: 's', agent_id, detail: 'x' })}\n`).join(''));
 test('a recording that failed before the first one that worked is counted, and the period starts there', async (t) => {
   const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); diagnose(p, ['stop-hook-failed', '2026-01-20T00:00:00Z']);
   const j = await p.trace(); assert.deepEqual([j.gaps.captures_failed, j.period.since.slice(0, 10)], [1, '2026-01-20']);
-  const k = await p.trace('--until', '2026-01-10'); assert.deepEqual([k.gaps.captures_failed, k.steps.length, k.period.since], [0, 0, null], 'never a start after the end');
+  const k = await p.cli(['report', '--trace', '--until', '2026-01-10']); assert.equal(k.code, 2); assert.match(k.err, /nothing is recorded before .*--since/); assert.equal((await p.trace('--until', '2026-01-25')).period.since.slice(0, 10), '2026-01-20');
 });
 test('a transcript that was read only in part is said, each once', async (t) => {
   const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); const now = new Date().toISOString(); diagnose(p, ['incomplete-transcript', now, 'a'], ['incomplete-transcript', now, 'a'], ['incomplete-transcript', now]);
-  assert.equal((await p.trace()).gaps.transcripts_read_in_part, 2); assert.match((await p.cli(['report', '--trace'])).out, /2 transcripts were read only in part, so their tokens and cost may be too low/);
+  assert.equal((await p.trace()).gaps.transcripts_read_in_part, 2); p.agent('torn', 'js-dev', p.run('ls')); const file = join(p.root, 'claude', 'projects', p.repo.replace(/[^a-zA-Z0-9]/g, '-'), 's1/subagents/agent-torn.jsonl'); writeFileSync(file, `${readFileSync(file, 'utf8')}{"type":"assis`); await p.collect(); assert.equal((await p.trace()).gaps.transcripts_read_in_part, 3, 'a backfill of a torn one has no diagnostic'); p.agent('torn', 'js-dev', p.run('ls')); rmSync(file); assert.match((await p.cli(['report', '--trace'])).out, /3 transcripts were read only in part, so their tokens and cost may be too low/);
 });
 test('one id for two changes keeps the role and factory of each; the same id and change for another role is refused', async (t) => {
   const p = project(t); p.pr(1, ['1'.repeat(40)]); p.pr(2, ['2'.repeat(40)]); const link = (pr, role, factory) => p.cli(['link', '--pr', pr, '--id', 'job', '--role', role, '--factory', factory, '--kind', 'wrote']);

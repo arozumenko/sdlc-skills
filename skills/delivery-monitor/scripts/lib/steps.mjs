@@ -76,7 +76,7 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
 
 /** `{ period, steps, no_start, unread, limits }`. A step: kind, key, role, models, tokens, cost_usd, `traced` (model, tokens and cost are all
  * recorded), its plan and tasks, the limit it ran under and whether it crossed it. `no_start`: steps left out because no start is
- * recorded. `unread`: lines that cannot be read, and agent stops of the period that left no record. `limits`: the steps under a plan task's range (the budget guard checks those), and under the profile's defaults, which are
+ * recorded. `unread`: lines that cannot be read, and the keys of agent stops of the period that left no record. `limits`: the steps under a plan task's range (the budget guard checks those), and under the profile's defaults, which are
  * only compared here. Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does, and USAGE for a limit that is not a positive number. */
 export function periodSteps(repo, { since = null, until = null } = {}) {
   const period = checkedPeriod(since, until), prices = loadPricesChecked(repo).prices;
@@ -93,7 +93,7 @@ export function periodSteps(repo, { since = null, until = null } = {}) {
     const priced = costOf(s.usage, prices), sp = spendKey.get(key), models = modelsOf(s.usage), tokens = tokensOf(s.usage);
     const cost_usd = round(sp?.usd ?? priced.cost_usd), unpriced_models = priced.unpriced;
     const traced = models.length > 0 && tokens > 0 && !unpriced_models.length && !sp?.unpriced;
-    const step = { kind, key, role: s.agent_type ?? null, phase: s.stage ?? 'other', models, cost_usd, unpriced_models, tokens, started_at: s.started_at, last_at: s.last_at,
+    const step = { kind, key, role: s.agent_type ?? null, phase: s.stage ?? 'other', models, cost_usd, unpriced_models, tokens, torn: s.torn, started_at: s.started_at, last_at: s.last_at,
       ...own.owner(key, s), traced, limit: null, crossed: false };
     if (kind === 'sub-agent') {
       const k = tcKey.get(key);
@@ -113,7 +113,7 @@ export function periodSteps(repo, { since = null, until = null } = {}) {
   steps.sort((a, b) => (startOf(a) - startOf(b)) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const bucket = (kind, usd) => { const xs = steps.filter((s) => s.limit.kind === kind); return { ...(usd != null ? { usd } : {}), steps: xs.length, tokens: xs.reduce((n, s) => n + s.tokens, 0), cost_usd: round(xs.reduce((n, s) => n + s.cost_usd, 0)) }; };
   const closed = new Map(); for (const s of raw.snapshots) closed.set(s.dispatch_key, Math.max(closed.get(s.dispatch_key) ?? -Infinity, Date.parse(s.captured_at)));
-  const lost = [...raw.gaps].filter((k) => within(period, raw.gapTimes.get(k)) && !((closed.get(k) ?? -Infinity) > Date.parse(raw.gapTimes.get(k)))).length;
+  const lost = [...raw.gaps].filter((k) => within(period, raw.gapTimes.get(k)) && !((closed.get(k) ?? -Infinity) > Date.parse(raw.gapTimes.get(k))));
   return { period, steps, no_start: noStart, unread: { malformed_steps: raw.malformed, malformed_events: resolved.counts.malformed + resolved.counts.unknownVersion, stops_without_record: lost }, limits: { plan_range: bucket('plan-range'), default_dispatch: bucket('default-dispatch', limits.dispatchUsd), default_session: bucket('default-session', limits.sessionUsd),
     crossed: steps.filter((s) => s.crossed).map((s) => ({ step: s.key, limit: s.limit.kind, limit_usd: s.limit.usd ?? s.limit.items.reduce((n, i) => n + i.high_usd, 0), cost_usd: s.cost_usd })) } };
 }
