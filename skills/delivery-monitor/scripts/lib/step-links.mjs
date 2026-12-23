@@ -59,12 +59,16 @@ const SCRIPT = /^(?:test|build|check|lint|typecheck|e2e)\b(?!.*(?:install|setup|
 const TASK = /test|check|lint|detekt|verify|assemble|compile|^(?:build|jar|bundle\w*)$/i;
 const TAKES_VALUE = new Set(['-p', '-x', '-I', '-b', '-c', '-g', '-f', '-pl', '-P', '-s', '-C', '--project-dir', '--exclude-task', '--tests', '--projects', '--file', '-scheme', '-project', '-workspace', '-destination', '-configuration']);
 const plainArgs = (args) => args.filter((a, i) => !a.startsWith('-') && !TAKES_VALUE.has(args[i - 1]));
-const ALWAYS = new Set(['jest', 'vitest', 'pytest', 'tox', 'ruff', 'mypy', 'phpunit', 'rspec', 'ctest', 'tsc', 'eslint', 'swiftlint']);
+const ALWAYS = new Set(['jest', 'vitest', 'pytest', 'tox', 'mypy', 'phpunit', 'rspec', 'ctest', 'tsc', 'eslint']);
+/** Options that make a tool list, show or explain something instead of doing its work. */
+const LOOKS = /^(?:-V|--co|--?(?:help|version|init|list\w*|show[A-Z-]\S*|print-?\S*|collect-only|fixtures|markers|clear-?[cC]ache|dry-?run))$/;
 /** Does the command build, check or test the code it runs on? A tool that also does other things counts only when asked for that. */
 function verifies(argv) {
-  if (has(argv, '--version', '--help', '-V', '-version')) return false;
+  if (argv.slice(1).some((a) => LOOKS.test(a))) return false;
   const [, tool] = /([^/]+)$/.exec(argv[0]) ?? [], args = argv.slice(1), plain = plainArgs(args), asks = (re) => plain.some((a) => re.test(a));
-  if (ALWAYS.has(tool)) return !(tool === 'tsc' && has(args, '-v'));
+  if (tool === 'tsc' && has(args, '-v')) return false;
+  if (tool === 'ruff' || tool === 'swiftlint') return (tool === 'swiftlint' && !plain.length) || ['check', 'format', 'lint', 'analyze'].includes(args[0]);
+  if (ALWAYS.has(tool)) return true;
   switch (tool) {
     case 'npm': case 'pnpm': case 'yarn': case 'bun':
       if (args[0] === 'exec' && args.length > 1) return verifies(args.slice(1));
@@ -77,7 +81,7 @@ function verifies(argv) {
     case 'gradle': case 'gradlew': return asks({ test: (a) => TASK.test(a.split(':').at(-1)) });
     case 'mvn': case 'mvnw': return asks(PHASE);
     case 'cargo': case 'go': case 'swift': case 'dotnet': case 'bazel': return ['test', 'build', 'check', 'vet'].includes(args[0]);
-    case 'make': return asks(/^(?:test|check|build|lint|all)/);
+    case 'make': return !has(args, '-n') && asks(/^(?:test|check|build|lint|all)/);
     case 'xcodebuild': return asks(/^(?:test|build|analyze|archive|build-for-testing|test-without-building)$/);
     case 'bundle': return args[0] === 'exec' && (args[1] === 'rspec' || (args[1] === 'rake' && (args.length === 2 || asks(/^(?:\S*:)?(?:test|spec|check|build|lint)/))));
     default: return false;
