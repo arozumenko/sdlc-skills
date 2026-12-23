@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentSession, deliveryDir, sessionPath, sessionsDir, resolveOwnerRepo } from './lib/paths.mjs';
+import { peopleWithoutSteps } from './lib/dispatches.mjs';
 import { listRuns } from './lib/plan.mjs';
 import { git as gitq, gitState } from './lib/git.mjs';
 import { unmappedFactories, validRoster } from './lib/roster.mjs';
@@ -200,6 +201,7 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   try { const mode = planLinkMode(repo); add('info', `plan link: ${mode}${mode === PLAN_LINK_DEFAULT ? ' (default unless the profile sets planLink)' : ''}`); }
   catch (e) { add('warning', `plan link: the hook allows every unlinked dispatch (${String(e.message).split('\n')[0]})`); }
   add('info', `step records: ${recordsMode(repo, git)}`);
+  const others = peopleWithoutSteps(repo); if (others) add('info', `steps not on this machine: ${others} ${others === 1 ? 'person has' : 'people have'} events here and no step records`);
   const runs = listRuns(repo); add('info', `plans: ${runs.filter((r) => r.status === 'open').length} open, ${runs.length} total`);
   add('info', `sessions bound: ${existsSync(sessionsDir(repo)) ? readdirSync(sessionsDir(repo)).length : 0}`);
   // The count alone hid that the orchestrating session was never bound — say so for THIS session.

@@ -316,3 +316,9 @@ export function reduce(input) {
   }
   return out;
 }
+
+/** How many other people have events in this project but no step file: their steps are on their own machines. */
+export function peopleWithoutSteps(repo) {
+  const dir = deliveryDir(repo), files = existsSync(dir) ? readdirSync(dir) : [], of = (kind) => files.map((f) => new RegExp(`^${kind}-(.+)\\.jsonl$`).exec(f)?.[1]).filter(Boolean), steps = new Set(of('dispatches'));
+  return of('events').filter((who) => !steps.has(who) && who !== whoAmI(repo).slug).length;
+}

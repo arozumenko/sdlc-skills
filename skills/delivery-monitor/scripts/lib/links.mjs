@@ -14,15 +14,18 @@ export function linksOn(repo) {
   try { return JSON.parse(readFileSync(file, 'utf8'))?.captureBranch !== false; } catch (e) { throw cliError('USAGE', `cannot read profile.json (${e.message})`); }
 }
 
-/** The factory `role` belongs to on `host`: the one the installer recorded, or one the project names in its profile. Null when
+/** The factory `role` belongs to on `host` (null: on any host): the one the installer recorded, or one the project names in its profile. Null when
  * none claims it, and also `disputed` when more than one does or an install record cannot be read. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
 export function factoryOf(repo, host, role, ranIn = null) {
   const owner = resolveOwnerRepo(repo), claims = []; let unread = false;
   if (role) {
     for (const root of new Set([ranIn, owner].filter(Boolean))) {
       const file = join(root, '.agents', 'sdlc-skills.lock.json'), lock = readJson(file); if (existsSync(file) && !Object.keys(lock).length) unread = true;
-      const roles = lock.v === 1 ? lock.roles : null, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
-      if (typeof installed?.factory === 'string' && !claims.some((c) => c.factory === installed.factory)) claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
+      const roles = lock.v === 1 && isObject(lock.roles) ? lock.roles : {};
+      for (const h of host == null ? Object.keys(roles) : [host]) {
+        const installed = isObject(roles[h]) && Object.hasOwn(roles[h], role) ? roles[h][role] : null;
+        if (typeof installed?.factory === 'string' && !claims.some((c) => c.factory === installed.factory)) claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
+      }
     }
     const own = readJson(profilePath(owner)).factories;
     for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role) && !claims.some((c) => c.factory === f.name)) claims.push({ factory: f.name, factory_version: f.version ?? null });

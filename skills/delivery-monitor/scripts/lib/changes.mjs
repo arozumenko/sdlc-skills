@@ -18,7 +18,7 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
     if (list.length < LIMIT) return list;
     // A list that is full may be cut short: read each half of its days.
     const half = from == null ? null : from + Math.floor((to - from) / DAY / 2) * DAY;
-    if (half == null || day(from) === day(to)) throw cliError('USAGE', `the list of ${state} pull requests may be incomplete (${LIMIT}${from == null ? '' : ` on ${day(from)}`})`);
+    if (half == null || day(from) === day(to)) throw Object.assign(cliError('USAGE', `the list of ${state} pull requests may be incomplete (${LIMIT}${from == null ? '' : ` on ${day(from)}`})`), { incomplete: true });
     return [...read(state, from, half), ...read(state, half + DAY, to)];
   };
   const from = Date.parse(day(since ? ms(since) : Date.UTC(2008, 0))), to = Date.parse(day(now)) + DAY;
@@ -37,6 +37,12 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
 
 /** Where the history of `branch` is read: the copy of the remote's when there is one. Null without the branch. */
 export const branchRef = (repo, branch) => [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`].find((r) => git(repo, ['rev-parse', '-q', '--verify', r]) != null) ?? null;
+
+/** The default branch as far as this checkout knows it: the remote's, else the one of `main` and `master` that exists. Null when neither says. */
+export function localDefaultBranch(repo) {
+  const head = git(repo, ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD']); if (head) return head.replace(/^[^/]+\//, '');
+  const named = ['main', 'master'].filter((b) => branchRef(repo, b)); return named.length === 1 ? named[0] : null;
+}
 
 /** `[{sha, at, authored, subject, shas}]`, oldest first: what reached `branch` without a pull request of `prs`. `shas`: the commit, and for a
  * merge those it brought in. A squash, a merge and every commit of a rebase merge belong to their pull request. */
@@ -99,10 +105,12 @@ export function linkSteps(steps, { repository, host = null, defaultBranch, prs, 
       else if (e.t === 'commit') {
         // Only its message and time are known. It has to fit one commit, and no other step may have as good a claim to that one.
         const fits = lost.get(e) ?? []; for (const x of fits) { const others = claims.get(x).filter((c) => c.step !== s); if (!others.some((c) => c.proven)) commit(x, fits.length === 1 && !others.length ? 'wrote' : 'unclear', e); }
-      } else if (e.t === 'act' && e.pr != null) {
+      } else if (e.t !== 'act' && e.t !== 'declared') continue;
+      else {
+        const kind = e.t === 'declared' ? e.kind : 'took part'; if (e.sha) { commit(e.sha, kind, e); continue; }
         const p = here(e.repo) ? byNumber.get(e.pr) : null; if (!p) continue;
-        add(p, 'took part', e); if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) commit(p.mergeSha, 'took part', e);
-      } else if (e.t === 'act' && e.sha) commit(e.sha, 'took part', e);
+        add(p, kind, e); if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) commit(p.mergeSha, kind, e);
+      }
     }
     const shared = [...found.values()].filter((l) => l.kind === 'wrote' && landed(l.change)).length > 1;
     links.push(...[...found.values()].map((l) => ({ ...l, shared })));

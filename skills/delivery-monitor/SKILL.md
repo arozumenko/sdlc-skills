@@ -56,6 +56,8 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --transcripts
 #    Which step worked on which pull request, with the proof (needs gh); and the same for steps from before links were recorded
 node .claude/skills/delivery-monitor/scripts/delivery.mjs links --list [--since <iso>] [--json]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --links [--since <iso>] [--dry-run]
+#    Work the monitor cannot see, for example of a tool the project starts itself: the project's own script says what it worked on
+node .claude/skills/delivery-monitor/scripts/delivery.mjs link (--pr <n> | --commit <sha> | --branch <name>) --role <role> --kind <wrote|"took part"> --id <run id> [--factory <name>]
 # 4. Claude Code hooks (init wires them)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
@@ -63,8 +65,8 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs status
 node .claude/skills/delivery-monitor/scripts/delivery.mjs spend [--since <iso>] [--until <iso>] [--by plan] [--json]
 node .claude/skills/delivery-monitor/scripts/delivery.mjs doctor
 node .claude/skills/delivery-monitor/scripts/delivery.mjs report [--json] [--html] [--out <f>] [--from-json <f>] [--since 2026-09-01] [--level task] [--class M]
-#    EPAM Level 4 evidence (R1–R10, A1–A7), period ≤ one month; imports Codex runs first
-node .claude/skills/delivery-monitor/scripts/delivery.mjs report --assess --since <iso> --until <iso> [--declared <f>] [--prs-json <f>]
+#    Which factory worked on which merged change, what all steps cost, and what the records cannot show (see "Work and changes")
+node .claude/skills/delivery-monitor/scripts/delivery.mjs report --trace [--since <iso>] [--until <iso>] [--json]
 # 6. Optional: manually rebuild or inspect calibration (plan register rebuilds it automatically)
 node .claude/skills/delivery-monitor/scripts/delivery.mjs calibrate [--dry-run] [--json] [--half-life 42]
 # 7. Optional, once after upgrading: log the session and run files as they are now (not idempotent; --dry-run lists them)
@@ -160,6 +162,18 @@ history keep the reason, the session counts as deliberately unlinked, and neithe
 check fails open: with an unreadable profile, session file or `planLink` value it lets the call proceed and writes one
 `plan-link-unavailable` diagnostic per session. `install-hooks.mjs --doctor` prints `plan link: <mode>`.
 
+**Work and changes.** `report --trace` reads the pull requests merged into the default branch and the commits made straight to it, and puts each in the
+first group that fits: a factory wrote it, a factory took part, another agent, main session only, unclear, cannot link (with the reason), no link
+found. Without `gh` it counts commits instead and says so; when a list may be cut short it says `no data`. It shows every step of the period, merged
+or not, by factory and phase with cost and tokens, then human and agent time, the budget limits, and what it cannot see. It gives facts, no verdict.
+Housekeeping is a title starting with `chore`, `docs` or `ci` (then `:` or `(`); it is counted and marked, never left out. A project adds
+its own title types with `housekeepingTypes` in the profile, for example `["board"]`, and its own factories with `factories`.
+"No link found" does not mean that a person did the work: a colleague's steps may be on another machine.
+
+`link` records work the monitor cannot see. The same `--id` and change twice is one record. The report counts it with its role's factory and marks it as
+declared. It takes no cost, because the same run may already be imported. `--branch` records the commit the branch is at now, so call it before the merge.
+Name the factory with `--factory` when the role is not an installed one. `report --assess` is replaced by `--trace`; it still runs, for one release.
+
 **Task USD budget guard (Claude Code, best effort).** The budget is a best-effort guard, not a ceiling and not a spending
 limit. It refuses tool calls when it can show that a task's recorded cost is over a threshold. Its limits:
 
@@ -170,7 +184,7 @@ limit. It refuses tool calls when it can show that a task's recorded cost is ove
   usage to the task cost recorded at its first tool call.
 - A refused tool call is not verified on a real host to end all spending. The refused subagent still writes a final message,
   and the orchestrator continues.
-- It judges the task's sub-agent cost. A `codex:` key (a Codex run imported by `backfill --codex [--codex-dir <dir>]` or `report --assess`)
+- It judges the task's sub-agent cost. A `codex:` key (a Codex run imported by `backfill --codex [--codex-dir <dir>]`)
   counts toward no task's cost. A `codex exec` launch that names a budgeted task is checked before it starts.
 - It is not a security control. A subagent's transcript is the evidence for its own live usage, so a subagent that writes
   usage lines into its transcript raises its own task's cost. That can only refuse later work on that task, and a
@@ -208,10 +222,8 @@ not on repair.
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
 lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
 `BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile limits for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
-`budgetSessionUsd` (250) per main-session segment. `report --assess` checks them; nothing at runtime does (the guard refuses only on a plan task range). The project total includes ownerless
+`budgetSessionUsd` (250) per main-session segment. `report --trace` compares them; nothing at runtime does (the guard refuses only on a plan task range). The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
-`report --assess` leaves housekeeping PRs out of R1 and R9: a title starting with `chore`, `docs` or `ci` (then `:` or `(`) that no done event names. A project adds its own title types with `housekeepingTypes` in the profile, for example `["board"]`.
-`report --assess` links a PR to at most one plan (`resolvePr` in `scripts/lib/pr-backfill.mjs`, shared with `backfill --pr`). A ref in the PR title links only when the head or title also names the plan's campaign (the first segment of the run id); a branch alias or `branch_map` match needs no campaign and outranks a title match; matches in several plans link nothing. Each R1/R9 miss has a `cause`: `unpriced`, `plan-level`, `unbound`, `elsewhere` or `none` for a linked PR with no priced step on its item (the last four from stored steps whose recorded branch is the PR head: a hint to check, never a credit), and `ambiguous`, `not-done`, `no-campaign` or `no-item` for a PR not linked. R2 lists the period's steps bound to no plan by session (`unbound_sessions`).
 Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced
 only by a rename; one that does not parse is treated as absent and the dispatch is evaluated again.
 

@@ -15,13 +15,14 @@ import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
 import { makeRoster, unmappedFactories } from './lib/roster.mjs';
-import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA, assessPeriod, parseDeclared, readDiagnosticRecords, renderAssessMarkdown } from './lib/report.mjs';
-import { HOUSEKEEPING_TYPE, assess } from './lib/assess.mjs';
+import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
+import { HOUSEKEEPING_TYPE } from './lib/steps.mjs';
+import { renderTrace, traceReport } from './lib/trace.mjs';
+import { declareLink } from './lib/declare.mjs';
 import { episodeOf } from './lib/timeline.mjs';
-import { effortRollup } from './lib/effort.mjs';
 import { doctorReport, hookRel, skillRootOf } from './install-hooks.mjs';
 import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibration } from './lib/calibrate.mjs';
-import { BUILTIN_PRICES, builtinPricesAsOf, loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
+import { loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
 import { renderSpend, spendReport, statusSpend } from './lib/spend.mjs';
 import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
@@ -555,7 +556,7 @@ function cmdProfile(repo, p, io) {
  * writeFileSync(true, ...) TypeError; `--out` resolves against `repo` like `--from` does elsewhere. */
 function cmdReport(repo, p, io, now) {
   const f = p.flags;
-  if (f.assess) return cmdReportAssess(repo, f, io, now);
+  if (f.trace || f.assess) return cmdReportTrace(repo, f, io, now);
   if (f.calibrate) throw cliError('USAGE', '--calibrate is not in M1');
   if (f.json && f.html) throw cliError('USAGE', '--json and --html are exclusive');
   const outFlag = f.out != null ? requireValue(f, 'out') : null;
@@ -576,27 +577,13 @@ function cmdReport(repo, p, io, now) {
   write(f.json ? `${JSON.stringify(doc, null, 2)}\n` : (f.html ? renderHtml(doc) : renderMarkdown(doc)));
   return 0;
 }
-/** `report --assess --since <iso> --until <iso> [--declared <file>] [--prs-json <file>] [--default-branch <b>] [--codex-dir <dir>]`:
- * the Markdown evidence on stdout for EPAM Level 4 (R1–R10) and Advanced (A1–A7) over a period of at most one month.
- * Imports Codex runs first (only rollout files written since the period start); an import failure is a note in the report, not
- * an error. A bad profile limit, unreadable prices or attribution are cliErrors (exit 2), never INTERNAL. */
-function cmdReportAssess(repo, f, io, now) {
-  for (const k of ['json', 'html', 'from-json', 'out', 'plan', 'cutoff', 'level', 'class', 'latest-estimate', 'calibrate']) if (f[k] != null) throw cliError('USAGE', `--assess prints Markdown only; --${k} does not apply`);
-  const { since, until } = assessPeriod(f.since != null ? requireValue(f, 'since') : null, f.until != null ? requireValue(f, 'until') : null);
-  let declared = {}, declaredSource = null;
-  if (f.declared != null) {
-    declaredSource = requireValue(f, 'declared'); const file = resolve(repo, declaredSource); requireFile(file);
-    declared = parseDeclared(readFileSync(file, 'utf8'), declaredSource);
-  }
-  const prsJson = f['prs-json'] != null ? requireValue(f, 'prs-json') : null, branch = f['default-branch'] != null ? requireValue(f, 'default-branch') : null;
-  const codexDir = f['codex-dir'] != null ? resolve(repo, requireValue(f, 'codex-dir')) : defaultCodexDir(io.env);
-  let codexImport;
-  try { codexImport = importCodex(repo, { codexDir, now, since }); } catch (e) { codexImport = { error: String(e.message).split('\n')[0] }; }
-  const assessed = assess(repo, { since, until, prsJson, defaultBranch: branch, env: io.env, ...(io.gh ? { exec: io.gh } : {}) });
-  const text = renderAssessMarkdown({ generated_at: nowIso(now), assessed, effort: effortRollup(repo, { since, until }), declared, declaredSource, diagnostics: readDiagnosticRecords(repo), codexImport,
-    paths: { roots: [...new Set([resolve(repo), resolveOwnerRepo(repo)])], builtinPrices: BUILTIN_PRICES, builtinAsOf: builtinPricesAsOf() } });
-  io.stdout.write(text);
-  return 0;
+/** `report --trace [--since <iso>] [--until <iso>] [--json]`. `--assess`, the command it replaces, still takes its old flags for one release. */
+function cmdReportTrace(repo, f, io, now) {
+  for (const k of ['html', 'from-json', 'out', 'plan', 'cutoff', 'level', 'class', 'latest-estimate', 'calibrate']) if (f[k] != null) throw cliError('USAGE', `--${k} does not apply to --trace`);
+  const date = (k) => (f[k] != null ? isoOrThrow(requireValue(f, k), `--${k}`) : null);
+  if (f.assess) io.stderr.write('report --assess is replaced by --trace; --declared, --prs-json, --default-branch and --codex-dir have no effect. The next release removes it.\n');
+  const d = traceReport(repo, { since: date('since'), until: date('until'), env: io.env, now, ...(io.gh ? { exec: io.gh } : {}) });
+  io.stdout.write(f.json ? `${JSON.stringify(d, null, 2)}\n` : renderTrace(d)); return 0;
 }
 function cmdStatus(repo, p, io, now) {
   const planFlag = p.flags.plan != null ? requireValue(p.flags, 'plan') : null;
@@ -795,7 +782,14 @@ function cmdLinks(repo, p, io) {
   out(io, f.json ? JSON.stringify(d, null, 2) : renderLinksList(d)); return 0;
 }
 
-export const COMMANDS = { calibrate: cmdCalibrate, plan: cmdPlan, session: cmdSession, event: cmdEvent, retract: cmdRetract, profile: cmdProfile, report: cmdReport, spend: cmdSpend, status: cmdStatus, backfill: cmdBackfill, links: cmdLinks, doctor: cmdDoctor, history: cmdHistory };
+/** Work the monitor cannot see, reported by the project's own script. */
+function cmdLink(repo, p, io, now) {
+  const f = p.flags, v = (k) => (f[k] != null ? String(requireValue(f, k)) : null);
+  const r = declareLink(repo, { pr: v('pr'), commit: v('commit'), branch: v('branch'), role: v('role'), kind: v('kind'), id: v('id'), factory: v('factory') }, { now });
+  out(io, `${r.added ? 'LINKED' : 'UNCHANGED'} ${r.step} factory=${r.factory ?? 'unknown'}`); return 0;
+}
+
+export const COMMANDS = { calibrate: cmdCalibrate, plan: cmdPlan, session: cmdSession, event: cmdEvent, retract: cmdRetract, profile: cmdProfile, report: cmdReport, spend: cmdSpend, status: cmdStatus, backfill: cmdBackfill, links: cmdLinks, link: cmdLink, doctor: cmdDoctor, history: cmdHistory };
 export async function main(argv = process.argv.slice(2), { repo = process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), now = Date.now(), stdout = process.stdout, stderr = process.stderr, env = process.env, gh = null } = {}) {
   const io = { stdout, stderr, gh, env }; const p = parseArgs(argv); const fn = COMMANDS[p.cmd];
   if (!fn) { stderr.write(`USAGE(unknown command ${p.cmd ?? ''}; expected ${Object.keys(COMMANDS).join('|')})\n`); return 2; }

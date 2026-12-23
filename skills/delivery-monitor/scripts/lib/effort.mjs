@@ -1,5 +1,4 @@
-// STDLIB ONLY. Human and agent time for EPAM Level 4 requirement R3 ("human involvement under 30% of effort"), summed at report
-// time from the step records. Reads only: it writes nothing and reads no transcript.
+// STDLIB ONLY. Human and agent time, summed at report time from the step records. Reads only: it writes nothing and reads no transcript.
 //
 // Inputs, all from the dispatch store: on each main-session segment `claude:<session>:main.<8hex|unbound>`, `human` (one
 // [prev, t] pair per human message or command, prev = the record before it) and `agent` (assistant stretches, gap at most 300 s);
@@ -10,12 +9,12 @@
 //   never count twice. agent_hours_s: each step's own time merged, then added up over steps (parallel agents add up).
 //   share at cap c = human ÷ (human + agent clock); "no data" when there is agent time but no human event (a transcript with no
 //   human marker must never read as 0% human). human_events: distinct times t of human messages or commands in the period.
-// Ownership follows cost (`stepOwnership`, the mapping `assess` uses): a main segment → its plan; a sub-agent → the tasks
+// Ownership follows cost (`stepOwnership`, the mapping step costs use): a main segment → its plan; a sub-agent → the tasks
 // `taskCosts` gives its cost to, each 1/n of its hours when n tasks share it (as cost is split), its span on each task's clock;
 // a sub-agent with a plan and no task → the plan; a Codex run → its launch's plan and task. Unbound segments, `codex:*:none` and
 // sub-agents with no plan count in the period and in no plan (`outside_plans`).
 import { attributeSpend, loadRunsChecked } from './attribution.mjs';
-import { NO_DATA, checkedPeriod, stepKind, stepOwnership } from './assess.mjs';
+import { NO_DATA, checkedPeriod, stepKind, stepOwnership } from './steps.mjs';
 import { readDispatches, reduce } from './dispatches.mjs';
 import { resolveObservations } from './events.mjs';
 import { spendReport } from './spend.mjs';

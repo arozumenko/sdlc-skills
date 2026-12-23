@@ -169,9 +169,9 @@ line per stop that proved something new:
 | Field | Meaning |
 |---|---|
 | `v` | `link.v1` |
-| `step` | the step's key, as in the step file: `claude:<session>:<agent>`, or `claude:<session>:main.<segment>` |
+| `step` | the step's key, as in the step file: `claude:<session>:<agent>`, or `claude:<session>:main.<segment>`, or `declared:<id>` for the `link` command |
 | `role`, `factory`, `factory_version` | the role, and where it came from at that time; null when unknown or claimed by two factories |
-| `capture` | `hook`, or `recovered` for `backfill --links` |
+| `capture` | `hook`, `recovered` for `backfill --links`, or `declared` for `link` |
 | `at` | when the line was written |
 | `evidence` | a list, empty when the step touched no change |
 
@@ -179,8 +179,18 @@ Evidence is stored, not conclusions. `{t: "commit", sha, kind, how, at, run, bra
 is in the command or its output, or only the `time` fits; `log gone` or `not in log`: git no longer has the entry, so `sha` is
 null, and `from`, `to` and a hash of the message's first line, `said`, let the reader look for it among the pull requests' commits).
 `{t: "replaced", from, to}`: a commit an amend, rebase or cherry-pick replaced. `{t: "act", verb, pr | sha, at}`: a review, diff,
-test, merge or checkout. The reader settles a commit that two steps claim, treats an agent that the host copied into a resumed session as one step,
+test, merge or checkout. `{t: "declared", kind, pr | sha, at}`: what a project's own script said. The reader settles a commit that two steps claim, treats an agent that the host copied into a resumed session as one step,
 and joins commits with pull requests each time it runs. A failure to record leaves the diagnostic `links-failed` and nothing else.
+
+What each host gives, with the same factory installed on it:
+
+| Host | Step | Role and factory | Link to a change |
+|---|---|---|---|
+| Claude Code | yes, by hook | yes | yes |
+| Codex | yes, after `backfill --codex` | no | no |
+| any other | no | no | no |
+
+`link` adds a link on any host. `report --trace` names the installed hosts it cannot fully see.
 
 ## Budget events
 
