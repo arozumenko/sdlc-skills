@@ -12,26 +12,29 @@ Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.12 init 
 
 ### Changes that need attention when you update
 
-- `delivery-monitor`: cost warnings are on by default in Claude Code. The user sees them at the end of a turn as `Stop says: Cost warning
-  from the delivery monitor`. "Stop" is Claude Code's name for the end of a turn; the warning does not stop work. `"stepBudget": "off"` in
-  the profile silences them.
-- `delivery-monitor`: work on Opus 5.6 and Sonnet 5.6 counted as USD 0. It now has a price, also in reports about past work, so a planned
-  task on these models can reach its warning or its stop.
-- `delivery-monitor`: since 0.3.11 a report no longer imports Codex runs, which `report --assess` did in 0.3.10. A project that uses Codex
-  runs `delivery.mjs backfill --codex` itself, for example before each report. That brings in the cost. Which change the run worked on is a declaration of its own: `link`.
+- `delivery-monitor`: cost warnings are on by default in Claude Code. The user sees them at the end of a turn as `Stop says: Cost
+  warning from the delivery monitor`. "Stop" is Claude Code's name for the end of a turn; the warning does not stop work.
+  `"stepBudget": "off"` in the profile silences them.
+- `delivery-monitor`: work on Opus 5.6 and Sonnet 5.6 counted as USD 0. It now has a price, also in reports about past work, so a
+  planned task on these models can reach its warning or its stop.
+- `delivery-monitor`: since 0.3.11 a report no longer imports Codex runs, which `report --assess` did in 0.3.10. A project that uses
+  Codex runs `delivery.mjs backfill --codex` itself, for example before each report. That brings in the cost. Which change the run
+  worked on is a declaration of its own: `link`.
 
 ### Added
 
-- `delivery-monitor`: one warning when an agent run, a main session or a planned task passes its limit. The limits are `budgetDefaultUsd` (10)
-  for an agent run, `budgetSessionUsd` (250) for a main session on one plan, and the upper end of the planned range for a
-  task (times `budgetSoftMultiplier`). The agent hears it at its next tool call, the main session at its next launch of an agent, and the
-  user at the end of the next turn, each once. `status` shows a warning that neither of the last two has seen. The refusal of a task far over its range stays as it was.
-- `delivery-monitor`: a plan accepts any factory the project has installed or named in its profile, and records and budgets its agents. Before,
-  it accepted five fixed names and left out the agents of `product-management` and `security-testing`. An existing plan changes only
-  when someone runs `plan roster` or registers a new version of it; name all its factories again with `--factories` then. Agents given with
-  `--roster` or `--agents` must match the longer list. 0.3.11 can share such a plan and keeps the agents it knows.
-- `delivery-monitor`: `status`, `doctor` and the plan commands say when an agent is claimed by two factories or an install record cannot be
-  read, and `plan roster` names the agents it removes. `WARN ROSTER-UNMAPPED` is gone.
+- `delivery-monitor`: one warning when an agent run, a main session or a planned task passes its limit. The limits are
+  `budgetDefaultUsd` (10) for an agent run, `budgetSessionUsd` (250) for a main session on one plan, and the upper end of the
+  planned range for a task (times `budgetSoftMultiplier`). The agent hears it at its next tool call, the main session at its next
+  launch of an agent, and the user at the end of the next turn, each once. `status` shows a warning that neither of the last two has
+  seen, for seven days. The refusal of a task far over its range stays as it was.
+- `delivery-monitor`: a plan accepts any factory the project has installed or named in its profile, and records and budgets its
+  agents. Before, it accepted five fixed names and left out the agents of `product-management` and `security-testing`. An existing
+  plan changes only when someone runs `plan roster` or registers a new version of it; name all its factories again with
+  `--factories` then. Agents given with `--roster` or `--agents` must match the longer list. 0.3.11 can share such a plan and keeps
+  the agents it knows.
+- `delivery-monitor`: `status`, `doctor` and the plan commands say when an agent is claimed by two factories or an install record
+  cannot be read, and `plan roster` names the agents it removes. `WARN ROSTER-UNMAPPED` is gone.
 - `delivery-monitor`: prices of `claude-opus-5-6` and `claude-sonnet-5-6`.
 
 ## 0.3.11 - 2026-12-23
