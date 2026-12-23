@@ -16,7 +16,7 @@ import { appendLinks, factoryOf, linksOn } from '../scripts/lib/links.mjs';
 import { ShellRuns } from '../scripts/lib/shell-runs.mjs';
 import { stepEvidence } from '../scripts/lib/step-links.mjs';
 import { git, within } from '../scripts/lib/git.mjs';
-import { validRoster } from '../scripts/lib/roster.mjs';
+import { planAgents } from '../scripts/lib/plan-agents.mjs';
 import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
 import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
@@ -45,7 +45,7 @@ export function readStdinBounded(ms = 2000, max = 65536) {
 
 export { ownerRepo } from '../scripts/lib/paths.mjs';
 export { sessionRun } from '../scripts/lib/plan.mjs';
-export const rosterOf = (run) => new Set(validRoster(run.roster) ? run.roster.agents : []);
+export const rosterOf = (run) => planAgents(run) ?? new Set();
 
 export function findChildTranscript(payload) {
   const { session_id: sid, agent_id: aid } = payload; if (!sid || !aid) return null;
@@ -197,7 +197,7 @@ function handleStopUnsafe(payload, { repo, now = Date.now(), later } = {}) {
   const run = sessionRun(repo, 'claude', payload.session_id) ?? bindByBranch(repo, payload, now, slug);
   if (!run && outsideAnyPlan(repo, payload)) return none;
   if (!run) return { wrote: [], diagnostic: diagnose(repo, slug, 'unbound-session', payload, 'run: delivery.mjs session set --host claude --session <id> --plan <run>', now) };
-  if (!validRoster(run.roster)) return { wrote: [], diagnostic: diagnose(repo, slug, 'invalid-roster', payload, 'refresh plan roster with this installed skill', now) };
+  if (!planAgents(run)) return { wrote: [], diagnostic: diagnose(repo, slug, 'invalid-roster', payload, 'refresh plan roster with this installed skill', now) };
   const role = meta.agentType || payload.agent_type || null;
   let diagnostic = null;
   if (role && !rosterOf(run).has(role)) return none;

@@ -11,6 +11,7 @@ import { main } from '../scripts/delivery.mjs';
 import { doctorReport } from '../scripts/install-hooks.mjs';
 import { PLAN_LINK_DEFAULT } from '../scripts/lib/plan-link.mjs';
 import { saveRun } from '../scripts/lib/plan.mjs';
+import { planParticipants } from '../scripts/lib/plan-agents.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { deliveryDir, sessionPath } from '../scripts/lib/paths.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
@@ -567,4 +568,14 @@ test('planLink: validateProfile accepts off, warn and require and rejects anythi
     const r = await cliMain(f, ['profile', 'set', '--from', file]); assert.equal(r.code, code, `${JSON.stringify(value)}: ${r.stderr}`);
     if (code) assert.match(r.stderr, /planLink must be one of "off", "warn", "require"/);
   }
+});
+test('an agent of a factory of the project is recorded on the plan and refused over the hard limit; one of no participating factory is neither',()=>{
+ const f=fixture();for(const a of ['etl-dev','other'])mkdirSync(join(f.repo,'.claude/agents',a),{recursive:true}),writeFileSync(join(f.repo,'.claude/agents',a,'AGENT.md'),'role');
+ writeFileSync(join(f.d,'profile.json'),JSON.stringify({factories:[{name:'data-team',owner:'T',roles:['etl-dev']}]}));
+ Object.assign(f.run,planParticipants(f.repo,['feature-development','data-team']));saveRun(f.repo,f.run);
+ const as=(c,role)=>{const meta=c.path.replace('.jsonl','.meta.json');writeFileSync(meta,JSON.stringify({...JSON.parse(readFileSync(meta,'utf8')),agentType:role}));c.payload.agent_type=role;return c;};
+ const ended=()=>resolveObservations(f.repo).active.filter(o=>o.event==='dispatch_ended').map(o=>o.role);
+ assert.equal(denied(hook(f,as(child(f,'x',20),'other').payload)),false);stop(f,as(child(f,'x',20),'other'));assert.deepEqual(ended(),[]);
+ assert.equal(denied(hook(f,as(child(f,'a',9.5),'etl-dev').payload)),true);stop(f,as(child(f,'a',9.5),'etl-dev'));assert.deepEqual(ended(),['etl-dev']);
+ const next=pre();next.tool_input.subagent_type='etl-dev';assert.equal(denied(hook(f,next)),true);assert.equal(denied(hook(f,pre())),true);
 });

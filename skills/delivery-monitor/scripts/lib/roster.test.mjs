@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FACTORIES, installedAgents, makeRoster, unmappedFactories, validRoster } from './roster.mjs';
+import { FACTORIES, installedAgents, makeRoster, validRoster } from './roster.mjs';
 test('factory map intersects installed roles on every supported layout', () => {
   for (const host of ['.claude', '.cursor', '.windsurf', '.github', '.codex']) {
     const repo = mkdtempSync(join(tmpdir(), 'dm-roster-'));
@@ -50,7 +50,7 @@ test('release-engineer is retained in default and requested rosters', () => {
   }
 });
 
-// product-management and security-testing ship no role map in this skill. Their plans register; the roster holds no role of theirs.
+// What 0.3.11 reads. The roles of product-management and security-testing are beside the roster (plan-agents.mjs), never in it.
 test('a factory with no role map gives a valid roster with none of its roles; an unknown factory id is still refused', () => {
   const repo = mkdtempSync(join(tmpdir(), 'dm-unmapped-roster-'));
   try {
@@ -58,12 +58,11 @@ test('a factory with no role map gives a valid roster with none of its roles; an
     assert.deepEqual(FACTORIES, ['feature-development', 'test-automation', 'manual-qa', 'product-management', 'security-testing']);
     const alone = makeRoster(repo, ['security-testing']);
     assert.deepEqual([alone.factories, alone.agents], [['security-testing'], []]);
-    assert.equal(validRoster(alone), true); assert.deepEqual(unmappedFactories(alone), ['security-testing']);
+    assert.equal(validRoster(alone), true);
     assert.equal(validRoster({ ...alone, agents: ['security-lead'] }), false, 'a role the map does not hold is never valid');
     const mixed = makeRoster(repo, ['security-testing', 'feature-development']);
     assert.deepEqual([mixed.factories, mixed.agents], [['feature-development', 'security-testing'], ['js-dev']]);
-    assert.equal(validRoster(mixed), true); assert.deepEqual(unmappedFactories(mixed), ['security-testing']);
-    assert.deepEqual(unmappedFactories(makeRoster(repo, ['feature-development'])), []);
+    assert.equal(validRoster(mixed), true);
     assert.throws(() => makeRoster(repo, ['ops']), /unknown participating factory/);
     assert.equal(validRoster({ ...alone, factories: ['ops'] }), false);
     assert.throws(() => makeRoster(repo, ['security-testing'], ['security-lead']), /roster must equal/);

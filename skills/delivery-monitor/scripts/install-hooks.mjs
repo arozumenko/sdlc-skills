@@ -10,7 +10,7 @@ import { currentSession, deliveryDir, sessionPath, sessionsDir, resolveOwnerRepo
 import { peopleWithoutSteps } from './lib/dispatches.mjs';
 import { listRuns } from './lib/plan.mjs';
 import { git as gitq, gitState } from './lib/git.mjs';
-import { unmappedFactories, validRoster } from './lib/roster.mjs';
+import { planAgents, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { UNCONDITIONAL_CAVEATS, budgetCheckText, readDiagnostics } from './lib/report.mjs';
 import { budgetCheckState } from './lib/budget.mjs';
 import { pricesAge, pricesStaleText } from './lib/cost.mjs';
@@ -167,7 +167,7 @@ function stagingLeaks(tel, git) {
 
 /** One structured finding per doctor line. `git(cwd, args) → string|null` (lib/git.mjs `git` contract) and
  * `gitExec(cwd, args) → { ok, status, reason? }` default to direct spawns; doctor injects its hardened runner. */
-export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitExec = gitExecq, now = Date.now() } = {}) {
+export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitExec = gitExecq, now = Date.now(), checkout: ranIn = null } = {}) {
   const physical = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
   const asked = physical(repo);
   repo = resolveOwnerRepo(repo, git);
@@ -239,10 +239,11 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   // Printed only when stale: a model missing from an old table is unpriced, and nothing else says so.
   const stalePrices = pricesStaleText(pricesAge(repo, { now }));
   if (stalePrices) add('warning', `prices: stale — ${stalePrices}`);
-  for (const r of runs.filter((r) => r.status === 'open')) {
-    const rosterOk = validRoster(r.roster);
-    const unmapped = rosterOk ? unmappedFactories(r.roster) : [];
-    add(rosterOk ? 'ok' : 'warning', `roster: ${r.run} ${rosterOk ? 'valid' : 'INVALID (refresh with plan roster)'}${unmapped.length ? ` (no role map for ${unmapped.join(', ')}: the hook records no dispatch of its agents)` : ''}`);
+  const open = runs.filter((r) => r.status === 'open'), newsOf = open.length ? rosterNews(repo, { checkout: ranIn ?? asked }) : null;
+  for (const r of open) {
+    const news = planAgents(r) ? rosterNewsText(r, newsOf(r)) : null;
+    if (news) add('warning', `roster: ${news}`);
+    else add(planAgents(r) ? 'ok' : 'warning', `roster: ${r.run} ${planAgents(r) ? 'valid' : 'INVALID (refresh with plan roster)'}`);
   }
   if (existsSync(sessionsDir(repo))) {
     for (const f of readdirSync(sessionsDir(repo)).filter((n) => n.endsWith('.json')).sort()) {
