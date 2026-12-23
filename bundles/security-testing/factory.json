@@ -5,7 +5,8 @@
   "agents": [],
   "localAgents": ["security-lead", "threat-modeler", "security-reviewer"],
   "localSkills": ["secure-code-review", "threat-modeling", "security-test-planning", "risk-register", "security-engagement"],
-  "skills": ["memory", "knowledge-curation"],
+  "skills": ["memory", "knowledge-curation", "delivery-monitor"],
+  "deliveryTracking": false,
   "briefings": {
     "security-lead": "briefings/security-lead.md",
     "threat-modeler": "briefings/threat-modeler.md",

@@ -197,7 +197,7 @@ never overwritten. See [`MAINTENANCE.md`](MAINTENANCE.md) for the full rules.
 `--exclude <ids>` skips agents or skills on this and later runs (it never
 deletes them). With `delivery-monitor` and a Claude target, `init` and `--update`
 wire its tracking hooks, unless you removed them or the factory does not track by
-default (`test-automation`). `init delivery-tracking on` or `off` changes only this.
+default (`test-automation`, `security-testing`). `init delivery-tracking on` or `off` changes only this.
 Both choices are kept in `.agents/sdlc-skills.lock.json`, the install record. If it
 cannot be read, `init` warns, leaves the hooks as they are and does not rewrite it.
 In a linked git worktree `init` wires nothing and prints the command to run in the main checkout.
