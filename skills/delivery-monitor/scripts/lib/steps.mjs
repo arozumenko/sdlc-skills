@@ -114,6 +114,6 @@ export function periodSteps(repo, { since = null, until = null } = {}) {
   const bucket = (kind, usd) => { const xs = steps.filter((s) => s.limit.kind === kind); return { ...(usd != null ? { usd } : {}), steps: xs.length, tokens: xs.reduce((n, s) => n + s.tokens, 0), cost_usd: round(xs.reduce((n, s) => n + s.cost_usd, 0)) }; };
   const closed = new Map(); for (const s of raw.snapshots) closed.set(s.dispatch_key, Math.max(closed.get(s.dispatch_key) ?? -Infinity, Date.parse(s.captured_at)));
   const lost = [...raw.gaps].filter((k) => within(period, raw.gapTimes.get(k)) && !((closed.get(k) ?? -Infinity) > Date.parse(raw.gapTimes.get(k)))).length;
-  return { period, steps, no_start: noStart, unread: { malformed_steps: raw.malformed, malformed_events: resolved.counts.malformed, stops_without_record: lost }, limits: { plan_range: bucket('plan-range'), default_dispatch: bucket('default-dispatch', limits.dispatchUsd), default_session: bucket('default-session', limits.sessionUsd),
+  return { period, steps, no_start: noStart, unread: { malformed_steps: raw.malformed, malformed_events: resolved.counts.malformed + resolved.counts.unknownVersion, stops_without_record: lost }, limits: { plan_range: bucket('plan-range'), default_dispatch: bucket('default-dispatch', limits.dispatchUsd), default_session: bucket('default-session', limits.sessionUsd),
     crossed: steps.filter((s) => s.crossed).map((s) => ({ step: s.key, limit: s.limit.kind, limit_usd: s.limit.usd ?? s.limit.items.reduce((n, i) => n + i.high_usd, 0), cost_usd: s.cost_usd })) } };
 }

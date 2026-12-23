@@ -8,7 +8,7 @@ const LIMIT = 1000, BATCH = 25, FIELDS = 'number,title,headRefName,baseRefName,s
 const ghExec = (cmd, args, repo) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
 const ms = (x) => (x ? Date.parse(x) : NaN);
 
-/** `{repository, host, defaultBranch, prs}` from gh: pull requests merged or closed since `since`, and all open ones, each with every
+/** `{repository, host, defaultBranch, tip, prs}` from gh (`tip`: the commit the default branch is at there): pull requests merged or closed since `since`, and all open ones, each with every
  * commit. `also`: numbers to read whenever they were merged. A full list is read again in slices of days. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
 export function readPullRequests(repo, { exec = ghExec, since = null, now = Date.now(), also = [] } = {}) {
   const gh = (...args) => { try { return JSON.parse(exec('gh', args, repo)); } catch (e) { throw cliError('USAGE', `gh ${args.slice(0, 2).join(' ')} failed (${String(e.stderr || e.message).trim().split('\n')[0]})`); } };
@@ -27,13 +27,14 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
   const prs = [...new Map(found.map((p) => [p.number, { number: p.number, title: p.title, head: p.headRefName, base: p.baseRefName, state: p.state, created: p.createdAt, ended: p.mergedAt ?? p.closedAt ?? null, mergeSha: p.mergeCommit?.oid ?? null, commits: [] }])).values()];
   const fields = (after) => `commits(first:100${after ? `,after:"${after}"` : ''}){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid authoredDate message}}}`;
   const ask = (body) => gh('api', 'graphql', '-f', `query=query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${body}}}`).data.repository;
+  const tip = ask('defaultBranchRef{target{oid}}').defaultBranchRef?.target?.oid ?? null;
   for (let i = 0; i < prs.length; i += BATCH) {
     const part = prs.slice(i, i + BATCH), got = ask(part.map((p) => `p${p.number}:pullRequest(number:${p.number}){${fields()}}`).join(' '));
     for (const p of part) for (let page = got[`p${p.number}`].commits; page; page = page.pageInfo?.hasNextPage ? ask(`p:pullRequest(number:${p.number}){${fields(page.pageInfo.endCursor)}}`).p.commits : null) {
       p.commits.push(...page.nodes.map(({ commit: c }) => ({ sha: c.oid, at: ms(c.authoredDate), subject: c.message.split('\n')[0] })));
     }
   }
-  return { repository: about.nameWithOwner, host: about.url ? new URL(about.url).host : null, defaultBranch: about.defaultBranchRef.name, prs };
+  return { repository: about.nameWithOwner, host: about.url ? new URL(about.url).host : null, defaultBranch: about.defaultBranchRef.name, tip, prs };
 }
 
 /** Where the history of `branch` is read: the copy of the remote's when there is one. Null without the branch. */
@@ -46,13 +47,12 @@ export function localDefaultBranch(repo) {
 }
 
 /** What this checkout cannot say about the direct commits of `branch` since `since`: `{reason}` when it cannot list them all, `{until}` when it
- * lacks a merge that GitHub has, so later ones may be missing; `{}` when nothing speaks against the list. */
-export function historyGap(repo, branch, prs, { since = null } = {}) {
+ * is behind `tip`, so later ones may be missing; `{}` when nothing speaks against the list. */
+export function historyGap(repo, branch, { since = null, tip = null } = {}) {
   const ref = branchRef(repo, branch); if (!ref) return { reason: `${branch} is not in this checkout` };
   const times = (git(repo, ['log', '--first-parent', '--format=%ct', ref, '--']) ?? '').split('\n').filter(Boolean).map((t) => Number(t) * 1000); if (!times.length) return { reason: `the history of ${branch} cannot be read` };
   if (git(repo, ['rev-parse', '--is-shallow-repository']) === 'true' && !(since && times.at(-1) <= ms(since))) return { reason: 'the clone is shallow: its history is cut short' };
-  const last = prs.filter((p) => p.state === 'MERGED' && p.base === branch && p.mergeSha).sort((a, b) => ms(b.ended) - ms(a.ended))[0];
-  return last && isAncestor(repo, last.mergeSha, ref) !== true ? { until: new Date(times[0]).toISOString() } : {};
+  return tip && isAncestor(repo, tip, ref) !== true ? { until: new Date(times[0]).toISOString() } : {};
 }
 
 /** `[{sha, at, authored, subject, shas}]`, oldest first: what reached `branch` without a pull request of `prs`. `shas`: the commit, and for a

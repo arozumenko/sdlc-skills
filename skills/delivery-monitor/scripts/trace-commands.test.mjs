@@ -25,11 +25,12 @@ function project(t) {
       { type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: r.stdout, is_error: false }] } }]; };
   const at = (file, rows) => { const path = join(config, 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'), file); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, `${rows.flat().map((r) => JSON.stringify(r)).join('\n')}\n`); return path; };
   const agent = (id, role, ...rows) => writeFileSync(at(`s1/subagents/agent-${id}.jsonl`, rows.flat().map((r) => ({ ...r, agentId: id }))).replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: role }));
-  const session = (...rows) => at('s1.jsonl', rows), prs = [];
+  const session = (...rows) => at('s1.jsonl', rows), prs = [], tip = {};
   const pr = (number, commits, o = {}) => prs.push({ number, title: `T${number}`, headRefName: `h${number}`, baseRefName: 'main', state: 'MERGED', createdAt: soon(), closedAt: soon(), mergedAt: soon(), mergeCommit: { oid: String(number).padStart(40, 'e') }, commits, ...o });
   const gh = (cmd, a) => { if (a[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } });
     if (a[1] === 'view') { const x = prs.find((y) => String(y.number) === a[2]); if (!x) throw new Error('no such pull request'); const { commits, old, ...rest } = x; return JSON.stringify(rest); }
     if (a[1] === 'list') return JSON.stringify(prs.filter((x) => !x.old).filter((x) => x.state.toLowerCase() === a[a.indexOf('--state') + 1]).map(({ commits, old, ...x }) => x));
+    if (/defaultBranchRef/.test(a.at(-1))) return JSON.stringify({ data: { repository: { defaultBranchRef: { target: { oid: tip.sha ?? git('rev-parse', '-q', '--verify', 'HEAD') } } } } });
     return JSON.stringify({ data: { repository: Object.fromEntries(prs.map((x) => [`p${x.number}`, { commits: { totalCount: x.commits.length, nodes: x.commits.map((oid) => ({ commit: { oid, authoredDate: '2026-11-02T10:00:00Z', message: 'm' } })) } }])) } }); };
   const cli = async (argv, exec = gh) => { let out = '', err = ''; const code = await main(argv, { repo, env: { ...ENV, CLAUDE_CONFIG_DIR: config }, gh: exec, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } }); return { code, out, err }; };
   const collect = async () => { for (const how of ['--links', '--transcripts']) { const r = await cli(['backfill', how]); assert.equal(r.code, 0, r.err); } };
@@ -37,7 +38,7 @@ function project(t) {
   const trace_ = async () => JSON.parse((await cli(['report', '--trace', '--json'], () => { throw new Error('no gh'); })).out);
   const files = (kind) => readdirSync(deliveryDir(repo)).filter((f) => f.startsWith(`${kind}-`)), lines = () => files('links').flatMap((f) => readFileSync(join(deliveryDir(repo), f), 'utf8').trim().split('\n'));
   const commit = (branch, subject, o) => { git('switch', '-q', 'main'); const rows = run(`git switch -q -c ${branch} && git commit -q --allow-empty -m "${subject}"`, o), sha = git('rev-parse', 'HEAD'); git('switch', '-q', 'main'); return [rows, sha]; };
-  return { root, repo, git, run, agent, session, pr, prs, gh, cli, collect, trace, trace_, lines, files, commit };
+  return { root, tip, repo, git, run, agent, session, pr, prs, gh, cli, collect, trace, trace_, lines, files, commit };
 }
 const groupOf = (d) => Object.fromEntries(d.changes.map((c) => [c.number ?? c.subject, c.group]));
 const lockHosts = (repo, targets) => writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ v: 1, targets }));
@@ -131,14 +132,28 @@ test('a person who only wrote events here is not counted as someone else', async
 
 test('the direct commits are "no data", not zero, when the default branch is not here or its history is cut short', async (t) => {
   const p = project(t), [a, sha] = p.commit('a', 'some work'); p.agent('a', 'js-dev', a); p.pr(1, [sha]); await p.collect(); p.git('switch', '-q', 'a'); p.git('branch', '-q', '-D', 'main');
-  let j = await p.trace(); assert.deepEqual([j.totals.pull_requests, j.totals.direct_commits, j.groups['no link found'].direct_commits], [1, null, null]); assert.match(j.source.direct_reason, /main is not in this checkout/); assert.match((await p.cli(['links', '--list'])).out, /not known: main is not in this checkout/);
+  let j = await p.trace(); assert.deepEqual([j.totals.pull_requests, j.totals.direct_commits, j.groups['no link found'].direct_commits], [1, null, null]); assert.match(j.source.direct_reason, /main is not in this checkout/); assert.match((await p.cli(['links', '--list'])).out, /may be missing: main is not in this checkout/);
   assert.match((await p.cli(['report', '--trace'])).out, /made straight to the branch: no data/); assert.equal((await p.trace_()).source.kind, 'no data');
   p.git('switch', '-q', '-c', 'main'); execFileSync('git', ['-C', p.repo, 'commit', '-q', '--allow-empty', '-m', 'tip'], { env: { ...ENV, GIT_COMMITTER_DATE: soon() } }); writeFileSync(join(p.repo, '.git', 'shallow'), `${p.git('rev-parse', 'HEAD')}\n`);
   j = await p.trace(); assert.equal(j.totals.direct_commits, null); assert.match(j.source.direct_reason, /shallow/);
 });
-test('a checkout that lacks a merged pull request says how far it knows the direct commits', async (t) => {
-  const p = project(t), [a, sha] = p.commit('a', 'some work'); p.agent('a', 'js-dev', a); p.pr(1, [sha]); await p.collect(); assert.match((await p.trace()).source.direct_until, /^2020-01-01/); assert.match((await p.cli(['report', '--trace'])).out, /known up to 2020-01-01/);
-  p.prs[0].mergeCommit = { oid: p.git('rev-parse', 'main') }; assert.equal((await p.trace()).source.direct_until, undefined);
+test('a checkout behind the default branch on GitHub says how far it knows the direct commits, also when it has every merge', async (t) => {
+  const p = project(t), [a, sha] = p.commit('a', 'some work'); p.agent('a', 'js-dev', a); p.pr(1, [sha], { mergeCommit: { oid: p.git('rev-parse', 'main') } }); await p.collect(); p.tip.sha = p.git('rev-parse', 'main'); assert.equal((await p.trace()).source.direct_until, undefined);
+  p.tip.sha = 'f'.repeat(40); assert.match((await p.trace()).source.direct_until, /^2020-01-01/); assert.match((await p.cli(['report', '--trace'])).out, /known up to 2020-01-01/);
+});
+test('commits of a history that is cut short are in no number', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('git commit -q --allow-empty -m "straight one"')); await p.collect(); execFileSync('git', ['-C', p.repo, 'commit', '-q', '--allow-empty', '-m', 'chore: tip'], { env: { ...ENV, GIT_COMMITTER_DATE: soon() } });
+  writeFileSync(join(p.repo, '.git', 'shallow'), `${p.git('rev-parse', 'HEAD~1')}\n`); const j = await p.trace('--since', soon(-9)); assert.deepEqual([j.totals.direct_commits, j.totals.housekeeping, j.changes, j.factories], [null, 0, [], []]); assert.equal(j.steps[0].place, 'merged change', 'where the step went is still known');
+});
+test('work declared for an old change moves the start of the period, and the changes since then are all listed', async (t) => {
+  const p = project(t), at = (d) => ({ mergedAt: `${d}T00:00:00Z`, closedAt: `${d}T00:00:00Z` }), list = [[1, '2026-01-05'], [2, '2026-02-01']]; for (const [n, d] of list) p.pr(n, [String(n).repeat(40)], at(d));
+  const gh = (c, a) => { if (a[1] !== 'list' || !a.includes('merged')) return p.gh(c, a); const from = /merged:(\S+?)\.\./.exec(a.at(-1))[1]; return JSON.stringify(JSON.parse(p.gh(c, a)).filter((x) => x.mergedAt.slice(0, 10) >= from)); };
+  await p.cli(['link', '--pr', '1', '--role', 'r', '--factory', 'team', '--kind', 'wrote', '--id', 'x']); const j = JSON.parse((await p.cli(['report', '--trace', '--json'], gh)).out);
+  assert.deepEqual([j.period.since.slice(0, 10), groupOf(j)[1], groupOf(j)[2], j.time.period], ['2026-01-05', 'factory wrote it', 'cannot link', undefined]);
+});
+test('a recording that failed is counted, by what failed', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); writeFileSync(join(deliveryDir(p.repo), 'diagnostics-x.jsonl'), ['main-session-capture-failed', 'stop-hook-failed', 'stop-hook-failed'].map((kind) => `${JSON.stringify({ at: new Date().toISOString(), kind, session: 's', agent_id: null, detail: 'x' })}\n`).join(''));
+  assert.equal((await p.trace()).gaps.captures_failed, 3); assert.match((await p.cli(['report', '--trace'])).out, /3 recordings failed/);
 });
 test('without dates the period starts with the oldest record of any kind, for changes, costs and time alike', async (t) => {
   const p = project(t), old = (rows) => rows.map((r) => ({ ...r, timestamp: r.timestamp.replace(/^\d{4}/, '2025') })); p.agent('o', 'js-dev', old(p.run('ls'))); await p.cli(['backfill', '--transcripts']);
@@ -155,8 +170,8 @@ test('a branch is taken as it is here, not as it was pushed', async (t) => {
 });
 test('a declared merge commit is its pull request; an old declared pull request is found; one that is not found is said', async (t) => {
   const p = project(t); p.git('commit', '-q', '--allow-empty', '-m', 'squashed (#1)'); const squash = p.git('rev-parse', 'HEAD'); p.pr(1, ['1'.repeat(40)], { mergeCommit: { oid: squash } }); const old = { old: true, mergedAt: '2026-01-05T00:00:00Z', closedAt: '2026-01-05T00:00:00Z' }; p.pr(2, ['2'.repeat(40)], old);
-  const link = (...a) => p.cli(['link', ...a, '--role', 'r', '--factory', 'team', '--kind', 'wrote']); await link('--commit', squash, '--id', 'a'); await link('--pr', '2', '--id', 'b'); await link('--pr', '99', '--id', 'c');
-  const j = await p.trace(); assert.deepEqual([groupOf(j)[1], groupOf(j)[2], j.gaps.declared_without_change], ['factory wrote it', 'factory wrote it', 1]); assert.match((await p.cli(['report', '--trace'])).out, /1 declared step names a change that was not found/);
+  const link = (...a) => p.cli(['link', ...a, '--role', 'r', '--factory', 'team', '--kind', 'wrote']); await link('--commit', squash, '--id', 'a'); await link('--pr', '2', '--id', 'b'); await link('--pr', '99', '--id', 'b');
+  const j = await p.trace(); assert.deepEqual([groupOf(j)[1], groupOf(j)[2], j.gaps.declared_without_change], ['factory wrote it', 'factory wrote it', 1]); assert.match((await p.cli(['report', '--trace'])).out, /1 declared link names a change that was not found/);
 });
 test('an agent stop that left no record is counted in its period only, and a later record settles it', async (t) => {
   const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); gap(p.repo, 'claude:s1:gone'); gap(p.repo, 'claude:s1:old', { now: Date.parse('2025-01-01T00:00:00Z') }); gap(p.repo, 'claude:s1:a', { now: Date.now() - DAY });
