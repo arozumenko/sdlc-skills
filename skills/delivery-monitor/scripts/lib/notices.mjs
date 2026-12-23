@@ -31,7 +31,8 @@ function create(path, text) {
   finally { rmSync(tmp, { force: true }); }
 }
 const KINDS = ['run', 'task', 'main', 'unpriced'];
-const isNotice = (n) => typeof n?.id === 'string' && KINDS.includes(n.kind) && Number.isFinite(n.cost_usd) && Number.isFinite(n.limit_usd);
+/** A notice counts only when it can be shown: nobody is marked as told about one that cannot. */
+const isNotice = (n) => { try { return typeof n.id === 'string' && KINDS.includes(n.kind) && Boolean(noticeText(n)); } catch { return false; } };
 /** Every notice that can be read and shown; a damaged one is passed over, so it cannot take the others with it. */
 function readNotices(repo) {
   const dir = deliveryDir(repo), out = [];
@@ -57,6 +58,8 @@ export function taskNoticeId(repo, run, item) {
   if (hasNotice(repo, id)) return id;
   return readNotices(repo).find((n) => n.kind === 'task' && n.run === run.run && canonicalBudgetItem(run, n.item_id) === item.item_id)?.id ?? id;
 }
+/** True once per notice for the running agent, also when a damaged notice is made again. */
+export const tellAgent = (repo, id) => create(markOf(repo, id, 'agent'), '');
 /** The notices of a session that `listener` ('session' or 'user') was not told; from now on it was. */
 export function takeNotices(repo, session, listener) {
   return readNotices(repo).filter((n) => n.session === session && n.kind !== 'unpriced' && create(markOf(repo, n.id, listener), ''));

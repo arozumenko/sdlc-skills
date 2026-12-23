@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
   deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage,
-  agentText, noticeRun, noticesOn, noticeTask, sessionText, takeNotices;
+  agentText, noticeRun, noticesOn, noticeTask, sessionText, takeNotices, tellAgent;
 async function loadEngine() {
   ({ bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
@@ -22,7 +22,7 @@ async function loadEngine() {
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
   ({ planLinkMode, deliberatelyUnlinked, planLinkMessage } = await import('../scripts/lib/plan-link.mjs'));
   ({ agentText, noticeRun, noticesOn, noticeTask, sessionText } = await import('../scripts/lib/step-notices.mjs'));
-  ({ takeNotices } = await import('../scripts/lib/notices.mjs'));
+  ({ takeNotices, tellAgent } = await import('../scripts/lib/notices.mjs'));
 }
 /** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
  * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
@@ -219,7 +219,7 @@ export function handlePreToolUse(payload, options = {}) {
       // After a failed check it is not known whether a task's range applies instead; the agent's stop looks again.
       const child = task || failed ? null : findChildTranscript(payload);
       if (child) made = noticeRun(repo, { session, agent, role: payload.agent_type ?? null, path: child.path, now });
-      if (made) text = agentText(made);
+      if (made && tellAgent(repo, made.id)) text = agentText(made);
     } else {
       const told = takeNotices(repo, session, 'session'); if (told.length) text = sessionText(told);
     }

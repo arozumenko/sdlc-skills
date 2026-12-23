@@ -139,7 +139,8 @@ test('the main session: a replaced transcript is not counted twice, and a damage
 });
 test('a damaged notice does not swallow a good one', (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a);
-  put(join(f.d, '.pending-notice-0.json'), { id: 'run:zz', kind: 'run', session: 's', at: '2026-12-23T00:00:00Z', cost_usd: null, limit_usd: 10 }); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
+  put(join(f.d, '.pending-notice-0.json'), { id: 'run:zz', kind: 'run', session: 's', at: '2026-12-23T00:00:00Z', cost_usd: null, limit_usd: 10 });
+  put(join(f.d, '.pending-notice-1.json'), { id: 'task:x', kind: 'task', session: 's', at: '2026-12-23T00:00:00Z', run: 'c/r', ref: 'T', cost_usd: 4, limit_usd: 3, high_usd: '3' }); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
 });
 test('a run or segment that could not be compared and then crosses is no longer called incomparable', (t) => {
   const f = project(t), a = agent(f, 'a1'); appendFileSync(join(f.repo, 'tr', 's.jsonl'), line(1, 'n', 'new')); assert.equal(turn(f, 200), undefined); a.spend(2); a.spend(1, 'new'); stop(f, a); assert.equal(status(f).length, 2);
@@ -153,4 +154,8 @@ test('a notice cut short is made again, by whoever finds the step over its limit
   const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b);
   for (const n of notices(f)) writeFileSync(join(f.d, n), '{"v":1,"id"'); assert.match(status(f).join(), /T went over the planned range/);
   stop(f, a); stop(f, b); const said = turn(f); assert.match(said, /task T/); assert.match(said, /agent b1/); assert.deepEqual(status(f), []);
+});
+test('an agent is told once, also when its notice is damaged and made again', (t) => {
+  const f = project(t), a = agent(f, 'a1'); a.spend(12); assert.ok(context(pre(f, a.call)));
+  writeFileSync(join(f.d, notices(f)[0]), '{'); assert.deepEqual(pre(f, a.call), {}); assert.match(turn(f), /agent a1/);
 });
