@@ -11,15 +11,18 @@ import { fileURLToPath } from 'node:url';
 // Run as the hook, the entry reads the payload first and loads the engine only for such a call. Imported as a module, the
 // engine is loaded at once, so `handleBudget` is ready and synchronous for its caller.
 let bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf, budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget,
-  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage;
+  deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso, taskCosts, taskKey, liveTaskCost, priorTaskCost, incrementalUsage, recordLaunch, planLinkMode, deliberatelyUnlinked, planLinkMessage,
+  agentText, noticeAgent, noticeFailed, noticesOn, noticeTask, runningUsage, sessionText, takeNotices;
 async function loadEngine() {
-  ({ bindByBranch, diagnose, findChildTranscript, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
+  ({ bindByBranch, diagnose, findChildTranscript, noticeFailed, resolveRefs, sessionRun, rosterOf } = await import('./dispatch-hook.mjs'));
   ({ budgetedItem, budgetInputs, budgetRuns, canonicalBudgetItem, recordBudget } = await import('../scripts/lib/budget.mjs'));
   ({ deliveryDir, ownerRepo, retryBusy, sha256, whoAmI, nowIso } = await import('../scripts/lib/paths.mjs'));
   ({ taskCosts, taskKey, liveTaskCost, priorTaskCost } = await import('../scripts/lib/task-costs.mjs'));
   ({ incrementalUsage } = await import('../scripts/lib/transcript-usage.mjs'));
   ({ recordLaunch } = await import('../scripts/lib/codex-import.mjs'));
   ({ planLinkMode, deliberatelyUnlinked, planLinkMessage } = await import('../scripts/lib/plan-link.mjs'));
+  ({ agentText, noticeAgent, noticesOn, noticeTask, runningUsage, sessionText } = await import('../scripts/lib/step-notices.mjs'));
+  ({ takeNotices } = await import('../scripts/lib/notices.mjs'));
 }
 /** A Codex launch: a simple command `codex exec` (after any `NAME=value` words), found by splitting the command at `;`, `&&`,
  * `||`, `|`, newlines and parentheses, with quoted text and heredoc bodies left out. Its folders, from the command text alone:
@@ -93,7 +96,8 @@ function unlinkedVerdict(repo, payload, runs, slug, now, lockRetry) {
   }
 }
 const decision = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}) {
+/** `onTask`: called with the planned task an allowed or refused call was checked against, and its cost; `onFailure`: the check could not be made. */
+export function handleBudget(payload, { repo, now = Date.now(), lockRetry, onTask = () => {}, onFailure = () => {} } = {}) {
   // This guard precedes owner resolution, filesystem reads and user lookup.
   if (!concernsBudget(payload)) return {};
   let slug;
@@ -125,6 +129,7 @@ export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}
         if (!Number.isFinite(launchCost) || launchCost < 0) throw new Error('invalid task cost');
         const result = retryBusy(() => recordBudget(repo, { run, item: task, cost: launchCost, dispatchKey: id, source: 'pre-dispatch', profile: inputs().profile, session: payload.session_id, agentId: payload.agent_id, now }), lockRetry);
         if (result.stopped) return decision(result.reason);
+        if (!payload.agent_id) onTask({ run, item: task, cost: launchCost, profile: inputs().profile });
       }
       if (!payload.agent_id) return {};
     }
@@ -187,12 +192,43 @@ export function handleBudget(payload, { repo, now = Date.now(), lockRetry } = {}
       writeCache(state);
     }
     if (result.stopped || state?.stopped) return decision(state?.reason ?? result.reason);
+    onTask({ run, item, cost, profile: inputs().profile });
     if (state && ['Agent', 'Task'].includes(payload.tool_name)) return handleBudget({ ...payload, agent_id: null, agent_type: null }, { repo, now });
     return {};
   } catch (e) {
+    onFailure();
     try { repo ??= ownerRepo(payload, process.env); slug ??= whoAmI(repo).slug; diagnose(repo, slug, 'budget-check-unavailable', payload, String(e.message), now, { lockRetry }); } catch { /* diagnostics are best effort */ }
     return {};
   }
+}
+/** What an allowed call has to say about cost, or null. An agent hears once that it, or its task, passed the limit; the main session
+ * hears at a launch of its own what its agents and turns passed. `task`: the planned task the call was checked against. */
+function costMessage(repo, payload, { task, failed, now }) {
+  const session = payload.session_id, agent = payload.agent_id;
+  if (!agent) {
+    if (task) noticeTask(repo, { task, session, now });
+    const told = takeNotices(repo, session, 'session');
+    return told.length ? sessionText(told) : null;
+  }
+  // After a failed check it is not known whether a task's range applies; the agent's stop looks again.
+  const child = failed ? null : findChildTranscript(payload); if (!child) return null;
+  const made = noticeAgent(repo, { task, session, agent, role: payload.agent_type ?? null, usage: () => runningUsage(repo, { session, agent, path: child.path }), now });
+  return made && agentText(made);
+}
+/** The call's decision, then its cost message. A refusal is returned at once, and trouble with the message leaves the decision as it is. */
+export function handlePreToolUse(payload, options = {}) {
+  if (!concernsBudget(payload)) return {};
+  let task = null, failed = false;
+  const now = options.now ?? Date.now(), result = handleBudget(payload, { ...options, now, onTask: (x) => { task = x; }, onFailure: () => { failed = true; } });
+  if (result.hookSpecificOutput?.permissionDecision === 'deny') return result;
+  let repo = options.repo;
+  try {
+    repo ??= ownerRepo(payload, process.env);
+    const text = noticesOn(repo) ? costMessage(repo, payload, { task, failed, now }) : null;
+    if (!text) return result;
+    const linkMessage = result.hookSpecificOutput?.additionalContext;
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: [linkMessage, text].filter(Boolean).join('\n\n') } };
+  } catch (e) { noticeFailed(repo, payload, e, now); return result; }
 }
 /** The dispatch hook's `readStdinBounded`, repeated here: importing it would load the engine before the guard. */
 function readStdinBounded(ms = 2000, max = 65536) {
@@ -206,7 +242,7 @@ async function main() {
     const payload = JSON.parse(await readStdinBounded());
     if (!concernsBudget(payload)) return;
     await loadEngine();
-    const result = handleBudget(payload); if (result.hookSpecificOutput) process.stdout.write(`${JSON.stringify(result)}\n`);
+    const result = handlePreToolUse(payload); if (result.hookSpecificOutput) process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch { /* malformed payload or an engine that cannot load: no decision */ }
 }
 const isEntry = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);

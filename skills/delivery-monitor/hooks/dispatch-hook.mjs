@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // STDLIB ONLY. Claude SubagentStop → dispatched / dispatch_ended (+ rework_observed) observations (spec §6.6).
 // Claude Stop (--session-stop) → the main session's delta snapshot (main-session.mjs).
-// Never prints to stdout, always exits 0. Admission: open run, session→run association, role in the run's roster snapshot.
+// Always exits 0. Prints only at a main-session Stop, and only a cost notice for the user. Admission: open run, session→run association, role in the run's roster snapshot.
 import { realpathSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,8 @@ import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatche
 
 import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
+import { takeNotices } from '../scripts/lib/notices.mjs';
+import { noticeAgent, noticeMain, noticesOn, runCursorPath, userText } from '../scripts/lib/step-notices.mjs';
 import { parseTranscript } from '../scripts/lib/transcript-reader.mjs';
 import { recordMainSession } from '../scripts/lib/main-session.mjs';
 
@@ -110,7 +112,7 @@ export function appendOrRevise(repo, rec, opts) { let r = rec; for (let k = 0; k
 // F19: diagnostics lines are exactly {at, kind, session, agent_id, detail} with `kind` drawn from the
 // fixed vocabulary the report reader (Task 8) recognises — unbound-session | unknown-role |
 // no-transcript | incomplete-transcript | invalid-roster | task-crossing | budget-check-unavailable | stop-hook-failed |
-// stop-without-transcript | main-session-capture-failed | links-failed. Any other
+// stop-without-transcript | main-session-capture-failed | links-failed | notice-failed. Any other
 // shape/kind folds into that reader's `malformed` bucket, so this writer never emits one.
 const DIAG_TAIL = 1024 * 1024;
 /** Bounded read: only the last 1 MiB of the diagnostics file is scanned (files can reach MBs), so "once" holds per (session, kind)
@@ -126,7 +128,7 @@ function alreadyDiagnosed(file, kind, session, agentId) {
 }
 // `once` kinds (unbound-session, invalid-roster) describe the session, not the agent — one line per (session, kind), else a 100-subagent run floods the log.
 // `task-crossing` describes one agent and is re-checked on every stop of a resumed agent — one line per (session, agent).
-const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-unavailable', 'plan-link-unavailable']);
+const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-unavailable', 'plan-link-unavailable', 'notice-failed']);
 // `stop-hook-failed` is the stop handler's own failure for one agent: a resumed agent stops again and fails the same way.
 // `main-session-capture-failed` has no agent id, so it is once per session: the session Stop fires every turn.
 // `stop-without-transcript`: the host fires SubagentStop again for the same agent id with no run behind it.
@@ -244,6 +246,20 @@ function handleStopUnsafe(payload, { repo, now = Date.now(), later } = {}) {
   return { wrote, diagnostic };
 }
 
+/** The agent of a stop: its transcript, and the one planned task with a USD range it worked on (`item`), if any. Null with no transcript. */
+function stoppedAgent(repo, payload) {
+  const child = findChildTranscript(payload); if (!child) return null;
+  const run = sessionRun(repo, 'claude', payload.session_id);
+  // On a plan, metadata that cannot be read stops the check, on record. With no plan it only names the role.
+  let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')); } catch (e) { if (run) throw e; }
+  const role = meta.agentType ?? payload.agent_type ?? null, tr = parseTranscript(child.path);
+  if (!run || (role && !rosterOf(run).has(role))) return { run, role, tr, item: null };
+  const match = resolveRefs(run, { description: meta.description ?? '', firstUserText: tr.firstUserText, role }), item = match.items.length === 1 && match.how !== 'role' ? match.items[0] : null;
+  return { run, role, tr, item: budgetedItem(item) ? item : null };
+}
+/** One line per session when a cost notice could not be worked out or written; the call or stop goes on as without it. */
+export const noticeFailed = (repo, payload, e, now) => { try { diagnose(repo, whoAmI(repo).slug, 'notice-failed', payload, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ } };
+
 export function handleStop(payload, options = {}) {
   let result, links = null;
   try { result = handleStopUnsafe(payload, { ...options, later: (x) => { links = x; } }); } catch (e) {
@@ -257,32 +273,40 @@ export function handleStop(payload, options = {}) {
   // Capture and legacy allocation happen first. The budget check is record-only, even above the hard cap.
   if (payload?.agent_id && payload?.session_id && (!payload.host || payload.host === 'claude')) {
     const repo = options.repo ?? ownerRepo(payload), now = options.now ?? Date.now();
+    let found, task = null; const agent = () => (found === undefined ? (found = stoppedAgent(repo, payload)) : found);
     try {
-      const inputs = budgetInputs(repo), run = sessionRun(repo, 'claude', payload.session_id);
-      if (run) {
-        const child = findChildTranscript(payload);
-        if (child) {
-          const meta = JSON.parse(readFileSync(child.metaPath, 'utf8')), role = meta.agentType ?? payload.agent_type;
-          if (!role || rosterOf(run).has(role)) {
-            const tr = parseTranscript(child.path), match = resolveRefs(run, { description: meta.description ?? '', firstUserText: tr.firstUserText, role });
-            const item = match.items.length === 1 && match.how !== 'role' ? match.items[0] : null;
-            if (budgetedItem(item)) {
-              const cost = taskCosts(repo, { resolved: inputs.resolved }).tasks.get(taskKey(run.run, item.item_id))?.cost_usd ?? 0;
-              recordBudget(repo, { run, item, cost, dispatchKey: `claude:${payload.session_id}:${payload.agent_id}`, source: 'subagent-stop', profile: inputs.profile, session: payload.session_id, agentId: payload.agent_id, now });
-            }
-          }
-        }
+      const inputs = budgetInputs(repo), { run, item } = agent() ?? {};
+      if (item) {
+        const cost = taskCosts(repo, { resolved: inputs.resolved }).tasks.get(taskKey(run.run, item.item_id))?.cost_usd ?? 0;
+        recordBudget(repo, { run, item, cost, dispatchKey: `claude:${payload.session_id}:${payload.agent_id}`, source: 'subagent-stop', profile: inputs.profile, session: payload.session_id, agentId: payload.agent_id, now });
+        task = { run, item, cost, profile: inputs.profile };
       }
     } catch (e) { diagnose(repo, whoAmI(repo).slug, 'budget-check-unavailable', payload, String(e.message), now); }
-    // The PreToolUse cursor is per agent and has no use once the agent has stopped.
-    try { rmSync(join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), { force: true }); } catch { /* best effort */ }
+    try {
+      const a = noticesOn(repo) ? agent() : null;
+      // With an item and no task the check above failed: there is no cost to compare.
+      if (a && (task || !a.item)) noticeAgent(repo, { task, session: payload.session_id, agent: payload.agent_id, role: a.role, usage: () => a.tr.usage, now });
+    } catch (e) { noticeFailed(repo, payload, e, now); }
+    // The PreToolUse cursors are per agent and have no use once the agent has stopped.
+    for (const cursor of [join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), runCursorPath(repo, payload.session_id, payload.agent_id)]) {
+      try { rmSync(cursor, { force: true }); } catch { /* best effort */ }
+    }
   }
   // The links come last: nothing else the monitor records waits for them.
   if (links) recordLinks(resolveOwnerRepo(options.repo ?? ownerRepo(payload)), { ...links, payload, now: options.now ?? Date.now() });
   return result;
 }
 
-/** Claude Stop: the main session is a step. Records only; it never decides, prints nothing, and a failure leaves a diagnostic. */
+/** The line for the user at the end of a turn: every notice of the session they were not told yet; null when there is none. */
+function turnMessage(repo, payload, { key, plan }, now) {
+  try {
+    if (!noticesOn(repo)) return null;
+    try { noticeMain(repo, { session: payload.session_id, key, plan, now }); } catch (e) { noticeFailed(repo, payload, e, now); }
+    const told = takeNotices(repo, payload.session_id, 'user');
+    return told.length ? userText(told) : null;
+  } catch (e) { noticeFailed(repo, payload, e, now); return null; }
+}
+/** Claude Stop: the main session is a step. It never decides; a failure leaves a diagnostic. `message`: for the user. */
 export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry } = {}) {
   try {
     if (!payload?.session_id) return null;
@@ -291,7 +315,7 @@ export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry }
     const result = recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
     if (result.skipped > 0) diagnose(repo, whoAmI(repo).slug, 'incomplete-transcript', payload, `${result.skipped} main-session transcript line(s) could not be read`, now);
     recordLinks(repo, { step: result.key, role: null, shell: result.shell, payload, now, onlyWithEvidence: true });
-    return result;
+    return { ...result, message: turnMessage(repo, payload, result, now) };
   } catch (e) {
     try { const r = resolveOwnerRepo(repo ?? ownerRepo(payload ?? {})); diagnose(r, whoAmI(r).slug, 'main-session-capture-failed', payload ?? {}, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }
     return null;
@@ -302,7 +326,11 @@ async function main() {
   try {
     const raw = await readStdinBounded(); let payload = null; try { payload = JSON.parse(raw); } catch { return; }
     // The session Stop runs every turn.
-    if (process.argv.includes('--session-stop')) { handleSessionStop(payload, { repo: ownerRepo(payload, process.env) }); return; }
+    if (process.argv.includes('--session-stop')) {
+      const message = handleSessionStop(payload, { repo: ownerRepo(payload, process.env) })?.message;
+      if (message) process.stdout.write(`${JSON.stringify({ systemMessage: message })}\n`);
+      return;
+    }
     if (!process.argv.includes('--stop')) return;
     const repo = ownerRepo(payload, process.env); handleStop(payload, { repo });
   } catch { /* hooks never fail the host */ }

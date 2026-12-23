@@ -5,6 +5,8 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliError, currentSession, isInputError, deliveryDir, nowIso, profilePath, sha256, resolveOwnerRepo } from './lib/paths.mjs';
 import { snapshot, writeBinding } from './lib/history.mjs';
+import { openNotices } from './lib/notices.mjs';
+import { noticeText } from './lib/step-notices.mjs';
 import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
@@ -26,7 +28,7 @@ import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibra
 import { loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
 import { renderSpend, spendReport, statusSpend } from './lib/spend.mjs';
 import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
-import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
+import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary, stepBudgetProblem } from './lib/budget.mjs';
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
 import { backfillLinks } from './lib/links-backfill.mjs';
@@ -530,6 +532,7 @@ function validateProfile(obj, tpl) {
     const v = obj[k];
     if (['capturePrompts', 'captureRefs', 'captureBranch'].includes(k)) { if (typeof v !== 'boolean') errs.push(`profile.${k} must be boolean`); }
     else if (['budgetSoftMultiplier', 'budgetHardMultiplier', 'budgetDefaultUsd', 'budgetSessionUsd'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
+    else if (k === 'stepBudget') { const bad = stepBudgetProblem(v); if (bad) errs.push(bad); }
     else if (k === 'planLink') { const bad = planLinkProblem(v); if (bad) errs.push(bad); }
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
@@ -611,11 +614,15 @@ function cmdStatus(repo, p, io, now) {
     const newsOf = rosterNews(repo, { checkout });
     for (const r of open) { const text = rosterNewsText(r, newsOf(r)); if (text) out(io, `ROSTER ${text}`); }
   };
-  try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); rosterLines(); }
+  const noticeLines = () => {
+    const open = openNotices(repo, { now }).filter((n) => !planFlag || (n.run ?? n.plan) === planFlag);
+    for (const n of open) out(io, `NOTICE not shown to anyone yet: ${noticeText(n)}`);
+  };
+  try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); rosterLines(); noticeLines(); }
   catch (e) {
     // Global spend remains useful before a plan or its first observation exists. Preserve the original status error.
     if (['NO-PLAN', 'NO-EVENTS'].includes(e.code)) {
-      spendLine();
+      noticeLines(); spendLine();
       try { out(io, renderBudgetCoverage(budgetSummary(repo))); }
       catch (problem) { if (!isInputError(problem)) throw problem; out(io, renderBudgetCoverage({ unavailable: problem.message })); }
       out(io, `BUDGET check: ${budgetCheckText(budgetCheckState(repo, { now }))}`);

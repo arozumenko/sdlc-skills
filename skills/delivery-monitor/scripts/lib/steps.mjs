@@ -4,7 +4,7 @@
 // `claude:<session>:main.<8hex|unbound>`, or a Codex run `codex:<thread>:<launch tool_use_id | none>`. It is in the period its start is in.
 import { readFileSync } from 'node:fs';
 import { attributeSpend, loadRunsChecked } from './attribution.mjs';
-import { BUDGET_EVENTS, budgetedItem, stepLimits } from './budget.mjs';
+import { BUDGET_EVENTS, budgetedItem, overLimit, stepLimits } from './budget.mjs';
 import { launchToolOf } from './codex-import.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { isMainKey, readDispatches, reduce } from './dispatches.mjs';
@@ -101,11 +101,11 @@ export function periodSteps(repo, { since = null, until = null } = {}) {
       if (ranged) {
         step.limit = { kind: 'plan-range', items: step.items.map((i) => ({ ...i, high_usd: itemOf(i.plan, i.item_id).estimate.high })) };
         step.crossed = crossedKeys.has(key);
-      } else { step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = cost_usd > limits.dispatchUsd; }
+      } else { step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = overLimit(cost_usd, limits.dispatchUsd); }
     } else if (kind === 'main') {
-      step.limit = { kind: 'default-session', usd: limits.sessionUsd }; step.crossed = cost_usd > limits.sessionUsd;
+      step.limit = { kind: 'default-session', usd: limits.sessionUsd }; step.crossed = overLimit(cost_usd, limits.sessionUsd);
     } else {
-      step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = cost_usd > limits.dispatchUsd;
+      step.limit = { kind: 'default-dispatch', usd: limits.dispatchUsd }; step.crossed = overLimit(cost_usd, limits.dispatchUsd);
     }
     steps.push(step);
   }
@@ -116,5 +116,6 @@ export function periodSteps(repo, { since = null, until = null } = {}) {
   const lost = [...raw.gaps].filter((k) => within(period, raw.gapTimes.get(k)) && !((closed.get(k) ?? -Infinity) > Date.parse(raw.gapTimes.get(k))));
   const only = doc.keys.filter((k) => !stored.has(k.dispatch_key) && within(period, k.started_at));
   return { period, steps, no_start: noStart, only_in_events: { steps: only.length, cost_usd: round(only.reduce((n, k) => n + k.usd, 0)), without_cost: only.filter((k) => k.unpriced).length }, unread: { malformed_steps: raw.malformed, malformed_events: resolved.counts.malformed + resolved.counts.unknownVersion, stops_without_record: lost }, limits: { plan_range: bucket('plan-range'), default_dispatch: bucket('default-dispatch', limits.dispatchUsd), default_session: bucket('default-session', limits.sessionUsd),
+    not_comparable: steps.filter((s) => s.unpriced_models.length && !s.crossed).length,
     crossed: steps.filter((s) => s.crossed).map((s) => ({ step: s.key, limit: s.limit.kind, limit_usd: s.limit.usd ?? s.limit.items.reduce((n, i) => n + i.high_usd, 0), cost_usd: s.cost_usd })) } };
 }

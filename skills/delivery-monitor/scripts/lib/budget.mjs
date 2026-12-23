@@ -12,8 +12,10 @@ import { selectOccurrences } from './timeline.mjs';
 export const BUDGET_EVENTS = ['budget_exceeded', 'budget_stopped'];
 export const BUDGET_DEFAULTS = { budgetSoftMultiplier: 1, budgetHardMultiplier: 3 };
 export const DEFAULT_CAPS = { budgetDefaultUsd: 10, budgetSessionUsd: 250 };
-/** Profile limits for steps with no plan range (a sub-agent or Codex run; a main-session segment). `report --trace` compares them;
- * nothing at runtime does. */
+/** The one test of a cost against a limit, for the hooks and the report: strictly over, apart from floating-point noise. */
+export const overLimit = (cost, limit) => cost - limit > Number.EPSILON * Math.max(1, Math.abs(cost), Math.abs(limit)) * 4;
+/** Profile limits for steps with no plan range (a sub-agent or Codex run; a main-session segment). The hooks warn above them
+ * (step-notices.mjs), and `report --trace` compares them. */
 export function stepLimits(profile = {}) {
   const v = { ...DEFAULT_CAPS };
   for (const k of Object.keys(DEFAULT_CAPS)) {
@@ -22,6 +24,15 @@ export function stepLimits(profile = {}) {
     v[k] = profile[k];
   }
   return { dispatchUsd: v.budgetDefaultUsd, sessionUsd: v.budgetSessionUsd };
+}
+export const STEP_BUDGET_MODES = ['warn', 'off'];
+/** The profile problem with a stepBudget value, or null (used by `profile set`). */
+export const stepBudgetProblem = (v) => (STEP_BUDGET_MODES.includes(v) ? null : `profile.stepBudget must be one of ${STEP_BUDGET_MODES.map((m) => `"${m}"`).join(', ')}`);
+/** Whether a step over its limit warns (the default) or not. */
+export function stepBudgetMode(profile) {
+  const v = profile?.stepBudget ?? 'warn', bad = stepBudgetProblem(v);
+  if (bad) throw new Error(bad);
+  return v;
 }
 export function budgetProfile(repo) {
   let local = {};
@@ -81,7 +92,7 @@ export function budgetCheckState(repo, { now = Date.now() } = {}) {
 export function recordBudget(repo, { run, item, cost, dispatchKey, source, session, agentId = null, profile, now = Date.now() }) {
   cost = Math.round(cost * 1e6) / 1e6; // taskCosts sums micro-dollar priced keys; remove floating-point accumulation noise.
   const high = item.estimate.high, soft = high * profile.budgetSoftMultiplier, cap = high * profile.budgetHardMultiplier;
-  const over = threshold => cost - threshold > Number.EPSILON * Math.max(1, Math.abs(cost), Math.abs(threshold)) * 4;
+  const over = (threshold) => overLimit(cost, threshold);
   const wrote = [];
   for (const [event, threshold] of [['budget_exceeded', soft], ['budget_stopped', cap]]) {
     if (!over(threshold)) continue;

@@ -293,3 +293,9 @@ test('a Codex run counts once: a :none key still live beside the same thread\'s 
   assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:t:toolu_1')]).keys()], ['codex:t:toolu_1']);
   assert.deepEqual([...reduce([codex('codex:t:none'), codex('codex:u:toolu_1')]).keys()].sort(), ['codex:t:none', 'codex:u:toolu_1']);
 });
+test('readDispatches with a key returns only that step, not one whose key contains it', (t) => {
+  const r = repo(t); for (const key of ['claude:session:agent', 'claude:session:agent2']) { ingestDispatch(r, snap({ dispatch_key: key, agent_id: key.split(':')[2] })); gap(r, key); }
+  const one = readDispatches(r, { key: 'claude:session:agent' });
+  assert.deepEqual(one.snapshots.map((s) => s.dispatch_key), ['claude:session:agent']); assert.deepEqual([...one.gaps], ['claude:session:agent']);
+  assert.equal(readDispatches(r).snapshots.length, 2);
+});

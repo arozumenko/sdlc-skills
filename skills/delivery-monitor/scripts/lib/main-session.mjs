@@ -99,5 +99,5 @@ export function recordMainSession(repo, { session, transcriptPath, now = Date.no
   }
   mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(delta.cursor)); renameSync(tmp, file);
-  return { key, wrote, skipped: delta.skipped, shell: delta.shell };
+  return { key, plan: run?.run ?? null, wrote, skipped: delta.skipped, shell: delta.shell };
 }
