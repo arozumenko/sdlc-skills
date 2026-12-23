@@ -69,7 +69,7 @@ function oldestRecord(repo, { measured, told, hi }) {
 }
 
 /** The merged changes of the period, newest first, each with its group and links. `work`: from `linkedWork`. */
-function changesOf(work, { lo, hi, direct, linksOn: on, housekeeping }) {
+function changesOf(work, { lo, hi, directKnown, linksOn: on, housekeeping }) {
   const linksOf = listedBy(work.links, 'change');
   const whyNone = (c) => {
     if (!on) return 'links are switched off (captureBranch)';
@@ -80,7 +80,7 @@ function changesOf(work, { lo, hi, direct, linksOn: on, housekeeping }) {
     step: l.step, role: l.role, main_session: l.main_session, factory: l.factory, factory_version: l.factory_version, inferred: l.inferred,
     ...(l.disputed ? { disputed: true } : {}), kind: l.kind, shared: l.shared, declared: isDeclared(l), evidence: l.evidence,
   });
-  const landed = [...work.prs.filter((p) => isMerged(p, work.defaultBranch)), ...(direct ? work.direct : [])];
+  const landed = [...work.prs.filter((p) => isMerged(p, work.defaultBranch)), ...(directKnown ? work.direct : [])];
   return landed.filter((c) => whenOf(c) < hi && whenOf(c) >= lo).sort((a, b) => whenOf(b) - whenOf(a)).map((c) => {
     const links = linksOf.get(c) ?? [], reason = links.length ? null : whyNone(c), title = c.title ?? c.subject;
     const group = groupOf(links) ?? { group: reason ? 'cannot link' : 'no link found', only_declared: false };
@@ -91,15 +91,15 @@ function changesOf(work, { lo, hi, direct, linksOn: on, housekeeping }) {
   });
 }
 
-const totalsOf = (changes, direct) => ({
+const totalsOf = (changes, directKnown) => ({
   pull_requests: changes.filter((c) => c.number != null).length,
-  direct_commits: direct ? changes.filter((c) => c.number == null).length : null,
+  direct_commits: directKnown ? changes.filter((c) => c.number == null).length : null,
   housekeeping: changes.filter((c) => c.housekeeping).length,
 });
-const groupsOf = (changes, direct) => Object.fromEntries(GROUPS.map((name) => {
+const groupsOf = (changes, directKnown) => Object.fromEntries(GROUPS.map((name) => {
   const own = changes.filter((c) => c.group === name);
   return [name, {
-    ...totalsOf(own, direct),
+    ...totalsOf(own, directKnown),
     declared_links: own.reduce((n, c) => n + c.links.filter((l) => l.declared).length, 0),
     only_declared: own.filter((c) => c.only_declared).length,
   }];
@@ -200,16 +200,16 @@ export function traceReport(repo, { since = null, until = null, exec, env = proc
   if (asked.since == null) period.since = work.from; // earlier when a declared change is older than every record
   const lo = period.since ? Date.parse(period.since) : 0;
 
-  const known = work.source.kind !== 'no data', direct = !work.source.direct_reason;
+  const known = work.source.kind !== 'no data', directKnown = !work.source.direct_reason;
   const housekeeping = new RegExp(`^(?:${housekeepingTypes(profile).join('|')})[:(]`, 'i');
-  const changes = known ? changesOf(work, { lo, hi, direct, linksOn: on, housekeeping }) : null;
+  const changes = known ? changesOf(work, { lo, hi, directKnown, linksOn: on, housekeeping }) : null;
   const { period: _, ...time } = effortRollup(repo, asked);
   const { steps, places, rows } = stepsOf(measured, work, known);
   const diagnostics = told.filter((d) => { const at = Date.parse(d.at); return at >= lo && at < hi; });
   return {
     v: 'trace.v1', generated_at: nowIso(now), repository: work.repository, default_branch: work.defaultBranch, period, source: work.source,
-    totals: known ? totalsOf(changes, direct) : null,
-    groups: known ? groupsOf(changes, direct) : null,
+    totals: known ? totalsOf(changes, directKnown) : null,
+    groups: known ? groupsOf(changes, directKnown) : null,
     factories: known ? factoriesOf(changes) : null,
     changes,
     work: rows,
