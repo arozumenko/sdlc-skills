@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { budgetProfile, overLimit, stepLimits } from './budget.mjs';
 import { costOf, loadPricesChecked } from './cost.mjs';
 import { addNotice, dropNotice, hasNotice, noticeText, stepBudgetMode, taskNoticeId } from './notices.mjs';
-import { deliveryDir, sha256 } from './paths.mjs';
-import { sessionPlanUnreadable } from './plan.mjs';
+import { loadRunsChecked } from './attribution.mjs';
+import { deliveryDir, sessionPath, sha256 } from './paths.mjs';
 import { incrementalUsage } from './transcript-usage.mjs';
 
 const tokensOf = (usage) => Object.values(usage).reduce((n, u) => n + Object.values(u).reduce((a, b) => a + b, 0), 0);
@@ -23,8 +23,13 @@ const cursorPath = (repo, session, agent) => join(deliveryDir(repo), `.pending-s
 export function noticeTask(repo, { run, item, cost, profile, session, agent = null, now }) {
   const limit_usd = item.estimate.high * profile.budgetSoftMultiplier;
   if (!overLimit(cost, limit_usd)) return null;
-  const n = { id: taskNoticeId(repo, run, item), kind: 'task', session, agent_id: agent, run: run.run, item_id: item.item_id, ref: item.ref, cost_usd: cost, minimum: false, limit_usd };
+  const n = { id: taskNoticeId(repo, run, item), kind: 'task', session, agent_id: agent, run: run.run, item_id: item.item_id, ref: item.ref, cost_usd: cost, minimum: false, limit_usd, high_usd: item.estimate.high };
   return addNotice(repo, n, { now }) ? n : null;
+}
+function plansUnreadable(repo, session) {
+  let plan; try { ({ plan } = JSON.parse(readFileSync(sessionPath(repo, 'claude', session), 'utf8'))); } catch { return false; }
+  if (typeof plan !== 'string') return false;
+  try { loadRunsChecked(repo); return false; } catch { return true; }
 }
 /** Makes the notice of a cost over its limit; true when it was made now. A `final` cost under it with an unknown part is noted as not
  * comparable, until the known part crosses after all. */
@@ -36,11 +41,12 @@ function settle(repo, n, { now, final }) {
 }
 /** Any other agent run against the default limit. `usage`: the whole run, known at its stop; without it, what the transcript
  * gained since the last call is read. Once there is a notice the agent is not measured again. Nothing is compared when the
- * session's plan cannot be read: the range of a task may apply instead. */
+ * session is on a plan and the plans cannot be read: the range of a task may apply instead. The caller at a tool call knows
+ * that from the failed check; at the stop it is asked here. */
 export function noticeRun(repo, { session, agent, role, path, usage = null, now }) {
   const id = `run:${agent}`, stopped = usage !== null;
   if (stopped) rmSync(cursorPath(repo, session, agent), { force: true });
-  if (hasNotice(repo, id) || sessionPlanUnreadable(repo, 'claude', session)) return null;
+  if (hasNotice(repo, id) || (stopped && plansUnreadable(repo, session))) return null;
   if (!stopped) {
     const file = cursorPath(repo, session, agent); let cursor;
     try { cursor = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { cursor = {}; /* first call, or a file cut short: read from the start */ }

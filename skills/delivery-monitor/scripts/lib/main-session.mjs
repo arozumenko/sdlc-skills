@@ -82,19 +82,20 @@ export function readMainDelta(path, cursor = {}) {
   } finally { closeSync(fd); }
 }
 
-const isTotal = (x) => isObject(x?.usage) && Object.values(x.usage).every((u) => isObject(u) && Object.values(u).every((v) => Number.isFinite(v) && v >= 0));
+const seal = (total) => ({ ...total, check: sha256(JSON.stringify([total.usage, total.last])) });
+const isTotal = (x) => isObject(x) && isObject(x.usage) && x.check === seal(x).check;
 /** The usage of a segment so far, kept in the cursor file so that a turn need not read the store. `last`: the newest message, which
- * may still grow in the next turn; only its growth is added then. A segment the file does not know, or whose total is damaged,
+ * may still grow in the next turn; only its growth is added then. A segment the file does not know, or whose `check` does not fit,
  * starts from the stored steps, which count each message once. */
 function segmentTotal(repo, key, known, messages) {
   const list = Object.entries(messages), last = list.length ? { id: list.at(-1)[0], ...list.at(-1)[1] } : known?.last ?? null;
-  if (!isTotal(known)) return list.length ? { usage: reduce(readDispatches(repo)).get(key)?.usage ?? {}, last } : null;
+  if (!isTotal(known)) return list.length ? seal({ usage: reduce(readDispatches(repo)).get(key)?.usage ?? {}, last }) : null;
   const usage = structuredClone(known.usage);
   for (const [id, { model, ...counts }] of list) {
     const before = known.last?.id === id && known.last.model === model ? known.last : {}, into = usage[model] ??= {};
     for (const [k, v] of Object.entries(counts)) into[k] = (into[k] ?? 0) + Math.max(0, v - (before[k] ?? 0));
   }
-  return { usage, last };
+  return seal({ usage, last });
 }
 /** Records what the main session did since its last Stop. The key's segment is the open plan bound to the session at this Stop
  * (first 8 hex of sha256 of the run id), else `unbound`: a session with no plan is recorded, never dropped. The snapshot is a

@@ -123,15 +123,18 @@ test('trouble in the notice part never takes away a refusal, and leaves one line
   assert.match(context(pre(f, b.call)), /agent b1/); assert.equal(denied(pre(f, a.call)), true); const c = agent(f, 'c1'); c.spend(20); chmodSync(f.d, 0o555); assert.equal(denied(pre(f, c.call)), false); stop(f, c); // a folder that cannot be written: no crash, no refusal
 });
 test('a planned task whose plan file cannot be read at the stop is not compared with the default limit', (t) => {
-  const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1', { session: 'free' }); a.spend(12); b.spend(12);
-  const file = join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]); writeFileSync(file, '{"cut'); assert.equal(context(pre(f, a.call)), undefined); stop(f, a); assert.deepEqual(notices(f), []);
-  stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
+  for (const damage of ['{"cut', '{}', '{"status":"open"}']) {
+    const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12);
+    writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), damage); assert.equal(context(pre(f, a.call)), undefined, damage); stop(f, a); assert.deepEqual(notices(f), [], damage);
+  }
+  const f = project(t, { plan: true }), b = agent(f, 'b1', { session: 'free' }); b.spend(12); writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), '{}'); stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
 });
 test('the main session: a replaced transcript is not counted twice, and a damaged total is rebuilt', (t) => {
   const f = project(t), p = join(f.repo, 'tr', 's.jsonl'); for (const id of ['x', 'y', 'z']) assert.equal(turn(f, 60, { id }), undefined);
   const text = readFileSync(p, 'utf8'); writeFileSync(`${p}.new`, text); renameSync(`${p}.new`, p); assert.equal(turn(f), undefined); assert.equal(turn(f, 60, { id: 'w' }), undefined);
   const file = join(f.d, `.pending-main-${sha256('s')}.json`), saved = JSON.parse(readFileSync(file, 'utf8'));
   for (const usage of [null, 'x', { test: null }]) { put(file, { ...JSON.parse(readFileSync(file, 'utf8')), segments: { 'main.unbound': { usage, last: null } } }); assert.equal(turn(f, 1), undefined); }
+  const half = JSON.parse(readFileSync(file, 'utf8')); half.segments['main.unbound'].usage = {}; put(file, half);
   assert.ok(JSON.parse(readFileSync(file, 'utf8')).offset > saved.offset, 'the reader moved on'); assert.match(turn(f, 8), /cost USD 251\.00/); assert.deepEqual(kinds(f), []);
 });
 test('a damaged notice does not swallow a good one', (t) => {
@@ -145,4 +148,9 @@ test('a run or segment that could not be compared and then crosses is no longer 
 test('status --plan shows the notices of that plan only', (t) => {
   const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b); assert.equal(status(f).length, 2);
   assert.equal(status(f, ['--plan', R]).length, 1); assert.match(status(f, ['--plan', R])[0], /task T/);
+});
+test('a notice cut short is made again, by whoever finds the step over its limit next', (t) => {
+  const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b);
+  for (const n of notices(f)) writeFileSync(join(f.d, n), '{"v":1,"id"'); assert.match(status(f).join(), /T went over the planned range/);
+  stop(f, a); stop(f, b); const said = turn(f); assert.match(said, /task T/); assert.match(said, /agent b1/); assert.deepEqual(status(f), []);
 });

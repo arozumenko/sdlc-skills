@@ -2,7 +2,7 @@
 // once each. One small file per notice and one empty file per listener told, made with exclusive create, so of parallel hooks
 // only one makes the notice and only one speaks. Local state of this computer, ignored by git (`.pending-*`), not evidence:
 // the report compares the shared records itself. The files stay, so a resumed agent does not warn again.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, linkSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBudgetItem } from './budget.mjs';
 import { deliveryDir, nowIso, sha256 } from './paths.mjs';
@@ -19,9 +19,16 @@ export function stepBudgetMode(profile) {
 const PREFIX = '.pending-notice-', STATUS_DAYS = 7;
 const pathOf = (repo, id) => join(deliveryDir(repo), `${PREFIX}${sha256(id)}.json`);
 const markOf = (repo, id, listener) => join(deliveryDir(repo), `${PREFIX}${sha256(id)}.${listener}`);
-/** True for the one caller that made the file. */
+/** True for the one caller that made the file. A file with content appears whole or not at all, by a link from a temporary one;
+ * where the file system has no links it is written in place. */
 function create(path, text) {
-  try { writeFileSync(path, text, { flag: 'wx' }); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; }
+  const once = (make) => { try { make(); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } };
+  const direct = () => once(() => writeFileSync(path, text, { flag: 'wx' }));
+  if (!text) return direct();
+  const tmp = `${path}.${process.pid}.tmp`;
+  try { writeFileSync(tmp, text); return once(() => linkSync(tmp, path)); }
+  catch (e) { if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(e.code)) throw e; return direct(); }
+  finally { rmSync(tmp, { force: true }); }
 }
 const KINDS = ['run', 'task', 'main', 'unpriced'];
 const isNotice = (n) => typeof n?.id === 'string' && KINDS.includes(n.kind) && Number.isFinite(n.cost_usd) && Number.isFinite(n.limit_usd);
@@ -35,10 +42,12 @@ function readNotices(repo) {
   return out;
 }
 
-export const hasNotice = (repo, id) => existsSync(pathOf(repo, id));
+/** A damaged file does not count, so the step gets its notice again. */
+export const hasNotice = (repo, id) => { try { return isNotice(JSON.parse(readFileSync(pathOf(repo, id), 'utf8'))); } catch { return false; } };
 /** `n`: {id, kind: 'run'|'task'|'main'|'unpriced', session, cost_usd, minimum, tokens, limit_usd, …}. False when it was made before. */
 export function addNotice(repo, n, { now = Date.now() } = {}) {
   mkdirSync(deliveryDir(repo), { recursive: true });
+  if (existsSync(pathOf(repo, n.id)) && !hasNotice(repo, n.id)) dropNotice(repo, n.id);
   return create(pathOf(repo, n.id), JSON.stringify({ v: 1, at: nowIso(now), ...n }));
 }
 export const dropNotice = (repo, id) => rmSync(pathOf(repo, id), { force: true });
@@ -60,7 +69,7 @@ export function openNotices(repo, { now = Date.now() } = {}) {
 const usd = (n) => `USD ${n.toFixed(2)}`;
 export function noticeText(n) {
   const cost = n.minimum ? `at least ${usd(n.cost_usd)} (a model has no price)` : usd(n.cost_usd), about = n.of ?? n.kind;
-  if (about === 'task') return `task ${n.ref} of ${n.run}: all its runs together cost ${cost}, planned up to ${usd(n.limit_usd)}`;
+  if (about === 'task') return `task ${n.ref} of ${n.run}: all its runs together cost ${cost}, ${n.high_usd === undefined || n.high_usd === n.limit_usd ? '' : `warning set at ${usd(n.limit_usd)}, `}planned up to ${usd(n.high_usd ?? n.limit_usd)}`;
   if (about === 'main') return `main session, on ${n.plan ? `plan ${n.plan}` : 'no plan'}: cost ${cost}, limit ${usd(n.limit_usd)}`;
   return `${n.role ?? 'unnamed'} agent ${n.agent_id}: this run cost ${cost}, limit ${usd(n.limit_usd)}`;
 }
