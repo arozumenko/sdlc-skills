@@ -2,7 +2,7 @@
 // once each. One small file per notice and one empty file per listener told, made with exclusive create, so of parallel hooks
 // only one makes the notice and only one speaks. Local state of this computer, ignored by git (`.pending-*`), not evidence:
 // the report compares the shared records itself. The files stay, so a resumed agent does not warn again.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBudgetItem } from './budget.mjs';
 import { deliveryDir, nowIso, sha256 } from './paths.mjs';
@@ -23,12 +23,14 @@ const markOf = (repo, id, listener) => join(deliveryDir(repo), `${PREFIX}${sha25
 function create(path, text) {
   try { writeFileSync(path, text, { flag: 'wx' }); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; }
 }
-/** Every notice that can be read; one that cannot (cut short by a crash) is passed over. */
+const KINDS = ['run', 'task', 'main', 'unpriced'];
+const isNotice = (n) => typeof n?.id === 'string' && KINDS.includes(n.kind) && Number.isFinite(n.cost_usd) && Number.isFinite(n.limit_usd);
+/** Every notice that can be read and shown; a damaged one is passed over, so it cannot take the others with it. */
 function readNotices(repo) {
   const dir = deliveryDir(repo), out = [];
   if (!existsSync(dir)) return out;
   for (const f of readdirSync(dir).filter((n) => n.startsWith(PREFIX) && n.endsWith('.json')).sort()) {
-    try { const n = JSON.parse(readFileSync(join(dir, f), 'utf8')); if (typeof n?.id === 'string') out.push(n); } catch { /* not readable */ }
+    try { const n = JSON.parse(readFileSync(join(dir, f), 'utf8')); if (isNotice(n)) out.push(n); } catch { /* not readable */ }
   }
   return out;
 }
@@ -39,6 +41,7 @@ export function addNotice(repo, n, { now = Date.now() } = {}) {
   mkdirSync(deliveryDir(repo), { recursive: true });
   return create(pathOf(repo, n.id), JSON.stringify({ v: 1, at: nowIso(now), ...n }));
 }
+export const dropNotice = (repo, id) => rmSync(pathOf(repo, id), { force: true });
 /** The id of a task's notice: the one it already has, also under an id it had before a rename, else a new one. */
 export function taskNoticeId(repo, run, item) {
   const id = `task:${run.run}:${item.item_id}`;

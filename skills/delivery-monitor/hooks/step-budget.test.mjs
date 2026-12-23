@@ -1,7 +1,7 @@
 // The warnings of a step over its limit, through the real hook processes: told once, never a refusal, never instead of one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -38,7 +38,7 @@ const pre = (f, payload) => hook(f, './budget-hook.mjs', [], payload), stop = (f
 /** One turn of the main session that costs `usd`; returns the line for the user. */
 function turn(f, usd = 0, { session = 's', id = `m${Math.random()}` } = {}) { const p = join(f.repo, 'tr', `${session}.jsonl`); mkdirSync(dirname(p), { recursive: true }); appendFileSync(p, usd ? line(usd, id) : ''); return hook(f, './dispatch-hook.mjs', ['--session-stop'], { session_id: session, transcript_path: p, cwd: f.repo, hook_event_name: 'Stop' }).systemMessage; }
 const context = (r) => r.hookSpecificOutput?.additionalContext, denied = (r) => r.hookSpecificOutput?.permissionDecision === 'deny';
-const status = (f) => spawnSync(process.execPath, [at('../scripts/delivery.mjs'), 'status'], { cwd: f.repo, encoding: 'utf8', env: env(f) }).stdout.split('\n').filter((l) => l.startsWith('NOTICE'));
+const status = (f, args = []) => spawnSync(process.execPath, [at('../scripts/delivery.mjs'), 'status', ...args], { cwd: f.repo, encoding: 'utf8', env: env(f) }).stdout.split('\n').filter((l) => l.startsWith('NOTICE'));
 const kinds = (f) => (existsSync(f.d) ? readdirSync(f.d) : []).filter((n) => n.startsWith('diagnostics-')).flatMap((n) => readFileSync(join(f.d, n), 'utf8').trim().split('\n')).map((l) => JSON.parse(l).kind);
 const notices = (f) => readdirSync(f.d).filter((n) => /^\.pending-notice-.*\.json$/.test(n));
 
@@ -121,4 +121,28 @@ test('trouble in the notice part never takes away a refusal, and leaves one line
   }
   const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(10); b.spend(20); put(join(f.d, `.pending-step-${sha256('claude:s:b1')}.json`), '{"cut');
   assert.match(context(pre(f, b.call)), /agent b1/); assert.equal(denied(pre(f, a.call)), true); const c = agent(f, 'c1'); c.spend(20); chmodSync(f.d, 0o555); assert.equal(denied(pre(f, c.call)), false); stop(f, c); // a folder that cannot be written: no crash, no refusal
+});
+test('a planned task whose plan file cannot be read at the stop is not compared with the default limit', (t) => {
+  const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1', { session: 'free' }); a.spend(12); b.spend(12);
+  const file = join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]); writeFileSync(file, '{"cut'); assert.equal(context(pre(f, a.call)), undefined); stop(f, a); assert.deepEqual(notices(f), []);
+  stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
+});
+test('the main session: a replaced transcript is not counted twice, and a damaged total is rebuilt', (t) => {
+  const f = project(t), p = join(f.repo, 'tr', 's.jsonl'); for (const id of ['x', 'y', 'z']) assert.equal(turn(f, 60, { id }), undefined);
+  const text = readFileSync(p, 'utf8'); writeFileSync(`${p}.new`, text); renameSync(`${p}.new`, p); assert.equal(turn(f), undefined); assert.equal(turn(f, 60, { id: 'w' }), undefined);
+  const file = join(f.d, `.pending-main-${sha256('s')}.json`), saved = JSON.parse(readFileSync(file, 'utf8'));
+  for (const usage of [null, 'x', { test: null }]) { put(file, { ...JSON.parse(readFileSync(file, 'utf8')), segments: { 'main.unbound': { usage, last: null } } }); assert.equal(turn(f, 1), undefined); }
+  assert.ok(JSON.parse(readFileSync(file, 'utf8')).offset > saved.offset, 'the reader moved on'); assert.match(turn(f, 8), /cost USD 251\.00/); assert.deepEqual(kinds(f), []);
+});
+test('a damaged notice does not swallow a good one', (t) => {
+  const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a);
+  put(join(f.d, '.pending-notice-0.json'), { id: 'run:zz', kind: 'run', session: 's', at: '2026-12-23T00:00:00Z', cost_usd: null, limit_usd: 10 }); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
+});
+test('a run or segment that could not be compared and then crosses is no longer called incomparable', (t) => {
+  const f = project(t), a = agent(f, 'a1'); appendFileSync(join(f.repo, 'tr', 's.jsonl'), line(1, 'n', 'new')); assert.equal(turn(f, 200), undefined); a.spend(2); a.spend(1, 'new'); stop(f, a); assert.equal(status(f).length, 2);
+  a.spend(10); stop(f, a); assert.match(turn(f, 60), /at least USD 260\.00/); assert.deepEqual(status(f), []);
+});
+test('status --plan shows the notices of that plan only', (t) => {
+  const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b); assert.equal(status(f).length, 2);
+  assert.equal(status(f, ['--plan', R]).length, 1); assert.match(status(f, ['--plan', R])[0], /task T/);
 });

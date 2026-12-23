@@ -145,6 +145,11 @@ export function saveRun(repo, rec, { by, now, slug, onHistoryError } = {}) {
 export function loadRun(repo, runId) { const p = runPath(repo, runId); if (!existsSync(p)) return null; try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }
 /** The open run a host session is bound to, or null (no binding, unreadable, or the run is not open). */
 export function sessionRun(repo, host, sessionId) { try { const s = JSON.parse(readFileSync(sessionPath(repo, host, sessionId), 'utf8')); const r = loadRun(repo, s.plan); return r && r.status === 'open' ? r : null; } catch { return null; } }
+/** Whether the session is bound to a plan whose file is there and cannot be read: then `sessionRun` null does not mean "no plan". */
+export function sessionPlanUnreadable(repo, host, sessionId) {
+  let plan; try { ({ plan } = JSON.parse(readFileSync(sessionPath(repo, host, sessionId), 'utf8'))); } catch { return false; }
+  return typeof plan === 'string' && existsSync(runPath(repo, plan)) && loadRun(repo, plan) === null;
+}
 export function listRuns(repo) {
   if (!existsSync(plansDir(repo))) return [];
   return readdirSync(plansDir(repo)).filter((f) => f.endsWith('.json')).sort().map((f) => loadRun(repo, decodeSegment(f.replace(/\.json$/, '')))).filter(Boolean);

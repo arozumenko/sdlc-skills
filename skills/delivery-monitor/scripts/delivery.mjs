@@ -607,7 +607,7 @@ function cmdStatus(repo, p, io, now) {
   const noticeLines = () => {
     let on; try { on = noticesOn(repo); } catch (e) { out(io, `NOTICE cost notices are off: ${e.message}`); return; }
     if (!on) return;
-    for (const n of openNotices(repo, { now })) out(io, `NOTICE ${n.kind === 'unpriced' ? 'cannot be compared with its limit' : 'not shown to anyone yet'}: ${noticeText(n)}`);
+    for (const n of openNotices(repo, { now }).filter((x) => !planFlag || (x.run ?? x.plan) === planFlag)) out(io, `NOTICE ${n.kind === 'unpriced' ? 'cannot be compared with its limit' : 'not shown to anyone yet'}: ${noticeText(n)}`);
     const { active } = resolveObservations(repo);
     for (const r of listRuns(repo).filter((x) => x.status === 'open' && (!planFlag || x.run === planFlag))) {
       const over = new Set(active.filter((o) => o.plan === r.run && o.event === 'budget_exceeded').map((o) => canonicalBudgetItem(r, o.item_id)));

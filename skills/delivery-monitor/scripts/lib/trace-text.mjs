@@ -97,7 +97,7 @@ function limitsText(m) {
       line('Default for an agent or Codex run', m.default_dispatch),
       line('Default for a main-session segment', m.default_session),
     ]),
-    `${count(m.crossed.length, 'step')} crossed a limit. A crossing warns and work goes on; only a planned task far over its range is stopped. Both are checked at run time, `
+    `${count(m.crossed.length, 'step')} crossed a limit. In Claude Code a crossing warns and work goes on, unless the profile sets stepBudget to off; only a planned task far over its range is stopped. The range of a task is checked at run time, `
       + `as well as the evidence allows (${count(m.check_unavailable, 'time')} it did not).`, '',
     ...(m.not_comparable ? [`${count(m.not_comparable, 'step')} used a model without a price and cannot be fully compared with the limit.`, ''] : []),
     ...crossed,

@@ -12,6 +12,7 @@ export const CHUNK = 64 * 1024;
 /** Agent time: assistant records at most this far apart join one stretch of activity, and the stretches are summed. */
 export const AGENT_GAP_MS = 300_000;
 const HUMAN_TEXT = /^(?:<command-name>|<bash-input>)/;
+const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const iso = (ms) => new Date(ms).toISOString();
 const leadingText = (c) => (typeof c === 'string' ? c : Array.isArray(c) && c[0]?.type === 'text' && typeof c[0].text === 'string' ? c[0].text : '').trimStart();
 /** A human event: a main-chain user record a person sent (typed prompt, slash command, `!` command), not a host injection or tool result. */
@@ -30,7 +31,7 @@ export function readMainDelta(path, cursor = {}) {
     const c = cursor?.identity === identity && Number.isSafeInteger(cursor.offset) && cursor.offset >= 0 && cursor.offset <= stat.size
       ? { identity, offset: cursor.offset, skipped: cursor.skipped ?? 0, prevTs: cursor.prevTs ?? null, agentLast: cursor.agentLast ?? null }
       : { identity, offset: 0, skipped: 0, prevTs: null, agentLast: null };
-    const out = { messages: {}, firstTs: null, lastTs: null, records: 0, human: [], agent: [], bytes: 0, torn: false, last_uuid: null }, skippedBefore = c.skipped;
+    const out = { fromStart: c.offset === 0, messages: {}, firstTs: null, lastTs: null, records: 0, human: [], agent: [], bytes: 0, torn: false, last_uuid: null }, skippedBefore = c.skipped;
     let stretch = c.agentLast == null ? null : { a: c.agentLast, b: c.agentLast, fresh: false };
     const close = () => { if (stretch?.fresh) out.agent.push([iso(stretch.a), iso(stretch.b)]); };
     const shell = new ShellRuns(); out.shell = shell;
@@ -81,16 +82,13 @@ export function readMainDelta(path, cursor = {}) {
   } finally { closeSync(fd); }
 }
 
-/** Records what the main session did since its last Stop. The key's segment is the open plan bound to the session at this Stop
- * (first 8 hex of sha256 of the run id), else `unbound`: a session with no plan is recorded, never dropped. The snapshot is a
- * delta (only messages read now; `reduce` unions message ids per key and joins intervals), with no refs, so attribution never
- * gives it a task. The cursor advances only after the snapshot is stored, so a failed write is read again at the next Stop. A
- * busy lock (a parallel Stop or hook) is retried a few times first (`lockRetry`, see `retryBusy`). */
+const isTotal = (x) => isObject(x?.usage) && Object.values(x.usage).every((u) => isObject(u) && Object.values(u).every((v) => Number.isFinite(v) && v >= 0));
 /** The usage of a segment so far, kept in the cursor file so that a turn need not read the store. `last`: the newest message, which
- * may still grow in the next turn; only its growth is added then. A segment the file does not know starts from the stored steps. */
+ * may still grow in the next turn; only its growth is added then. A segment the file does not know, or whose total is damaged,
+ * starts from the stored steps, which count each message once. */
 function segmentTotal(repo, key, known, messages) {
   const list = Object.entries(messages), last = list.length ? { id: list.at(-1)[0], ...list.at(-1)[1] } : known?.last ?? null;
-  if (!known) return list.length ? { usage: reduce(readDispatches(repo)).get(key)?.usage ?? {}, last } : null;
+  if (!isTotal(known)) return list.length ? { usage: reduce(readDispatches(repo)).get(key)?.usage ?? {}, last } : null;
   const usage = structuredClone(known.usage);
   for (const [id, { model, ...counts }] of list) {
     const before = known.last?.id === id && known.last.model === model ? known.last : {}, into = usage[model] ??= {};
@@ -98,6 +96,11 @@ function segmentTotal(repo, key, known, messages) {
   }
   return { usage, last };
 }
+/** Records what the main session did since its last Stop. The key's segment is the open plan bound to the session at this Stop
+ * (first 8 hex of sha256 of the run id), else `unbound`: a session with no plan is recorded, never dropped. The snapshot is a
+ * delta (only messages read now; `reduce` unions message ids per key and joins intervals), with no refs, so attribution never
+ * gives it a task. The cursor advances only after the snapshot is stored, so a failed write is read again at the next Stop. A
+ * busy lock (a parallel Stop or hook) is retried a few times first (`lockRetry`, see `retryBusy`). */
 export function recordMainSession(repo, { session, transcriptPath, now = Date.now(), lockRetry }) {
   const dir = deliveryDir(repo), file = join(dir, `.pending-main-${sha256(String(session))}.json`);
   let cursor = {}; try { cursor = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { /* first Stop of the session */ }
@@ -109,9 +112,12 @@ export function recordMainSession(repo, { session, transcriptPath, now = Date.no
     const { prompts, ...snap } = snapshotFromTranscript({ firstTs: delta.firstTs, lastRecordAt: delta.lastTs, records: delta.records, complete: !delta.torn, torn: delta.torn, last_uuid: delta.last_uuid, messages: delta.messages }, { session, agent_id, agent_type: 'orchestrator', repo, now });
     retryBusy(() => ingestDispatch(repo, { ...snap, branch: null, human: delta.human, agent: delta.agent }), lockRetry);
   }
-  const segments = { ...cursor.segments }, total = segmentTotal(repo, key, segments[agent_id], delta.messages);
-  if (total) segments[agent_id] = total;
+  // The transcript was read from its start (a new or replaced file): the totals start again from the stored steps too. A failure
+  // here costs this turn's comparison only, never the cursor.
+  const segments = delta.fromStart || !isObject(cursor?.segments) ? {} : { ...cursor.segments };
+  let total = null, totalError = null;
+  try { total = segmentTotal(repo, key, segments[agent_id], delta.messages); if (total) segments[agent_id] = total; } catch (e) { totalError = e; delete segments[agent_id]; }
   mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify({ ...delta.cursor, segments })); renameSync(tmp, file);
-  return { key, plan: run?.run ?? null, usage: total?.usage ?? null, wrote, skipped: delta.skipped, shell: delta.shell };
+  return { key, plan: run?.run ?? null, usage: total?.usage ?? null, totalError, wrote, skipped: delta.skipped, shell: delta.shell };
 }

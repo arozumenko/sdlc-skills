@@ -295,9 +295,10 @@ export function handleStop(payload, options = {}) {
 }
 
 /** The line for the user at the end of a turn: every notice of the session they were not told yet; null when there is none. */
-function turnMessage(repo, payload, { key, plan, usage }, now) {
+function turnMessage(repo, payload, { key, plan, usage, totalError }, now) {
   try {
     if (!noticesOn(repo)) return null;
+    if (totalError) noticeFailed(repo, payload, totalError, now);
     if (usage) noticeMain(repo, { session: payload.session_id, key, plan, usage, now });
     const told = takeNotices(repo, payload.session_id, 'user');
     return told.length ? userText(told) : null;
