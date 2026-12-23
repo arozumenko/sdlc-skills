@@ -72,7 +72,8 @@ in its profile (`factories: [{name, owner, roles}]`). Which agent belongs to whi
   left out, and `doctor` names it.
 
 The hooks read what was saved, never the installation. After installing or removing agents, run `plan roster --plan <run>`;
-`status` and `doctor` say when a refresh would add an agent. `--roster` (`plan register`) and `--agents` (`plan roster`) are
+`status` and `doctor` say when a refresh would add an agent, and the refresh names the agents it removed (`removed=`), such as
+those that only another worktree has. `--roster` (`plan register`) and `--agents` (`plan roster`) are
 optional: they state the agents you expect, and the command fails with `USAGE` when that is not what is installed. A plan with a
 factory that has no agent installed registers and prints `WARN ROSTER-EMPTY`.
 

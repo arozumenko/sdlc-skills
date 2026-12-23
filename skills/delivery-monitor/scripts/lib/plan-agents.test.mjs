@@ -94,7 +94,7 @@ test('news: agents installed since, a factory without an agent, and an install r
   assert.deepEqual(rosterNews(repo)(planParticipants(repo, ['feature-development', 'data-team'])), quiet);
   mkdirSync(join(repo, '.agents'), { recursive: true }); writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), '<<<<');
   const cut = planParticipants(repo, ['feature-development', 'data-team']); assert.deepEqual(rosterNews(repo)(cut), { ...quiet, unread: true, empty: ['data-team'] });
-  assert.deepEqual(rosterNews(repo)(planParticipants(repo, ['feature-development'])), quiet, 'the shipped map does not need the record');
+  assert.deepEqual(rosterNews(repo)(planParticipants(repo, ['feature-development'])), { ...quiet, unread: true }, 'it may name further agents of a shipped factory');
 });
 test('an agent that the roster admits for one factory also counts for the factory that claims it', (t) => {
   const repo = project(t); agents(repo, ['designer', 'js-dev']); lock(repo, { claude: { designer: from('product-management') } });

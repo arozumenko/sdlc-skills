@@ -971,7 +971,7 @@ test('plan register: a disputed agent is called disputed, not missing', () => {
   const repo = initRepo(); installAgent(repo, 'builder'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
   mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['builder'] }, { name: 'ops', owner: 'T', roles: ['builder'] }] }));
   const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /^WARN ROSTER: sec\/run-1 leaves out builder \(claimed by data-team, ops\): name one factory for it in the profile or the install record first\. Run `plan roster --plan sec\/run-1`\nWARN ROSTER-EMPTY: the plan admits no agent of data-team\./);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /^WARN ROSTER: sec\/run-1 cannot admit builder \(claimed by data-team, ops\) at a refresh: name one factory for it in the profile or the install record first\. Run `plan roster --plan sec\/run-1`\nWARN ROSTER-EMPTY: the plan admits no agent of data-team\./);
 });
 test('both doctor commands see an install that only the worktree has', () => {
   const repo = initRepo(); git(repo, 'commit', '-q', '--allow-empty', '-m', 'x'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
@@ -988,4 +988,12 @@ test('profile set takes a project factory, as the documentation says', () => {
   assert.equal(set([{ name: 'ours', owner: 'Team', roles: ['builder'] }]).status, 0);
   const bad = set([{ name: 'ours' }]); assert.equal(bad.status, 2); assert.match(bad.stderr, /profile\.factories must be/);
   rmSync(repo, { recursive: true, force: true });
+});
+
+test('plan roster names the agents it takes off the plan, and says why when the project explains it', () => {
+  const repo = initRepo(); installAgent(repo, 'js-dev'); installAgent(repo, 'builder'); mkdirSync(join(repo, '.agents'), { recursive: true });
+  const record = join(repo, '.agents', 'sdlc-skills.lock.json'); writeFileSync(record, JSON.stringify({ v: 1, roles: { claude: { builder: { factory: 'feature-development', version: '1' } } } })); writePlan(repo, plan(1, [{ ref: 'TASK-001' }]));
+  assert.equal(run(repo, ['plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z']).code, 0);
+  writeFileSync(record, '<<<<'); assert.match(run(repo, ['status']).stdout, /^ROSTER sec\/run-1 .*install record .*cannot be read/m);
+  const r = spawnSync('node', [CLI, 'plan', 'roster', '--plan', 'sec/run-1'], { cwd: repo, encoding: 'utf8' }); assert.equal(r.stdout, 'PLAN sec/run-1 roster=js-dev removed=builder\n'); assert.match(r.stderr, /^WARN ROSTER: .*cannot be read/);
 });
