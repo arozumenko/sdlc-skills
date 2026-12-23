@@ -88,7 +88,7 @@ export function simpleCommands(text, cwd = null) {
   const blanks = () => { while (i < text.length && (' \t\r'.includes(text[i]) || text.startsWith('\\\n', i))) i += text[i] === '\\' ? 2 : 1; };
 
   const list = (startDir, inLoop, outer = { sure: true }) => { // up to the closing `)` or the end
-    let dir = startDir, words = [], loops = inLoop ? 1 : 0;
+    let dir = startDir, words = [], loops = inLoop ? 1 : 0; const braces = []; // for each open `{`: may it be skipped?
     const own = inLoop ? 1 : 0;
     let and = { or: false }, sure = true, easy = true, nested = 0, doubt = new Set(), branch = new Set(); // the `&&` list; nothing before could stop it; the last command cannot fail
     /** A command set variable `name` (null: the folder). It holds for the rest of its list or branch, and is unknown after it. */
@@ -105,6 +105,7 @@ export function simpleCommands(text, cwd = null) {
         if (w[0].text === 'for' || w[0].text === 'select' || w[0].text === 'case') { if (w[0].text !== 'case') loops++; if (w[0].text !== 'case') vars.delete(w[1]?.text); return; }
         if (w[0].text === 'while' || w[0].text === 'until') loops++;
         if (/^(?:then|else|elif|do|case)$/.test(w[0].text)) { if (!/^(?:else|elif)$/.test(w[0].text)) nested++; } else if (/^(?:fi|done|esac)$/.test(w[0].text)) nested = Math.max(0, nested - 1);
+        if (w[0].text === '{') { braces.push(!sure); if (!sure) nested++; } else if (w[0].text === '}' && braces.pop()) nested--;
         if (/^(?:else|elif)$/.test(w[0].text) || !nested) forget(branch);
         if (w[0].text === 'done') loops = Math.max(own, loops - 1);
         if (KEYWORDS.has(w[0].text)) { w = w.slice(1); continue; }

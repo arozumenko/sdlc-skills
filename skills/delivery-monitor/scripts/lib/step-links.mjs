@@ -55,8 +55,34 @@ export function defaultBranch(repo) {
   return ['main', 'master', 'trunk'].find((b) => git(repo, ['rev-parse', '-q', '--verify', `refs/heads/${b}`]) != null) ?? null;
 }
 
-const TEST = [/^(?:npm|pnpm|yarn|bun) (?:run )?(?:test|build|check|lint|typecheck|e2e)\b|^(?:npm|pnpm|yarn|bun) run ci\b/, /^(?:npx|pnpm exec|bunx) (?:jest|vitest|playwright|tsc|eslint)\b/, /^(?:jest|vitest|pytest|tox|ruff|mypy|phpunit|rspec|ctest|tsc|swiftlint)\b/, /^node (?:\S+ )*--test\b/, /^python3? -m (?:pytest|unittest)\b/, /^(?:uv|poetry|pipenv) run (?:\S+ )*?(?:pytest|ruff|mypy|python3? -m pytest)\b/,
-  /^(?:\S*\/)?(?:gradlew?|mvnw?)\b/, /^(?:cargo|go|swift|dotnet|bazel) (?:test|build|check|vet)\b/, /^make (?:\S+ )*(?:test|check|build|lint|all)\S*/, /^xcodebuild\b/, /^bundle exec (?:rspec|rake)\b/];
+const SCRIPT = /^(?:test|build|check|lint|typecheck|e2e)\b(?!.*(?:install|setup|clean|update))/, PHASE = /^(?:(?:test-)?compile|test|integration-test|package|verify|install)$|:(?:test|verify|check|integration-test)$/;
+const TASK = /test|check|lint|detekt|verify|assemble|compile|^(?:build|jar|bundle\w*)$/i;
+const TAKES_VALUE = new Set(['-p', '-x', '-I', '-b', '-c', '-g', '-f', '-pl', '-P', '-s', '-C', '--project-dir', '--exclude-task', '--tests', '--projects', '--file', '-scheme', '-project', '-workspace', '-destination', '-configuration']);
+const plainArgs = (args) => args.filter((a, i) => !a.startsWith('-') && !TAKES_VALUE.has(args[i - 1]));
+const ALWAYS = new Set(['jest', 'vitest', 'pytest', 'tox', 'ruff', 'mypy', 'phpunit', 'rspec', 'ctest', 'tsc', 'eslint', 'swiftlint']);
+/** Does the command build, check or test the code it runs on? A tool that also does other things counts only when asked for that. */
+function verifies(argv) {
+  if (has(argv, '--version', '--help', '-V', '-version')) return false;
+  const [, tool] = /([^/]+)$/.exec(argv[0]) ?? [], args = argv.slice(1), plain = plainArgs(args), asks = (re) => plain.some((a) => re.test(a));
+  if (ALWAYS.has(tool)) return !(tool === 'tsc' && has(args, '-v'));
+  switch (tool) {
+    case 'npm': case 'pnpm': case 'yarn': case 'bun':
+      if (args[0] === 'exec' && args.length > 1) return verifies(args.slice(1));
+      return args[0] === 'run' ? args[1] === 'ci' || SCRIPT.test(args[1] ?? '') : SCRIPT.test(args[0] ?? '');
+    case 'npx': case 'bunx': return args.length > 0 && verifies(args);
+    case 'playwright': return args[0] === 'test';
+    case 'node': return has(args, '--test');
+    case 'python': case 'python3': return args[0] === '-m' && ['pytest', 'unittest'].includes(args[1]);
+    case 'uv': case 'poetry': case 'pipenv': { const k = args.findIndex((a) => ['pytest', 'ruff', 'mypy', 'python', 'python3'].includes(a)); return args[0] === 'run' && k > 0 && verifies(args.slice(k)); }
+    case 'gradle': case 'gradlew': return asks({ test: (a) => TASK.test(a.split(':').at(-1)) });
+    case 'mvn': case 'mvnw': return asks(PHASE);
+    case 'cargo': case 'go': case 'swift': case 'dotnet': case 'bazel': return ['test', 'build', 'check', 'vet'].includes(args[0]);
+    case 'make': return asks(/^(?:test|check|build|lint|all)/);
+    case 'xcodebuild': return asks(/^(?:test|build|analyze|archive|build-for-testing|test-without-building)$/);
+    case 'bundle': return args[0] === 'exec' && (args[1] === 'rspec' || (args[1] === 'rake' && (args.length === 2 || asks(/^(?:\S*:)?(?:test|spec|check|build|lint)/))));
+    default: return false;
+  }
+}
 
 /** The options of `gh pr` that take a value. */
 const VALUED = new Set(['-b', '--body', '-F', '--body-file', '-t', '--subject', '--color', '-e', '--exclude', '--match-head-commit', '-A', '--author-email', '--branch']);
@@ -202,8 +228,7 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
       }
       return;
     }
-    const text = c.argv.join(' '); if (has(c.argv, '--version', '-V', '-version') || /\btsc -v$/.test(text)) return;
-    if (TEST.some((re) => re.test(text)) && !/^\S*(?:gradlew?|mvnw?) (?:--stop|--version|-v|tasks|clean)$/.test(text)) act('test', here());
+    if (verifies(c.argv)) act('test', here());
   }
 
   function replacements() {

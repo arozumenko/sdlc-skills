@@ -40,8 +40,8 @@ test('an argument with a value that is not known is marked', () => {
 });
 test('which commands ran for certain when the whole text succeeded', () => {
   const ran = (text) => simpleCommands(text, '/p').filter((c) => c.argv[0] === 'x').map((c) => c.ran);
-  for (const text of ['x', 'x | head', 'a; x', 'a\nx; b', 'cd /q && x; b', 'V=1 && x | y; b', 'a && x', 'a && b && x | head', 'x || true', 'if x; then a; fi', '(cd q && x); b', "bash -c 'x'"]) assert.deepEqual(ran(text), [true], text);
-  for (const text of ['false && x || true', 'a && x; b', 'a || x', 'if a; then x; fi', 'if a; then b; else x; fi', 'for i in $L; do x; done', 'while a; do x; done', 'exit 0; x', 'f() { x; }; a', "a && bash -c 'x'; b"]) assert.deepEqual(ran(text), [false], text);
+  for (const text of ['x', 'x | head', 'a; x', 'a\nx; b', 'cd /q && x; b', 'V=1 && x | y; b', 'a && x', '{ a; x; }', 'cd q && { a; x; }; b', 'a || { b; exit 1; }; x', 'a && b && x | head', 'x || true', 'if x; then a; fi', '(cd q && x); b', "bash -c 'x'"]) assert.deepEqual(ran(text), [true], text);
+  for (const text of ['false && x || true', 'a && x; b', 'a || x', 'a || { b; x; }', 'a || { b; x; }; c', 'if a; then x; fi', 'if a; then b; else x; fi', 'for i in $L; do x; done', 'while a; do x; done', 'exit 0; x', 'f() { x; }; a', "a && bash -c 'x'; b"]) assert.deepEqual(ran(text), [false], text);
 });
 
 test('what a command that may not have run set is unknown afterwards', () => {
