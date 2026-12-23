@@ -21,7 +21,7 @@ function gitCall(c) {
     else if (['-c', '--git-dir', '--work-tree', '--namespace'].includes(c.argv[i])) { if (c.argv[i] !== '-c') dir = null; i++; }
     else if (/^--(?:git-dir|work-tree|namespace)=/.test(c.argv[i])) dir = null;
   }
-  return { verb: c.argv[i], args: c.argv.slice(i + 1), known: c.known.slice(i + 1), dir, loop: c.loop, input: c.input };
+  return { verb: c.argv[i], args: c.argv.slice(i + 1), known: c.known.slice(i + 1), dir, loop: c.loop, ran: c.ran, input: c.input };
 }
 const has = (args, ...flags) => args.some((a) => flags.includes(a));
 /** The message a command gives in its text, null when it does not. A commit with another one is not this command's. */
@@ -64,7 +64,7 @@ const VALUED = new Set(['-b', '--body', '-F', '--body-file', '-t', '--subject', 
 const repoName = (host, name) => (host ? `${host}/${name}` : name);
 /** `gh pr <verb> …` or a writing `gh api` call on one pull request → `{verb, pr, repo, branch}`; null for anything else. */
 function ghAct(c) {
-  if (c.argv[0] !== 'gh') return null;
+  if (c.argv[0] !== 'gh' || has(c.argv, '--help', '-h')) return null;
   const args = [], known = []; let named = null;
   for (let i = 1; i < c.argv.length; i++) {
     const a = c.argv[i], m = /^(?:--repo=|-R)(.+)$/.exec(a);
@@ -81,15 +81,16 @@ function ghAct(c) {
   if (args[0] === 'api') {
     const path = args.find((a) => /(?:pulls|issues)\/\d+\//.test(a)), m = /^\/?repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(reviews|comments|merge|files)\b/.exec(path ?? ''); if (!m) return null;
     const writes = (flag('-X', '--method') ?? (args.some((a) => /^(?:-f|-F|--field|--raw-field|--input)$/.test(a)) ? 'POST' : 'GET')).toUpperCase() !== 'GET';
+    const host = flag('--hostname') ?? args.find((a) => a.startsWith('--hostname='))?.slice(11), local = m[1] === '{owner}/{repo}'; if (/[{}]/.test(m[1]) && (!local || host)) return null;
     if (m[4] === 'files' ? writes || m[2] !== 'pulls' : !writes) return null;
-    return { verb: { reviews: 'review', comments: 'comment', merge: 'merge', files: 'diff' }[m[4]], pr: Number(m[3]), repo: /[{}]/.test(m[1]) ? null : repoName(flag('--hostname') ?? args.find((a) => a.startsWith('--hostname='))?.slice(11), m[1]) };
+    return { verb: { reviews: 'review', comments: 'comment', merge: 'merge', files: 'diff' }[m[4]], pr: Number(m[3]), repo: local ? null : repoName(host, m[1]) };
   }
   return null;
 }
 
 /** `runs`: the step's shell calls in order, `{command, cwd, branch, start, end, text, ok, background}` with times in ms; `branch` is
  * the one its record names. Returns evidence in the order found:
- * - `{t: 'commit', sha, kind, how, at, branch}`, kind "wrote", "took part" or "unclear";
+ * - `{t: 'commit', sha, kind, how, at, run, branch}`: `at` is the commit's time, `run` its command's; kind "wrote", "took part" or "unclear";
  * - `{t: 'replaced', from, to}`: a rebase, amend or cherry-pick made `to` out of `from`;
  * - `{t: 'act', verb, pr, repo, at}` or `{t: 'act', verb, sha, at}`: the step acted on that pull request, or on the branch that had this
  *   tip at that time.
@@ -166,17 +167,18 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
       const silent = cmds.filter((g) => g.verb !== 'commit' || !showsMessage(g));
       // A commit with an id but none of the messages given was made by one of them.
       const left = silent.some((g) => g.loop) ? silent.length : silent.length - sure.filter((e) => shown(e) === 'id' && !typed(cmds.filter((g) => !silent.includes(g)), run.command, e.subject)).length;
-      const unique = left > 0 && !silent.some((g) => g.loop) && rest.length <= left && run.ok && !run.background;
-      for (const e of sure) credit(e, shown(e), twin(e) ? 'unclear' : null);
-      for (const e of rest) if (unique) credit(e, 'time'); else if (left > 0 || (run.ok && !sure.length && rest.length <= cmds.length)) credit(e, 'time', 'unclear');
+      const unique = left > 0 && !silent.some((g) => g.loop || !g.ran) && rest.length <= left && run.ok && !run.background;
+      for (const e of sure) credit(run.start, e, shown(e), twin(e) ? 'unclear' : null);
+      for (const e of rest) if (unique) credit(run.start, e, 'time'); else if (left > 0 || (run.ok && !sure.length && rest.length <= cmds.length)) credit(run.start, e, 'time', 'unclear');
     }
   }
-  function credit(e, how, kind = null) {
+  function credit(run, e, how, kind = null) {
     kind ??= e.made === 'merge' || (e.made === 'amend' && mine.get(e.before) !== 'wrote') ? 'took part' : 'wrote';
-    mine.set(e.sha, kind); add({ t: 'commit', sha: e.sha, kind, how, at: e.at, branch: e.branch });
+    mine.set(e.sha, kind); add({ t: 'commit', sha: e.sha, kind, how, at: e.at, run, branch: e.branch });
   }
   function actOf(run, c, calls, from, to) {
-    if (out.length > MAX_ACTS + mine.size) return;
+    if (has(c.argv, '--help', '-h')) return;
+    if (out.length > MAX_ACTS + mine.size) { why ??= `more than ${MAX_ACTS} acts`; return; }
     const act = (verb, sha) => { if (sha) add({ t: 'act', verb, sha, at: run.start }); };
     const gh = ghAct(c); if (gh && ((!gh.repo && /\bGH_REPO\b/.test(run.command)) || (gh.repo?.split('/').length !== 3 && /\bGH_HOST\b/.test(run.command)))) return;
     const g = gitCall(c), dir = g ? g.dir : c.dir;
@@ -186,7 +188,7 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     /** The branch the folder had when this command ran, not known when the text switches before and after it. */
     const checkedOut = () => {
       const before = headAt(dir, from - 1), after = headAt(dir, to); if (!before) return after;
-      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout'].includes(m.verb) && !has(m.args, '--')) || (ghAct(x)?.verb === 'checkout' && x.dir === dir) ? [i] : []; });
+      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout', 'reset', 'rebase'].includes(m.verb) && !has(m.args, '--')) || (ghAct(x)?.verb === 'checkout' && x.dir === dir) ? [i] : []; });
       return !moves.length ? (before.branch === after?.branch ? after : null) : moves.every((i) => i < at) ? after : moves.every((i) => i > at) ? before : null;
     };
     const here = () => { const h = checkedOut(); return h?.branch && h.branch !== mainBranch() ? ownWork(h.sha, to) : null; };

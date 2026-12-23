@@ -245,3 +245,19 @@ test('a submodule is another repository', (t) => {
   const w = world(t), lib = join(w.root, 'lib'); execFileSync('git', ['init', '-q', '-b', 'main', lib], { env: BASE }); execFileSync('git', ['-C', lib, 'commit', '-q', '--allow-empty', '-m', 'l'], { env: BASE });
   execFileSync('git', ['-C', w.dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib, 'vendor'], { env: BASE }); assert.deepEqual(done(w, 'cd vendor && gh pr diff 7'), []); assert.deepEqual(w.of(w.run('cd vendor && git commit -q --allow-empty -m "x"')), []);
 });
+test('an endpoint that names another repository in part is not this one\'s', (t) => {
+  const w = world(t), at = (c) => done(w, c).map((e) => [e.pr, e.repo]); for (const c of ['gh api repos/{owner}/other/pulls/7/files', 'gh api --hostname git.example.com repos/{owner}/{repo}/pulls/7/files']) assert.deepEqual(at(c), [], c); assert.deepEqual(at('gh api repos/{owner}/{repo}/pulls/7/files'), [[7, null]]);
+});
+test('asking for help is not taking part', (t) => {
+  const w = world(t); other(w); w.git('switch', '-q', 'feat/p'); for (const c of ['gh pr review --help', 'gh pr diff 7 -h', 'pytest --help']) assert.deepEqual(done(w, c), [], c);
+});
+test('a commit command that may not have run, with a message nobody can see: somebody else\'s commit is not certain', (t) => {
+  const w = world(t), r = w.run('false && git commit -q --allow-empty -F msg; true', { during: () => w.git('commit', '-q', '--allow-empty', '-m', 'by a person') }); assert.deepEqual(commits(w.of(r)).map((c) => c[1]), ['unclear']);
+});
+test('a test before the branch was moved elsewhere is about what it was before', (t) => {
+  const w = world(t), tip = other(w); w.git('switch', '-q', '-c', 'feat/q'); w.git('commit', '-q', '--allow-empty', '-m', 'q'); const q = w.head(); w.run('true');
+  const r = w.run(`true && git reset -q --hard ${tip}`); assert.deepEqual(acts(w.of({ ...r, command: `npm test && git reset -q --hard ${tip}` })), [['test', q]]);
+});
+test('more acts than are kept: the caller is told', (t) => {
+  const w = world(t), r = { ...w.run('true'), command: Array.from({ length: 260 }, (_, i) => `gh pr diff ${i + 1}`).join('\n') }; let told = null; const ev = stepEvidence({ repo: w.dir, runs: [r], onPartial: (...x) => { told = x[2]; } }); assert.ok(ev.length >= 200 && ev.length < 260); assert.match(told, /acts/);
+});

@@ -134,7 +134,7 @@ export function simpleCommands(text, cwd = null) {
       const c = text[i];
       if (c === '\n') { const pending = words.length > 0; flush(); i++; bodies(); if (pending) next('\n'); }
       else if (c === '#') { while (i < text.length && text[i] !== '\n') i++; }
-      else if (c === '(') { i++; if (words.length) { words.push({ text: '(', known: false }); continue; } const ran = did(); last = and; const kept = new Map(vars); list(dir, loops > 0, { get sure() { return ran(); } }); vars = kept; }
+      else if (c === '(') { i++; if (words.length) { words.push({ text: '(', known: false }); continue; } const ran = did(); last = and; const kept = new Map(vars); list(dir, loops > 0, { get sure() { return ran(); } }); vars = kept; easy = false; }
       else if (c === ')') { flush(); i++; return; }
       else if (c === '&' && text[i + 1] === '>') { i++; hushed = true; redirection(); }
       else if (c === ';' || c === '&' || c === '|') { flush(); const from = i; while (';&|'.includes(text[i] ?? ' ')) i++; next(text.slice(from, i).replace('|&', '|')); }

@@ -11,6 +11,7 @@ export class ShellRuns {
   failed = null;
   add(r) { try { this.#read(r); } catch (e) { this.failed ??= String(e?.message ?? e); } }
   #read(r) {
+    if (r?.forkedFrom) return; // copied from the session this one continues
     const blocks = r?.message?.content, at = Date.parse(r?.timestamp ?? ''); if (!Array.isArray(blocks) || !Number.isFinite(at)) return;
     for (const b of blocks) {
       if (b?.type === 'tool_use' && SHELLS.has(b.name) && typeof b.input?.command === 'string') {

@@ -60,3 +60,4 @@ test('an assignment from a command, and a cd that hides its error, may have fail
   const ran = (text) => simpleCommands(text, '/p').find((c) => c.argv[0] === 'x').ran;
   for (const text of ['r=$(false) && x; true', 'cd q 2>/dev/null && x; true', 'cd q &>/dev/null && x; true']) assert.equal(ran(text), false, text); for (const text of ['r=1 && x; true', 'r=$(a); x; true', 'cd q && x; true', 'cd q 2>/dev/null; x']) assert.equal(ran(text), true, text);
 });
+test('a subshell may have failed', () => assert.equal(simpleCommands('(false) && x; true', '/p').find((c) => c.argv[0] === 'x').ran, false));

@@ -175,7 +175,7 @@ line per stop that proved something new:
 | `at` | when the line was written |
 | `evidence` | a list, empty when the step touched no change |
 
-Evidence is stored, not conclusions. `{t: "commit", sha, kind, how, at, branch}`: a commit the step made (`how`: its `id` or `message`
+Evidence is stored, not conclusions. `{t: "commit", sha, kind, how, at, run, branch}`: a commit the step made (`at` is its time, `run` its command's; `how`: its `id` or `message`
 is in the command or its output, or only the `time` fits; `log gone` or `not in log`: git no longer has the entry, so `sha` is
 null, and `from`, `to` and a hash of the message's first line, `said`, let the reader look for it among the pull requests' commits).
 `{t: "replaced", from, to}`: a commit an amend, rebase or cherry-pick replaced. `{t: "act", verb, pr | sha, at}`: a review, diff,

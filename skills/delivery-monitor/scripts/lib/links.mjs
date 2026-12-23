@@ -15,18 +15,19 @@ export function linksOn(repo) {
 }
 
 /** The factory `role` belongs to on `host`: the one the installer recorded, or one the project names in its profile. Null when
- * none claims it, and also `disputed` when more than one does. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
+ * none claims it, and also `disputed` when more than one does or an install record cannot be read. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
 export function factoryOf(repo, host, role, ranIn = null) {
-  const owner = resolveOwnerRepo(repo), claims = [];
+  const owner = resolveOwnerRepo(repo), claims = []; let unread = false;
   if (role) {
     for (const root of new Set([ranIn, owner].filter(Boolean))) {
-      const lock = readJson(join(root, '.agents', 'sdlc-skills.lock.json')), roles = lock.v === 1 ? lock.roles : null, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
+      const file = join(root, '.agents', 'sdlc-skills.lock.json'), lock = readJson(file); if (existsSync(file) && !Object.keys(lock).length) unread = true;
+      const roles = lock.v === 1 ? lock.roles : null, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
       if (typeof installed?.factory === 'string' && !claims.some((c) => c.factory === installed.factory)) claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
     }
     const own = readJson(profilePath(owner)).factories;
     for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role)) claims.push({ factory: f.name, factory_version: f.version ?? null });
   }
-  return claims.length === 1 ? claims[0] : { factory: null, factory_version: null, ...(claims.length ? { disputed: true } : {}) };
+  return claims.length === 1 && !unread ? claims[0] : { factory: null, factory_version: null, ...(claims.length || unread ? { disputed: true } : {}) };
 }
 
 const keyOf = (e) => JSON.stringify([e.t, e.sha ?? null, e.sha == null ? e.branch ?? null : null, e.from ?? null, e.to ?? null, e.verb ?? null, e.pr ?? null, e.repo ?? null]);
@@ -51,7 +52,7 @@ function together(lines) {
   for (const r of [...lines].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     const s = steps.get(r.step) ?? { step: r.step, role: null, factory: null, factory_version: null, capture: r.capture, at: r.at, found: new Map() };
     if (r.disputed) s.disputed = true;
-    s.role ??= r.role ?? null; if (s.factory == null && r.factory != null) { s.factory = r.factory; s.factory_version = r.factory_version ?? null; }
+    s.role ??= r.role ?? null; if (s.factory == null && !s.disputed && r.factory != null) { s.factory = r.factory; s.factory_version = r.factory_version ?? null; }
     for (const x of r.evidence) { const e = r.capture === 'recovered' ? { ...x, recovered: true } : x, k = keyOf(e), had = s.found.get(k); if (!had || (RANK[e.kind] ?? 0) > (RANK[had.kind] ?? 0)) s.found.set(k, e); }
     steps.set(r.step, s);
   }
@@ -84,10 +85,10 @@ function withoutCopies(steps) {
       s.found = new Map(); s.copy_of = first.step;
     }
   }
-  // The main session has no such id: there the same evidence at the same millisecond is the copy.
+  // The main session has no such id: there evidence of a command given at the same millisecond is the copy.
   const acts = new Map(), session = (s) => s.step.split(':').slice(0, 2).join(':');
   for (const s of [...steps.values()].filter((x) => x.step.split(':').pop().startsWith('main.')).sort((a, b) => hook(a) - hook(b) || String(a.at).localeCompare(String(b.at)))) {
-    for (const [k, e] of s.found) if (e.at != null) { const id = `${k} ${e.at}`, first = acts.get(id); if (!first) acts.set(id, s); else if (session(first) !== session(s)) s.found.delete(k); }
+    for (const [k, e] of s.found) if (e.at != null) { const id = `${k} ${e.run ?? e.at}`, first = acts.get(id); if (!first) acts.set(id, s); else if (session(first) !== session(s)) s.found.delete(k); }
   }
 }
 

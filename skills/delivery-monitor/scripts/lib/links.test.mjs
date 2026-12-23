@@ -99,3 +99,14 @@ test('the folder the agent ran in was installed from another factory: disputed',
   const repo = tmp(t), tree = tmp(t); lock(repo, { claude: { scout: { factory: 'a', version: '1' } } }); lock(tree, { claude: { scout: { factory: 'b', version: '1' } } });
   assert.equal(factoryOf(repo, 'claude', 'scout', tree).disputed, true); lock(tree, { claude: { scout: { factory: 'a', version: '2' } } }); assert.deepEqual(factoryOf(repo, 'claude', 'scout', tree), { factory: 'a', factory_version: '2' }, 'the copy it ran from');
 });
+test('rows a continued session copied from the one before are not its own', () => {
+  const runs = new ShellRuns(); runs.add({ ...call('t1', 'gh pr diff 7', new Date(NOW).toISOString()), forkedFrom: { sessionId: 'a', messageUuid: 'u' } }); runs.add(call('t2', 'gh pr diff 7', new Date(NOW + 9).toISOString())); assert.deepEqual(runs.runs.map((r) => r.start), [NOW + 9]);
+});
+test('two sessions claim one commit with different commands: neither copied the other', (t) => {
+  const repo = tmp(t), one = { t: 'commit', sha: sha('1'), kind: 'wrote', at: NOW, branch: 'b' }; appendLinks(repo, { step: 'claude:a:main.x', evidence: [{ ...one, how: 'time', run: NOW - 5 }] }, { now: NOW }); appendLinks(repo, { step: 'claude:b:main.x', evidence: [{ ...one, how: 'id', run: NOW - 3 }] }, { now: NOW + 1 });
+  assert.deepEqual([...readLinks(repo).steps.values()].map((s) => s.evidence.map((e) => e.how)), [[], ['id']]);
+});
+test('an install record that cannot be read may name another factory: disputed, also when a later stop reads it', (t) => {
+  const repo = tmp(t), tree = tmp(t); lock(repo, { claude: { scout: { factory: 'a', version: '1' } } }); writeFileSync(join(tree, '.agents', 'sdlc-skills.lock.json'), '<<<<<<< HEAD'); const f = factoryOf(repo, 'claude', 'scout', tree); assert.deepEqual([f.factory, f.disputed], [null, true]);
+  appendLinks(repo, { step: 'claude:s:z', role: 'scout', ...f, evidence: [] }, { now: NOW }); appendLinks(repo, { step: 'claude:s:z', role: 'scout', factory: 'a', factory_version: '1', evidence: [] }, { now: NOW + 1 }); assert.equal(readLinks(repo).steps.get('claude:s:z').factory, null);
+});
