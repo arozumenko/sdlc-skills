@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addNotice, hasNotice, openNotices, takeNotices, taskNoticeId } from './notices.mjs';
@@ -43,11 +44,11 @@ test('the files are ignored by git with the block every install has', (t) => {
   addNotice(repo, run(), { now: NOW }); takeNotices(repo, 's', 'user'); assert.equal(readdirSync(deliveryDir(repo)).length, 2);
   assert.equal(execFileSync('git', ['status', '--porcelain', '-uall'], { cwd: repo, encoding: 'utf8' }), '?? .gitignore\n');
 });
-test('the text says what was counted, against which limit, and that work goes on', () => {
+test('the text says what was counted, and against which limit', () => {
   assert.equal(noticeText(run()), 'js-dev agent a1: this run cost USD 10.40, limit USD 10.00');
   assert.equal(noticeText(run({ minimum: true })), 'js-dev agent a1: this run cost at least USD 10.40 (a model has no price), limit USD 10.00');
-  assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 3, high_usd: 3 }), 'task T1 of c/r: all its runs together cost USD 4.00, planned up to USD 3.00');
-  assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 1.5, high_usd: 3 }), 'task T1 of c/r: all its runs together cost USD 4.00, warning set at USD 1.50, planned up to USD 3.00');
+  assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 3, high_usd: 3 }), 'task T1 of c/r: all its runs together cost at least USD 4.00, planned up to USD 3.00');
+  assert.equal(noticeText({ kind: 'task', run: 'c/r', ref: 'T1', cost_usd: 4, limit_usd: 1.5, high_usd: 3 }), 'task T1 of c/r: all its runs together cost at least USD 4.00, warning set at USD 1.50, planned up to USD 3.00');
   assert.equal(noticeText({ kind: 'main', session: 's', plan: 'c/r', cost_usd: 260, limit_usd: 250 }), 'main session, on plan c/r: cost USD 260.00, limit USD 250.00');
   assert.equal(noticeText({ kind: 'main', session: 's', plan: null, cost_usd: 260, limit_usd: 250 }), 'main session, on no plan: cost USD 260.00, limit USD 250.00');
 });
@@ -62,4 +63,10 @@ test('stepBudget: warn unless the profile says off', () => {
 });
 test('over a limit means strictly over, without floating-point noise', () => {
   assert.equal(overLimit(10, 10), false); assert.equal(overLimit(0.1 + 0.2, 0.3), false); assert.equal(overLimit(10.000001, 10), true);
+});
+test('a listener that cannot be marked for one notice still gets the others, and that one stays open', (t) => {
+  const repo = project(t); addNotice(repo, run(), { now: NOW }); addNotice(repo, run({ id: 'run:a2', agent_id: 'a2' }), { now: NOW });
+  const write = fs.writeFileSync; let n = 0; fs.writeFileSync = (...a) => { if (++n === 2) throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); return write(...a); }; syncBuiltinESMExports();
+  let told; try { told = takeNotices(repo, 's', 'user'); } finally { fs.writeFileSync = write; syncBuiltinESMExports(); }
+  assert.equal(told.length, 1); assert.equal(openNotices(repo, { now: NOW }).length, 1); assert.equal(takeNotices(repo, 's', 'user').length, 1);
 });

@@ -10,7 +10,7 @@ import { associate, wordHit } from '../scripts/lib/associate.mjs';
 import { writeBinding } from '../scripts/lib/history.mjs';
 import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
 import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
-import { listRuns, sessionPlan, sessionRun } from '../scripts/lib/plan.mjs';
+import { listRuns, sessionRun } from '../scripts/lib/plan.mjs';
 import { deliberatelyUnlinked } from '../scripts/lib/plan-link.mjs';
 import { appendLinks, factoryOf, linksOn } from '../scripts/lib/links.mjs';
 import { ShellRuns } from '../scripts/lib/shell-runs.mjs';
@@ -19,7 +19,7 @@ import { git, within } from '../scripts/lib/git.mjs';
 import { planAgents } from '../scripts/lib/plan-agents.mjs';
 import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
-import { budgetedItem, budgetInputs, budgetRuns, recordBudget } from '../scripts/lib/budget.mjs';
+import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
 import { takeNotices } from '../scripts/lib/notices.mjs';
 import { noticeAgent, noticeMain, noticesOn, runCursorPath, userText } from '../scripts/lib/step-notices.mjs';
@@ -246,11 +246,10 @@ function handleStopUnsafe(payload, { repo, now = Date.now(), later } = {}) {
   return { wrote, diagnostic };
 }
 
-/** The agent of a stop: its transcript, and the one planned task with a USD range it worked on (`item`), if any. Null with no
- * transcript. Throws when its session is on a plan and the plans cannot be read: "no planned task" would be a guess. */
+/** The agent of a stop: its transcript, and the one planned task with a USD range it worked on (`item`), if any. Null with no transcript. */
 function stoppedAgent(repo, payload) {
   const child = findChildTranscript(payload); if (!child) return null;
-  const plan = sessionPlan(repo, 'claude', payload.session_id), run = (plan && budgetRuns(repo).find((r) => r.run === plan && r.status === 'open')) ?? null;
+  const run = sessionRun(repo, 'claude', payload.session_id);
   // On a plan, metadata that cannot be read stops the check, on record. With no plan it only names the role.
   let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')); } catch (e) { if (run) throw e; }
   const role = meta.agentType ?? payload.agent_type ?? null, tr = parseTranscript(child.path);
@@ -302,7 +301,7 @@ export function handleStop(payload, options = {}) {
 function turnMessage(repo, payload, { key, plan }, now) {
   try {
     if (!noticesOn(repo)) return null;
-    noticeMain(repo, { session: payload.session_id, key, plan, now });
+    try { noticeMain(repo, { session: payload.session_id, key, plan, now }); } catch (e) { noticeFailed(repo, payload, e, now); }
     const told = takeNotices(repo, payload.session_id, 'user');
     return told.length ? userText(told) : null;
   } catch (e) { noticeFailed(repo, payload, e, now); return null; }

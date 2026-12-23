@@ -9,12 +9,10 @@ import { deliveryDir, nowIso, sha256 } from './paths.mjs';
 const VERSION = 1, PREFIX = '.pending-notice-', STATUS_DAYS = 7;
 const pathOf = (repo, id) => join(deliveryDir(repo), `${PREFIX}${sha256(id)}.json`);
 const markOf = (repo, id, listener) => join(deliveryDir(repo), `${PREFIX}${sha256(id)}.${listener}`);
-/** Runs `make`, which creates a file exclusively. True for the one caller that made it. */
-function once(make) { try { make(); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } }
-/** The file appears whole or not at all: it is written aside and linked into place. */
+/** The file appears whole or not at all: it is written aside and linked into place. True for the one caller that made it. */
 function createWhole(path, text) {
   const aside = `${path}.${process.pid}.tmp`;
-  try { writeFileSync(aside, text); return once(() => linkSync(aside, path)); } finally { rmSync(aside, { force: true }); }
+  try { writeFileSync(aside, text); linkSync(aside, path); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { rmSync(aside, { force: true }); }
 }
 function readNotices(repo) {
   const dir = deliveryDir(repo), out = [];
@@ -37,9 +35,11 @@ export function taskNoticeId(repo, run, item) {
   if (hasNotice(repo, id)) return id;
   return readNotices(repo).find((n) => n.kind === 'task' && n.run === run.run && canonicalBudgetItem(run, n.item_id) === item.item_id)?.id ?? id;
 }
-/** The notices of a session that `listener` ('session' or 'user') was not told; from now on it was. */
+/** The notices of a session that `listener` ('session' or 'user') was not told; from now on it was. One whose mark cannot be
+ * written is left out: it stays open, and `status` shows it. */
 export function takeNotices(repo, session, listener) {
-  return readNotices(repo).filter((n) => n.session === session && once(() => writeFileSync(markOf(repo, n.id, listener), '', { flag: 'wx' })));
+  const claim = (n) => { try { writeFileSync(markOf(repo, n.id, listener), '', { flag: 'wx' }); return true; } catch { return false; } };
+  return readNotices(repo).filter((n) => n.session === session && claim(n));
 }
 /** The notices of the last 7 days that neither the session nor the user was told. */
 export function openNotices(repo, { now = Date.now() } = {}) {

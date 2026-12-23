@@ -44,7 +44,7 @@ const notices = (f) => readdirSync(f.d).filter((n) => /^\.pending-notice-.*\.jso
 
 test('an agent with no plan: warned once over USD 10, never refused; the session and the user hear it once', (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(9); assert.deepEqual(pre(f, a.call), {});
-  a.spend(2); const r = pre(f, a.call); assert.equal(denied(r), false); assert.match(context(r), /js-dev agent a1: this run cost USD 11\.00, limit USD 10\.00.*work goes on/is);
+  a.spend(2); const r = pre(f, a.call); assert.equal(denied(r), false); assert.match(context(r), /js-dev agent a1: this run cost USD 11\.00, limit USD 10\.00.*this call goes ahead/is);
   a.spend(50); assert.deepEqual(pre(f, a.call), {}); assert.deepEqual(stop(f, a), {});
   assert.match(context(pre(f, launch(f))), /agent a1: this run cost USD 11\.00/); assert.deepEqual(pre(f, launch(f)), {});
   assert.match(turn(f, 1), /agent a1: this run cost USD 11\.00/); assert.equal(turn(f, 1), undefined); assert.deepEqual(status(f), []);
@@ -61,7 +61,7 @@ test('a session that never gets another turn: status shows the notice', (t) => {
 test('a planned task between 1x and 3x: one notice for all its runs together, no default limit', (t) => {
   const f = project(t, { plan: true, profile: { budgetDefaultUsd: 0.5 } }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1', { text: 'Build T' });
   a.spend(2); assert.deepEqual(pre(f, a.call), {}); b.spend(2); assert.deepEqual(pre(f, b.call), {}); stop(f, a); stop(f, b); // only together over 3
-  assert.match(turn(f), /^[^]*task T of c\/r: all its runs together cost USD 4\.00, planned up to USD 3\.00/); assert.equal(notices(f).length, 1);
+  assert.match(turn(f), /^[^]*task T of c\/r: all its runs together cost at least USD 4\.00, planned up to USD 3\.00/); assert.equal(notices(f).length, 1);
   const c = agent(f, 'c1', { text: 'Build T' }); c.spend(1); assert.deepEqual(pre(f, c.call), {});
 });
 test('a running task that passes its range tells the agent once', (t) => {
@@ -72,7 +72,7 @@ test('over 3x: refused as before and at once, with custom multipliers too; the s
   for (const [profile, usd] of [[{}, 9.5], [{ budgetSoftMultiplier: 0.5, budgetHardMultiplier: 1 }, 3.5]]) {
     const f = project(t, { plan: true, profile }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(usd);
     const r = pre(f, a.call); assert.equal(denied(r), true); assert.equal(context(r), undefined); assert.deepEqual(notices(f), []);
-    assert.equal(denied(pre(f, launch(f, 'Build T'))), false, 'nothing of it is recorded yet'); stop(f, a); assert.equal(denied(pre(f, launch(f, 'Build T'))), true); assert.match(turn(f), /task T of c\/r/);
+    assert.equal(denied(pre(f, launch(f, 'Build T'))), false, 'nothing of it is recorded yet'); stop(f, a); assert.equal(denied(pre(f, launch(f, 'Build T'))), true); const said = turn(f); assert.match(said, /task T of c\/r/); assert.doesNotMatch(said, /stopped/, 'its next call was refused');
   }
 });
 test('a crossing recorded elsewhere, with no notice here: the next allowed launch makes the notice', (t) => {
@@ -125,6 +125,8 @@ test('a planned task whose plan file cannot be read at the stop is not compared 
     const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12);
     writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), damage); assert.equal(context(pre(f, a.call)), undefined, damage); stop(f, a); assert.deepEqual(notices(f), [], damage);
   }
+  const gone = project(t, { plan: true }), g = agent(gone, 'g1', { text: 'Build T' }); g.spend(12); rmSync(join(gone.d, 'plans', readdirSync(join(gone.d, 'plans'))[0]));
+  assert.equal(context(pre(gone, g.call)), undefined, 'no plan file'); stop(gone, g); assert.deepEqual([notices(gone), kinds(gone)], [[], ['notice-failed']]);
   const f = project(t, { plan: true }), b = agent(f, 'b1', { session: 'free' }); b.spend(12); writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), '{}'); stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
 });
 test('the main session: a replaced transcript is not counted twice', (t) => {
@@ -136,6 +138,10 @@ test('a damaged notice does not swallow a good one', (t) => {
   const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a);
   put(join(f.d, '.pending-notice-0.json'), { id: 'run:zz', kind: 'run', session: 's', at: '2026-12-23T00:00:00Z', cost_usd: null, limit_usd: 10 });
   put(join(f.d, '.pending-notice-1.json'), { id: 'task:x', kind: 'task', session: 's', at: '2026-12-23T00:00:00Z', run: 'c/r', ref: 'T', cost_usd: 4, limit_usd: 3, high_usd: '3' }); assert.equal(status(f).length, 1); assert.match(turn(f), /agent a1/);
+});
+test('a main session that cannot be priced still tells the user what its agents passed', (t) => {
+  const f = project(t), a = agent(f, 'a1'); a.spend(12); stop(f, a); put(join(f.d, 'profile.json'), { budgetSessionUsd: 0 });
+  assert.match(turn(f, 1), /agent a1/); assert.deepEqual(kinds(f), ['notice-failed']);
 });
 test('status --plan shows the notices of that plan only', (t) => {
   const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }), b = agent(f, 'b1'); a.spend(4); b.spend(12); stop(f, a); stop(f, b); assert.equal(status(f).length, 2);
