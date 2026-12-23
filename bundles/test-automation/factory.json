@@ -13,6 +13,7 @@
     "memory",
     "delivery-monitor"
   ],
+  "deliveryTracking": false,
   "localSkills": [
     "atlassian-content",
     "automation-scoping",

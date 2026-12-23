@@ -34,7 +34,7 @@ test('historical registration alone supplies per-item creation cohorts and lead 
   const commit = (at) => { writeFileSync(join(repo, 'plan.json'), JSON.stringify(block)); g(['add', 'plan.json']); g(['commit', '-q', '-m', 'plan'], at); };
   commit('2026-09-10T08:00:00Z'); block.missions[0].tasks.push({ ref: 'TASK-002' }); commit('2026-09-12T08:00:00Z');
   const io = { write() {} }, now = Date.parse('2026-09-18T12:00:00Z');
-  const call = (args) => main(args, { repo, now, stdout: io, stderr: io, env: { DELIVERY_NO_SYNC: '1' } });
+  const call = (args) => main(args, { repo, now, stdout: io, stderr: io, env: {} });
   assert.equal(await call(['plan', 'register', '--from', 'plan.json', '--id', 'reg']), 0);
   for (const ref of ['TASK-001', 'TASK-002']) assert.equal(await call(['event', ref, 'done', '--id', ref, '--at', '2026-09-16T10:00:00Z']), 0);
   const d = assemble(repo, { since: '2026-09-10T00:00:00Z', cutoff: '2026-09-17T00:00:00Z', now, filters: { level: 'task' } });

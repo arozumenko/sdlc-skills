@@ -5,6 +5,7 @@ import { loadRunsChecked } from './attribution.mjs';
 import { appendObservation, makeObservation, resolveObservations, validateEstimate } from './events.mjs';
 import { loadPricesChecked } from './cost.mjs';
 import { deliveryDir, nowIso, profilePath } from './paths.mjs';
+import { itemMapper, resolvedUnderCurrentIds } from './renames.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { selectOccurrences } from './timeline.mjs';
 
@@ -30,11 +31,7 @@ export function budgetProfile(repo) {
   if (p.budgetHardMultiplier < p.budgetSoftMultiplier) throw new Error('budgetHardMultiplier must be >= budgetSoftMultiplier');
   return p;
 }
-export const canonicalBudgetItem = (run, id) => {
-  const map = { ...(run.budget_item_map ?? {}), ...(run.supersedes?.item_map ?? {}) }, seen = new Set();
-  while (Object.hasOwn(map, id) && map[id] !== id && !seen.has(id)) { seen.add(id); id = map[id]; }
-  return id;
-};
+export const canonicalBudgetItem = (run, id) => itemMapper(run)(id);
 export function budgetedItem(item) {
   return item?.level === 'task' && !item.cancelled && item.estimate?.unit === 'usd' && validateEstimate(item.estimate).length === 0;
 }
@@ -106,7 +103,7 @@ export function budgetSummary(repo, { tc = null, runs = null, resolved = null } 
   runs ??= loadRunsChecked(repo).runs; resolved ??= resolveObservations(repo); tc ??= taskCosts(repo, { resolved });
   const open = runs.filter(r => r.status === 'open'), plans = Object.fromEntries(open.map(r => [r.run, { budget_exceeded: 0, budget_stopped: 0, coverage: coverage() }]));
   const known = new Set(open.flatMap(r => r.items.filter(budgetedItem).map(i => taskKey(r.run, i.item_id))));
-  const { occurrences } = selectOccurrences(resolved.active, resolved.conflicts);
+  const current = resolvedUnderCurrentIds(resolved, runs), { occurrences } = selectOccurrences(current.active, current.conflicts);
   for (const r of open) {
     const seen = new Set();
     for (const o of occurrences.filter(o => o.plan === r.run && BUDGET_EVENTS.includes(o.event))) {

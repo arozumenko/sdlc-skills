@@ -22,7 +22,7 @@ export async function runScenario({ main, makeObservation, snapshotFromTranscrip
     git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@x'); git('config', 'user.name', 'Tester');
     const dir = join(repo, '.agents', 'telemetry', 'delivery'); mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'prices.json'), JSON.stringify({ as_of: '2026-11-01', models: { m: { input: 1, output: 2, cache_write: 3, cache_read: 0.1 } } }));
-    const io = { repo, now: NOW, env: { DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' }, stdout: { write() {} }, stderr: { write() {} } };
+    const io = { repo, now: NOW, env: { CLAUDE_CODE_SESSION_ID: '' }, stdout: { write() {} }, stderr: { write() {} } };
     const refs = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
     const plan = { campaign_id: 'sec', run_id: 'run-1', version: 1, factory: 'feature-development', observation_start: '2026-11-01T00:00:00Z',
       source_epoch: { from: '2026-11-01T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'sec' }, mission_kind: 'group',

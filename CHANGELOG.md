@@ -6,6 +6,25 @@ Each line is one merged pull request.
 The version in `package.json` and the plugin manifests is `0.3.10`, tagged `v0.3.10`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
+## Unreleased
+
+### Changed
+
+- `delivery-monitor`: it no longer commits, pushes or sets up a telemetry repository. A project that relied on the automatic push
+  commits the files itself. On a new install git ignores the step and diagnostic files; `install-hooks.mjs --records shared`
+  makes them committable. In existing installs they stay committable. This holds on every host, and with tracking off.
+- Installer: `init delivery-tracking on|off` changes delivery tracking and installs nothing. Hooks removed by hand stay removed,
+  an unrelated install does not touch them, and the installer no longer runs the project's copy of the hook installer. A factory can
+  set `deliveryTracking: false`; `test-automation` does, so installed alone it does not track.
+- `feature-development`: the project manager and tech lead use the monitor only when delivery tracking is on.
+
+### Fixed
+
+- `delivery-monitor`: a task renamed more than once keeps its cost, budget, calibration and done events.
+- `delivery-monitor`: a task that is reopened and finished again counts as finished, with its first and last completion. It fell back
+  to planned.
+- `delivery-monitor`: a session set to run outside any plan is no longer bound to a plan by its branch.
+
 ## 0.3.10 - 2026-12-19
 
 Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.10 init …`.

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { resolveObservations } from './events.mjs';
 import { cliError, deliveryDir, nowIso, sha256 } from './paths.mjs';
 import { listRuns } from './plan.mjs';
+import { resolvedUnderCurrentIds } from './renames.mjs';
 import { mappedOccurrences, taskCosts, taskOutcome } from './task-costs.mjs';
 import { buildTimelines, selectOccurrences } from './timeline.mjs';
 
@@ -34,8 +35,8 @@ export const collectSamples = (repo, opts) => collect(repo, opts).samples;
 /** The samples, how many tasks landed, and how many of those were left out for each reason (`left_out`, in a fixed order). */
 /** `enriched` is for tests: a PR 2 enriched spend report passed to `taskCosts`. */
 export function collect(repo, { now = Date.now(), enriched = null } = {}) {
-  const res = resolveObservations(repo);
-  const { occurrences } = selectOccurrences(res.active, res.conflicts);
+  const res = resolveObservations(repo), current = resolvedUnderCurrentIds(res, listRuns(repo));
+  const { occurrences } = selectOccurrences(current.active, current.conflicts);
   const tc = taskCosts(repo, { resolved: res, enriched });   // throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE
   const samples = [], tally = new Map(); let landed = 0;
   for (const run of listRuns(repo)) {

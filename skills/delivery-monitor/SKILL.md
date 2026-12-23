@@ -53,7 +53,7 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan 
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --pr --plan sec/run-1 [--from-json prs.json] [--since <iso>] [--dry-run]
 #    Recover dispatch usage independently of any plan; this does not add task observations
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --transcripts [--since <iso>] [--dry-run]
-# 4. Claude Code hooks (init wires them; run by hand for the telemetry submodule)
+# 4. Claude Code hooks (init wires them)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
 node .claude/skills/delivery-monitor/scripts/delivery.mjs status

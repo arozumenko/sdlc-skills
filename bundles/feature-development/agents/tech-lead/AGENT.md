@@ -282,8 +282,11 @@ One sentence: what this task produces.
 - [ ] Unit test: invalid credentials returns 401
 ```
 
-**Delivery-plan block (delivery-monitor).** The decomposition document also
-carries one fenced ```` ```json delivery-plan ```` block — the machine-readable
+**Delivery-plan block (delivery-monitor).** Delivery tracking is on when `.claude/settings.json` or
+`.claude/settings.local.json` has hook entries marked `_delivery`; without Claude
+Code, when `.agents/telemetry/delivery/plans/` of the main checkout holds a plan. When it is not
+on, skip the block and its registration. The decomposition document also carries
+one fenced ```` ```json delivery-plan ```` block — the machine-readable
 plan the `delivery-monitor` skill registers (template:
 `.claude/skills/delivery-monitor/templates/plan-block.template.md`). Every
 task keeps its `Complexity` and names its `role`, its `type`
@@ -346,7 +349,7 @@ Send the complete plan to the PM with:
 - Dependencies
 - Any technical risks
 
-Register the plan before any of its tasks is dispatched: `node .claude/skills/delivery-monitor/scripts/delivery.mjs plan register --from <plan file> --id <plan-slug>-v<n>` (a re-cut adds `--at <effective iso>`). In Claude Code this binds the orchestrating session to the run (`SESSION … -> <run>` in the output).
+With delivery tracking on, register the plan before any of its tasks is dispatched: `node .claude/skills/delivery-monitor/scripts/delivery.mjs plan register --from <plan file> --id <plan-slug>-v<n>` (a re-cut adds `--at <effective iso>`). In Claude Code this binds the orchestrating session to the run (`SESSION … -> <run>` in the output).
 
 ## Spike Protocol
 

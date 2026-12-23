@@ -2,7 +2,8 @@
 // Written at the end of every successful install or update. It says which
 // package version (and commit, for a git checkout) installed the project, for
 // which targets and factories, and keeps the choices a later run must repeat:
-// the excluded agent/skill ids and the delivery-tracking state.
+// the excluded agent/skill ids and the delivery-tracking state
+// (its values are explained in delivery-tracking.mjs).
 //
 //   { "v": 1, "package": { "name", "version", "commit" }, "installed_at",
 //     "targets": [], "factories": [], "delivery_tracking": "on|off|n/a",

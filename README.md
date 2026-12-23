@@ -196,8 +196,9 @@ the old item to `.sdlc-skills-backup/<date-time>/`. Files a factory seeded
 never overwritten. See [`MAINTENANCE.md`](MAINTENANCE.md) for the full rules.
 `--exclude <ids>` skips agents or skills on this and later runs (it never
 deletes them). With `delivery-monitor` and a Claude target, `init` and `--update`
-wire its tracking hooks by default; `--no-delivery-tracking` removes them. Both
-choices are kept in `.agents/sdlc-skills.lock.json`, the install record. If it
+wire its tracking hooks, unless you removed them or the factory does not track by
+default (`test-automation`). `init delivery-tracking on` or `off` changes only this.
+Both choices are kept in `.agents/sdlc-skills.lock.json`, the install record. If it
 cannot be read, `init` warns, leaves the hooks as they are and does not rewrite it.
 In a linked git worktree `init` wires nothing and prints the command to run in the main checkout.
 
@@ -288,7 +289,7 @@ target:
   nothing known; a context budget above Claude Code's 10,000-character limit is a risk;
 - **payload**: an estimate of each role's memory and docs against that budget;
 - **drift**: copied skills that differ from this package;
-- **delivery-monitor**: its hooks (on by default) and telemetry state, when installed;
+- **delivery-monitor**: its hooks and telemetry state, when installed;
 - **codex**: whether Codex trusts this exact project directory (read from
   `$CODEX_HOME/config.toml`, default `~/.codex`), and whether `AGENTS.md` is over
   Codex's read limit (32768 bytes unless `project_doc_max_bytes` is set).

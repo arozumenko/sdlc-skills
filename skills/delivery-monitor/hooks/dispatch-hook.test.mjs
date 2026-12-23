@@ -205,7 +205,7 @@ test('register and bind in an arbitrary linked worktree, capture there, report o
   const block = { campaign_id: 'sec', run_id: 'run-1', version: 1, factory: 'feature-development', observation_start: '2026-09-14T00:00:00Z', source_epoch: { from: '2026-09-14T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [{ ref: 'TASK-023', role: 'js-dev' }] }] };
   writeFileSync(join(wt, 'plan.json'), JSON.stringify(block));
   const io = { write() {} };
-  const call = (args) => main(args, { repo: wt, now: NOW, stdout: io, stderr: io, env: { DELIVERY_NO_SYNC: '1' } });
+  const call = (args) => main(args, { repo: wt, now: NOW, stdout: io, stderr: io, env: {} });
   assert.equal(await call(['plan', 'register', '--from', 'plan.json', '--id', 'reg', '--created-at', '2026-09-14T00:00:00Z']), 0);
   assert.equal(await call(['session', 'set', '--host', 'claude', '--session', 'sess-1', '--plan', R]), 0);
   assert.equal(handleStop(payload(transcripts(), { cwd: wt }), { repo: wt, now: NOW }).wrote.length, 2);
@@ -219,7 +219,7 @@ test('register and bind in an arbitrary linked worktree, capture there, report o
 test('script: malformed stdin / missing fields → exit 0, no stdout, no files', () => {
   const repo = setup();
   const before = readdirSync(deliveryDir(repo)).sort();
-  for (const input of ['not json', '{}', JSON.stringify({ session_id: 'sess-1' })]) assert.equal(execFileSync('node', [SCRIPT, '--stop'], { input, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1' } }), '');
+  for (const input of ['not json', '{}', JSON.stringify({ session_id: 'sess-1' })]) assert.equal(execFileSync('node', [SCRIPT, '--stop'], { input, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo } }), '');
   assert.equal(resolveObservations(repo).active.length, 0);
   const after = readdirSync(deliveryDir(repo)).sort();
   // Minor (a) (review round): prove no events-*/diagnostics-* files were created, not just that
@@ -469,7 +469,7 @@ test('handleStop: when the failure diagnostic cannot be written either, the hook
 
 test('script: a failing stop handler exits 0 with no output and leaves the diagnostic', () => {
   const repo = setup(); const t = transcripts(); breakPlans(repo);
-  const out = execFileSync('node', [SCRIPT, '--stop'], { input: JSON.stringify(payload(t, { cwd: repo })), encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_PROJECT_DIR: repo }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const out = execFileSync('node', [SCRIPT, '--stop'], { input: JSON.stringify(payload(t, { cwd: repo })), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo }, stdio: ['pipe', 'pipe', 'pipe'] });
   assert.equal(out, '');
   assert.equal(diagLines(repo).filter((d) => d.kind === 'stop-hook-failed').length, 1);
 });

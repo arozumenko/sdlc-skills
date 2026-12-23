@@ -60,8 +60,13 @@ project's issue tracker is Jira or KB is Confluence (see
 `.agents/profile.md` § Project systems). For GitHub-only /
 GitLab-only projects, stay with `issue-tracking`.
 
-If `.agents/telemetry/delivery/plans/` has an open run, bind this session
-before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs
+**Delivery tracking.** Delivery tracking is on when `.claude/settings.json` or
+`.claude/settings.local.json` has hook entries marked `_delivery`; without Claude
+Code, when `.agents/telemetry/delivery/plans/` of the main checkout holds a plan. When it is not
+on, skip every `delivery.mjs` command in this file.
+
+If `.agents/telemetry/delivery/plans/` of the main checkout has an open run,
+bind this session before your first dispatch: `node .claude/skills/delivery-monitor/scripts/delivery.mjs
 session set <run>` (the session id comes from `CLAUDE_CODE_SESSION_ID`).
 Binding gives tasks their cost and cycle time. Unbound dispatches are still
 captured when their transcripts are available and appear as unattributed spend
@@ -545,7 +550,7 @@ Keep your own inline status in your reply to the user — each subagent call ret
 ### Next Actions
 - Unblock TASK-005 when TASK-003 completes
 
-### Delivery
+### Delivery (only with delivery tracking on)
 <output of `node .claude/skills/delivery-monitor/scripts/delivery.mjs status`>
 ```
 

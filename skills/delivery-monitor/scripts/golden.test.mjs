@@ -8,7 +8,7 @@ import { buildFixtureRepo } from '../fixtures/security-testing/build-fixture-rep
 const CLI = fileURLToPath(new URL('./delivery.mjs', import.meta.url));
 const DS = JSON.parse(readFileSync(new URL('../fixtures/security-testing/dataset.json', import.meta.url), 'utf8'));
 const GOLDEN = fileURLToPath(new URL('../fixtures/security-testing/golden.json', import.meta.url));
-const run = (repo, args) => execFileSync('node', [CLI, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1' } });
+const run = (repo, args) => execFileSync('node', [CLI, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env } });
 const CUTOFF = '2026-09-17T00:00:00Z';
 
 test('golden: 59 tasks, 30 missions, 33 first completions, 11 rework proxies; cycle_time absent; re-run is a no-op', () => {

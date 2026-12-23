@@ -15,7 +15,7 @@ import { buildFixtureRepo } from './lib/git-fixtures.mjs';
 const CLI = fileURLToPath(new URL('./delivery.mjs', import.meta.url));
 const tmp = () => mkdtempSync(join(tmpdir(), 'dm-cli-'));
 export const run = (repo, args, { input, env = {} } = {}) => {
-  try { return { code: 0, stdout: execFileSync('node', [CLI, ...args], { cwd: repo, encoding: 'utf8', input, env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] }), stderr: '' }; }
+  try { return { code: 0, stdout: execFileSync('node', [CLI, ...args], { cwd: repo, encoding: 'utf8', input, env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] }), stderr: '' }; }
   catch (e) { return { code: e.status, stdout: e.stdout ?? '', stderr: e.stderr ?? '' }; }
 };
 const git = (repo, ...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
@@ -457,7 +457,7 @@ test('report --from-json: markdown/html byte-for-byte match a direct report usin
   const now = Date.parse('2026-09-20T00:00:00Z');
   const call = async (args) => {
     let stdout = '', stderr = '';
-    const code = await main(args, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { DELIVERY_NO_SYNC: '1' } });
+    const code = await main(args, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: {} });
     return { code, stdout, stderr };
   };
   assert.equal((await call(['plan', 'register', '--from', writePlan(repo, plan()), '--id', 'reg-1'])).code, 0);
@@ -725,7 +725,7 @@ test('D4: a gh PR list that reaches the --limit cap may be truncated, so reconci
   recut(repo, p, { branch_map: [] });
   const filler = Array.from({ length: PR_LIMIT }, (_, i) => prRec(10000 + i, `feat/unrelated-${i}`, 'main', '2026-09-26T00:00:00Z'));
   let buf = ''; const sink = { write: (s) => { buf += s; } };
-  const code = await main(['backfill', '--pr'], { repo, stdout: sink, stderr: sink, env: { ...process.env, DELIVERY_NO_SYNC: '1' }, gh: () => JSON.stringify(filler) });
+  const code = await main(['backfill', '--pr'], { repo, stdout: sink, stderr: sink, env: { ...process.env }, gh: () => JSON.stringify(filler) });
   assert.equal(code, 0); assert.match(buf, /NOTE reconciliation skipped: .*limit/); assert.match(buf, /retracted=0/); assert.equal(activePr(repo).length, 1, 'the earlier observation survives');
 });
 
@@ -923,7 +923,7 @@ test('plan register: one WARN ROSTER-EMPTY line when no agent of a mapped partic
   const register = (agents, factory = 'feature-development') => {
     const repo = initRepo(); for (const a of agents) installAgent(repo, a);
     const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = factory; writePlan(repo, p);
-    return spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' } });
+    return spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
   };
   const WARN = "WARN ROSTER-EMPTY: no agent of feature-development is installed in this project. The plan is registered; the dispatch hook records no dispatch and the budget guard checks none until agents are installed and `plan roster` is run again.\n";
   const none = register([]); assert.equal(none.status, 0, none.stderr); assert.equal(none.stderr, WARN);
@@ -936,7 +936,7 @@ test('plan register: one WARN ROSTER-UNMAPPED line on stderr for a factory with 
   const register = (factory, extra = []) => {
     const repo = initRepo(); installAgent(repo, 'js-dev'); installAgent(repo, 'security-lead');
     const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = factory; writePlan(repo, p);
-    const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z', ...extra], { cwd: repo, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' } });
+    const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z', ...extra], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
     return { ...r, roster: r.status === 0 ? JSON.parse(run(repo, ['plan', 'show', '--plan', 'sec/run-1']).stdout).roster : null };
   };
   const WARN = 'WARN ROSTER-UNMAPPED(security-testing): this skill has no role map for that factory. The plan is registered; record its transitions with the CLI or a backfill. The dispatch hook records no dispatch of its agents and the budget guard does not check them; their usage is still captured for spend.\n';

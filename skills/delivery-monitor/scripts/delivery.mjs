@@ -9,14 +9,15 @@ import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
+import { composeRenames, itemMapper, reusedId, underCurrentIds } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
-import { bestEffortSync } from './lib/sync.mjs';
 import { makeRoster, unmappedFactories } from './lib/roster.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA, assessPeriod, parseDeclared, readDiagnosticRecords, renderAssessMarkdown } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE, assess } from './lib/assess.mjs';
+import { episodeOf } from './lib/timeline.mjs';
 import { effortRollup } from './lib/effort.mjs';
 import { doctorReport, hookRel, skillRootOf } from './install-hooks.mjs';
 import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibration } from './lib/calibrate.mjs';
@@ -190,6 +191,9 @@ function cmdPlanRegister(repo, f, io, now) {
     ? Object.fromEntries(Object.entries(full.supersedes.item_map ?? {}).filter(([oldId, newId]) => oldId !== newId))
     : null;
 
+  const reused = prev && reusedId(prev, renameMap, next);
+  if (reused) throw cliError('ITEM-ID-REUSED', `${reused.id} is an earlier id of ${reused.now}, so its history belongs to that task; give the new task another ref or item_id`);
+
   const at = f.at ? isoOrThrow(requireValue(f, 'at'), '--at') : nowIso(now);
   const sourceHead = git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']);
   const rel = relPath(repo, file); const tracked = git(repo, ['ls-files', '--error-unmatch', rel]) != null;
@@ -200,11 +204,12 @@ function cmdPlanRegister(repo, f, io, now) {
     const c = firstCommitContaining(repo, sourceHead, rel, i.ref); if (c) created[i.item_id] = c; return c;
   };
   const keepMissing = Boolean(f['keep-missing']);
-  const rawDelta = planDelta(prev?.items ?? [], next, { keepMissing });
+  const rawDelta = planDelta(prev?.items ?? [], next, { keepMissing, renameMap });
   // F10.3: removing delivered scope never cancels its history — an item already `done` when it drops
   // out of the catalogue is counted as scope_removed_delivered, not emitted as a `cancelled` fact.
-  const scopeRemovedDelivered = rawDelta.cancelled.filter((i) => terminalState(active, i) === 'done');
-  const delta = { ...rawDelta, cancelled: rawDelta.cancelled.filter((i) => terminalState(active, i) !== 'done') };
+  const known = prev ? underCurrentIds(prev, active) : active;
+  const scopeRemovedDelivered = rawDelta.cancelled.filter((i) => terminalState(known, i) === 'done');
+  const delta = { ...rawDelta, cancelled: rawDelta.cancelled.filter((i) => terminalState(known, i) !== 'done') };
 
   if (f['dry-run']) { out(io, `DRY-RUN ${runId} v${full.version} created=${delta.created.length} estimated=${delta.estimated.length} cancelled=${delta.cancelled.length} scope_removed_delivered=${scopeRemovedDelivered.length}`); return 0; }
   const factories = f.factories ? String(f.factories).split(',') : [full.factory];
@@ -221,21 +226,12 @@ function cmdPlanRegister(repo, f, io, now) {
   const mergedItems = mergeCatalogue(prev?.items ?? [], next, { keepMissing, renameMap });
   const removedDeliveredIds = new Set(scopeRemovedDelivered.map((i) => i.item_id));
   for (const i of mergedItems) if (removedDeliveredIds.has(i.item_id)) { i.cancelled = false; i.removed_delivered = true; }
-  // Budget identities must survive more than one re-cut; supersedes itself only describes this cut.
-  const budgetItemMap = { ...(prev?.budget_item_map ?? {}) };
-  if (prev?.items.some(i => i.estimate?.unit === 'usd') || Object.keys(budgetItemMap).length) {
-    Object.assign(budgetItemMap, prev?.supersedes?.item_map ?? {}, renameMap ?? {});
-    for (const id of Object.keys(budgetItemMap)) {
-      const seen = new Set([id]); let to = budgetItemMap[id];
-      while (budgetItemMap[to] && !seen.has(to)) { seen.add(to); to = budgetItemMap[to]; }
-      budgetItemMap[id] = to;
-    }
-  }
+  const renames = composeRenames(prev, renameMap, mergedItems);
   const rec = {
     run: runId, campaign_id: full.campaign_id, run_id: full.run_id, version: full.version, factory: full.factory, status: 'open',
     registered_at: prev?.registered_at ?? nowIso(now), updated_at: nowIso(now), observation_start: full.observation_start, source_epoch: full.source_epoch, mission_kind: full.mission_kind, branch_map: full.branch_map ?? null, branch_prefix: full.branch_prefix ?? null,
     source: { path: file, rel, sha256: sha256(text), head: sourceHead }, canonical_sha256: canonicalHash(full), roster,
-    ...(Object.keys(budgetItemMap).length ? { budget_item_map: budgetItemMap } : {}),
+    ...(Object.keys(renames).length ? { budget_item_map: renames } : {}),
     import: full.import ?? null, supersedes: full.supersedes ?? null, items: mergedItems,
     versions: [...(prev?.versions ?? []), { version: full.version, at, keep_missing: keepMissing, canonical_sha256: canonicalHash(full), items: next }],
     requests: { ...(prev?.requests ?? {}) },
@@ -366,22 +362,19 @@ function buildEvent(repo, run, item, ev, f, token, now) {
  * Equivalent facts recorded twice under different tokens (e.g. two teammates both reporting the
  * same `done` at the same instant) are NOT a disagreement and are allowed to coalesce.
  *
- * M1's `done`/`cancelled`/`reopened` transition_id is always the literal `.../episode-1` — it does
- * NOT vary per reopen episode — so a later episode's `done` legitimately reuses the exact same
- * occurrence key as an earlier episode's `done` (see F11/deferred-episode) without being a
- * disagreement about the SAME fact. `history` (the item's own sorted done/cancelled/reopened
- * history) lets us tell those apart: two records only conflict when they fall in the same episode
- * (no `reopened` between them) — across a reopen they are, by construction, different episodes. */
+ * Two finishes with a reopen between them are not a disagreement, nor two reopens with a finish between them (`episodeOf`);
+ * `history` is the item's own. */
 function conflictingRecord(activeList, rec, history) {
-  const episodeOf = (at) => history.filter((h) => h.event === 'reopened' && h.at <= at).length;
-  const episode = episodeOf(rec.at);
+  const episode = episodeOf(rec, history);
   return activeList.find((o) => o.source === rec.source && o.plan === rec.plan && o.item_id === rec.item_id && o.transition_id === rec.transition_id
-    && o.basis === rec.basis && o.observation_id !== rec.observation_id && episodeOf(o.at) === episode && factKey(o) !== factKey(rec)) ?? null;
+    && o.basis === rec.basis && o.observation_id !== rec.observation_id && episodeOf(o, history) === episode && factKey(o) !== factKey(rec)) ?? null;
 }
 
 function cmdEvent(repo, p, io, now) {
   const run = resolveRun(repo, p.flags.plan);
-  const { active } = resolveObservations(repo);
+  const ledger = resolveObservations(repo), active = underCurrentIds(run, ledger.active), idNow = itemMapper(run);
+  // Every recorded id with the item it was written for, also those whose copies disagree.
+  const writtenFor = [...ledger.active, ...ledger.conflicts.flatMap((c) => c.variants.map((v) => ({ ...v, observation_id: c.observation_id })))].filter((o) => o.plan === run.run && o.item_id != null);
   // F10.1: a batch must validate each row against history including rows appended earlier in the
   // SAME batch, not just the pre-batch ledger snapshot. Accumulate per-item history as rows succeed.
   const historyByItem = new Map();
@@ -395,9 +388,13 @@ function cmdEvent(repo, p, io, now) {
     const item = resolveRef(run, ref, { allowCancelled: defectEv || Boolean(f['allow-cancelled']) });
     // Without --id a defect event's retry token is its defect id, so the same command twice is the same observation.
     if (defectEv) token ??= defectMeta(ev, f).defect;
-    let rec = buildEvent(repo, run, item, ev, f, token, now);
+    const build = (it, flags = f) => buildEvent(repo, run, it, ev, flags, token, now);
+    // A record made before a rename: a correction or a retraction has to name it as it was written.
+    const earlier = writtenFor.filter((o) => o.item_id !== item.item_id && idNow(o.item_id) === item.item_id).map((o) => ({ o, as: { ...item, item_id: o.item_id, ref: o.ref ?? item.ref } }));
+    const as = earlier.find(({ o, as }) => build(as).observation_id === o.observation_id)?.as ?? item;
+    let rec = build(as);
     // A defect retried without --at/--sha keeps the clock it was first recorded with (not "now" again), so the retry SKIPs.
-    if (defectEv && !f.at && !f.sha) { const prior = seenActive.find((o) => o.observation_id === rec.observation_id); if (prior) rec = buildEvent(repo, run, item, ev, { ...f, at: prior.at }, token, now); }
+    if (defectEv && !f.at && !f.sha) { const prior = seenActive.find((o) => o.observation_id === rec.observation_id); if (prior) rec = build(as, { ...f, at: prior.at }); }
     // A consumer project, 2026-10-08: an infra task landed no commit, so `done --sha <main HEAD>` stamped it with an unrelated earlier
     // merge's time — before its own dispatch. A sha-derived `done` earlier than the item's first observed dispatch (this
     // episode) is not this item's merge; an explicit --at correction (meta.clock 'corrected') is the caller's decision.
@@ -413,7 +410,7 @@ function cmdEvent(repo, p, io, now) {
       const why = validateTransition(historyFor(item), ev) ?? (defectEv ? validateDefectPair(seenActive, item, rec) : null);
       if (why) throw cliError('INVALID-TRANSITION', `${ref}: ${why}`);
       // A defect id names one occurrence on the item across every episode, so reopen episodes do not separate two of them.
-      const conflict = conflictingRecord(seenActive, rec, defectEv ? [] : historyFor(item));
+      const conflict = conflictingRecord(seenActive, underCurrentIds(run, [rec])[0] ?? rec, defectEv ? [] : historyFor(item));
       if (conflict) throw cliError('CONFLICT', `${ref} ${ev}: an equal-priority record disagrees (${conflict.observation_id} rev ${conflict.revision}); record a correction with --revision or retract it`);
     }
     const res = appendObservation(repo, rec, { now });
@@ -421,7 +418,7 @@ function cmdEvent(repo, p, io, now) {
     // input file lists them out of chronological order (historyFor returns the live array reference,
     // so sorting in place keeps every later lookup for this item consistent).
     if (res.result === 'EVENT' && TERMINAL_HISTORY_EVENTS.includes(ev)) { const h = historyFor(item); h.push({ event: ev, at: rec.at }); h.sort((a, b) => a.at.localeCompare(b.at)); }
-    if (res.result === 'EVENT') seenActive.push(rec);
+    if (res.result === 'EVENT') seenActive.push(...underCurrentIds(run, [rec]));
     out(io, `${res.result} ${res.observation_id} ${rec.at}`);
     return res;
   };
@@ -783,8 +780,6 @@ function cmdRetract(repo, p, io, now) {
 }
 
 export const COMMANDS = { calibrate: cmdCalibrate, plan: cmdPlan, session: cmdSession, event: cmdEvent, retract: cmdRetract, profile: cmdProfile, report: cmdReport, spend: cmdSpend, status: cmdStatus, backfill: cmdBackfill, doctor: cmdDoctor, history: cmdHistory };
-const MUTATING = new Set(['plan', 'session', 'event', 'retract', 'profile', 'backfill', 'calibrate', 'history']);
-
 export async function main(argv = process.argv.slice(2), { repo = process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), now = Date.now(), stdout = process.stdout, stderr = process.stderr, env = process.env, gh = null } = {}) {
   const io = { stdout, stderr, gh, env }; const p = parseArgs(argv); const fn = COMMANDS[p.cmd];
   if (!fn) { stderr.write(`USAGE(unknown command ${p.cmd ?? ''}; expected ${Object.keys(COMMANDS).join('|')})\n`); return 2; }
@@ -793,7 +788,6 @@ export async function main(argv = process.argv.slice(2), { repo = process.env.CL
   catch (e) { if (e.code && e.exit) { stderr.write(`${e.message}\n`); code = e.exit; } else { stderr.write(`INTERNAL(${String(e.message).replace(/\n/g, ' ')})\n`); code = 1; } }
   finally {
     if (io.historyError) stderr.write(`WARN history not recorded: ${io.historyError}\n`);
-    if (MUTATING.has(p.cmd) && !p.flags['dry-run'] && !['list', 'show', 'check'].includes(p.sub)) { const s = bestEffortSync(repo, { env }); if (!s.synced && !['DELIVERY_NO_SYNC', 'plain-dir', 'diagnostics-only'].includes(s.reason)) stderr.write(`WARN sync: ${s.reason}\n`); }
   }
   return code;
 }
@@ -803,6 +797,5 @@ export async function main(argv = process.argv.slice(2), { repo = process.env.CL
 // this exactly: piped/captured output silently truncated at 65536 bytes mid-string, downstream
 // JSON.parse failing. Setting `process.exitCode` instead lets the event loop drain pending stdio
 // writes before exiting naturally — the documented fix (Node process.exit() docs) for this class of
-// bug. No pending async handles are held open elsewhere in this CLI (bestEffortSync above runs
-// synchronously), so this cannot hang.
+// bug. No pending async handles are held open elsewhere in this CLI, so this cannot hang.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main().then((c) => { process.exitCode = c; });

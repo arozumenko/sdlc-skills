@@ -39,7 +39,7 @@ export async function runScenario(main, { between = () => {}, skillDir = resolve
     .replace(/("sha256": "<RUN-FILE-SHA256>",\s*"bytes": )\d+/g, '$10');
   const cli = async (argv, now, env = {}) => {
     let stdout = '', stderr = '';
-    const code = await main(argv, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { DELIVERY_NO_SYNC: '1', ...env } });
+    const code = await main(argv, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { ...env } });
     return { argv: clean(argv.join(' ')), code, stdout: clean(stdout), stderr: clean(stderr) };
   };
   const planFile = (v) => { const f = join(repo, 'plan.md'); writeFileSync(f, `# p\n\`\`\`json delivery-plan\n${JSON.stringify(plan(v))}\n\`\`\`\n`); return f; };

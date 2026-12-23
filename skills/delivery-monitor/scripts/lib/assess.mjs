@@ -34,6 +34,7 @@ import { cliError, deliveryDir, profilePath, resolveOwnerRepo, sha256 } from './
 import { PR_LIMIT, readMergedPrs, resolvePr } from './pr-backfill.mjs';
 import { validRoster } from './roster.mjs';
 import { spendReport } from './spend.mjs';
+import { itemMapper, underCurrentIds } from './renames.mjs';
 import { taskCosts, taskKey } from './task-costs.mjs';
 import { coverage } from './transcript-backfill.mjs';
 
@@ -113,7 +114,8 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
   const itemOf = (plan, id) => byRun.get(plan)?.items.find((i) => i.item_id === id) ?? null;
   const spendKey = new Map(doc.keys.map((k) => [k.dispatch_key, k])), tcKey = new Map(tc.keys.map((k) => [k.dispatch_key, k]));
   const launches = new Map();
-  for (const o of resolved.active) { const tool = launchToolOf(o); if (tool) launches.set(tool, o); }
+  const now = new Map(runs.map((r) => [r.run, underCurrentIds(r, resolved.active.filter((o) => o.plan === r.run && launchToolOf(o)))]));
+  for (const o of [...resolved.active.filter((x) => launchToolOf(x) && !now.has(x.plan)), ...[...now.values()].flat()]) launches.set(launchToolOf(o), o);
   const owner = (key, s) => {
     const kind = stepKind(key), out = { plan: null, item: null, items: [], factory: false };
     if (kind === 'sub-agent') {
@@ -250,7 +252,8 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
       return r.run?.run === o.plan && (r.item ?? r.stacked?.head)?.item_id === o.item_id;
     };
     const doneEvents = resolved.active.filter((o) => o.event === 'done' && o.item_id != null && byRun.has(o.plan) && supported(o));
-    const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, o.item_id)));
+    const idNow = new Map(runs.map((r) => [r.run, itemMapper(r)]));
+    const isDone = new Set(doneEvents.map((o) => taskKey(o.plan, idNow.get(o.plan)(o.item_id))));
     const children = (run, id) => run.items.filter((i) => i.parent_item_id === id && i.level === 'task' && !i.cancelled);
     // A mission is done when every non-cancelled task is done, and it has at least one.
     const allTasksDone = (run, it) => { const kids = children(run, it.item_id); return kids.length > 0 && kids.every((c) => isDone.has(taskKey(run.run, c.item_id))); };
@@ -272,7 +275,7 @@ export function assess(repo, { since = null, until = null, prs = null, prsJson =
     const link = (p) => {
       const sha = p.mergeCommit?.oid ?? null;
       const byEvent = doneEvents.filter((o) => ((o.meta?.pr != null && o.meta.pr === p.number) || sameSha(o.meta?.git_sha, sha)));
-      if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, o.item_id) }])).values()].filter((x) => x.it) };
+      if (byEvent.length) return { how: 'done event', items: [...new Map(byEvent.map((o) => [taskKey(o.plan, o.item_id), { run: byRun.get(o.plan), it: itemOf(o.plan, idNow.get(o.plan)(o.item_id)) }])).values()].filter((x) => x.it) };
       const r = pick(p), it = winner(r);
       if (!it) return { items: [], cause: r.cause, note: r.note ?? 'no plan of its time has an item matching its branch or title, and no done event names it' };
       if (done(r.run, it)) return { how: r.how, items: [{ run: r.run, it }] };

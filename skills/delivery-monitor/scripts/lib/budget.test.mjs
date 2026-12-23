@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../delivery.mjs';
 import { DEFAULT_CAPS, stepLimits } from './budget.mjs';
-async function cli(r, args) { let stdout = '', stderr = ''; const code = await main(args, { repo: r, now: Date.parse('2026-11-30T00:00:00Z'), env: { DELIVERY_NO_SYNC: '1' }, stdout: { write: s => stdout += s }, stderr: { write: s => stderr += s } }); return { code, stdout, stderr }; }
+async function cli(r, args) { let stdout = '', stderr = ''; const code = await main(args, { repo: r, now: Date.parse('2026-11-30T00:00:00Z'), env: {}, stdout: { write: s => stdout += s }, stderr: { write: s => stderr += s } }); return { code, stdout, stderr }; }
 test('stepLimits returns built-in defaults', () => {
   assert.deepEqual(DEFAULT_CAPS, { budgetDefaultUsd: 10, budgetSessionUsd: 250 });
   assert.deepEqual(stepLimits({}), { dispatchUsd: 10, sessionUsd: 250 });

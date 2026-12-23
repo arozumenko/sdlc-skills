@@ -9,7 +9,7 @@ import { budgetCheckState, budgetSummary } from './lib/budget.mjs';
 import { PRICES_MAX_AGE_DAYS, pricesAge } from './lib/cost.mjs';
 const now=Date.parse('2026-11-20T12:00:00Z');
 const repo=()=>mkdtempSync(join(tmpdir(),'dm-budget-cli-'));
-async function cli(r,args,at=now) {let stdout='',stderr='';const code=await main(args,{repo:r,now:at,env:{DELIVERY_NO_SYNC:'1'},stdout:{write:s=>stdout+=s},stderr:{write:s=>stderr+=s}});return {code,stdout,stderr};}
+async function cli(r,args,at=now) {let stdout='',stderr='';const code=await main(args,{repo:r,now:at,env:{},stdout:{write:s=>stdout+=s},stderr:{write:s=>stderr+=s}});return {code,stdout,stderr};}
 test('plan template leaves all 3 task estimates empty and registration fills USD on every task',async()=>{
  const r=repo(),d=deliveryDir(r);mkdirSync(d,{recursive:true});
  const text=readFileSync(new URL('../templates/plan-block.template.md',import.meta.url),'utf8').replaceAll('<campaign-id>','budget');

@@ -20,7 +20,7 @@ const HIST = (repo) => join(deliveryDir(repo), 'history-tester.jsonl');
 const lines = (repo) => { try { return readFileSync(HIST(repo), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const cli = async (repo, argv, { now = T0, env = {} } = {}) => {
   let stdout = '', stderr = '';
-  const code = await main(argv, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { DELIVERY_NO_SYNC: '1', ...env } });
+  const code = await main(argv, { repo, now, stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } }, env: { ...env } });
   return { code, stdout, stderr };
 };
 const plan = (v = 1) => ({
@@ -250,13 +250,3 @@ test('G9: history snapshot --dry-run writes nothing and ends with DRY-RUN; other
   assert.notEqual(x.code, 0); assert.doesNotMatch(x.stdout, /HISTORY snapshot/);
 });
 
-test('G11: with a telemetry git repo and sync on, a mutating command leaves history-<slug>.jsonl committed', async () => {
-  const repo = initRepo(); const tel = join(repo, '.agents', 'telemetry'); mkdirSync(tel, { recursive: true });
-  git(tel, 'init', '-q', '-b', 'main'); git(tel, 'config', 'user.email', 't@x'); git(tel, 'config', 'user.name', 'Tester');
-  const env = { DELIVERY_NO_SYNC: '0', ...S1 };
-  const r = await cli(repo, ['plan', 'register', '--from', writePlan(repo, plan()), '--id', 'reg-1'], { env });
-  assert.equal(r.code, 0, r.stderr); assert.doesNotMatch(r.stderr, /WARN sync/);
-  assert.match(git(tel, 'ls-files'), /delivery\/history-tester\.jsonl/);
-  assert.equal(git(tel, 'status', '--porcelain'), '');
-  assert.match(git(tel, 'show', 'HEAD:delivery/history-tester.jsonl'), /"by":"register"/);
-});

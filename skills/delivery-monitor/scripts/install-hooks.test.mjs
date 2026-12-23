@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync, symlinkSync  , rmdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { installClaude, installIgnoreBlocks, doctorReport, doctorFindings, bootstrapTelemetry, MARKER } from './install-hooks.mjs';
+import { installClaude, installIgnoreBlocks, doctorReport, doctorFindings, MARKER } from './install-hooks.mjs';
 import { UNCONDITIONAL_CAVEATS } from './lib/report.mjs';
 import { runPath, sessionPath, sessionsDir } from './lib/paths.mjs';
 
@@ -16,7 +16,7 @@ const ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME:
  * a global `commit.gpgsign=true` with no key, or any other personal setting, must not reach them. */
 const SANDBOX = mkdtempSync(join(tmpdir(), 'dm-install-home-'));
 const ISOLATED = { HOME: SANDBOX, XDG_CONFIG_HOME: join(SANDBOX, '.config'), XDG_CACHE_HOME: join(SANDBOX, '.cache'), SDLC_SKILLS_CACHE_DIR: join(SANDBOX, '.cache', 'sdlc-skills'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-const isolated = (repo) => ({ ...process.env, ...ENV, ...ISOLATED, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1' });
+const isolated = (repo) => ({ ...process.env, ...ENV, ...ISOLATED, CLAUDE_PROJECT_DIR: repo });
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...ENV, ...ISOLATED } }).trim();
 const tmp = () => { const r = mkdtempSync(join(tmpdir(), 'dm-install-')); g(r, 'init', '-q', '-b', 'main'); g(r, 'commit', '-q', '--allow-empty', '-m', 'root'); return r; };
 const REL = '.claude/skills/delivery-monitor';
@@ -27,12 +27,12 @@ const stubHooks = (repo) => { mkdirSync(join(repo, REL, 'hooks'), { recursive: t
 const freshPrices = (repo) => { const d = join(repo, '.agents', 'telemetry', 'delivery'); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'prices.json'), JSON.stringify({ as_of: new Date().toISOString().slice(0, 10), models: {} })); return repo; };
 const hookCommands = (repo) => Object.values(JSON.parse(readFileSync(join(repo, '.claude', 'settings.json'), 'utf8')).hooks).flat().filter((e) => e[MARKER]).map((e) => e.hooks[0].command);
 const runScript = (args, opts) => { try { return { code: 0, out: execFileSync('node', [SCRIPT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }) }; } catch (e) { return { code: e.status, out: e.stdout, err: e.stderr }; } };
-/** Seeds the telemetry branch (via plumbing, no checkout) with a single file at `name` — used to
- * force a stash collision in bootstrapTelemetry without an actual clone. */
-const seedTelemetryBranchFile = (repo, name, content) => {
-  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, input: content, encoding: 'utf8', env: { ...process.env, ...ENV } }).trim();
-  const tree = execFileSync('git', ['mktree'], { cwd: repo, input: `100644 blob ${blob}\t${name}\n`, encoding: 'utf8', env: { ...process.env, ...ENV } }).trim();
-  g(repo, 'update-ref', 'refs/heads/telemetry', g(repo, 'commit-tree', tree, '-m', 'seed collide'));
+/** Makes .agents/telemetry a submodule on its own branch, as another telemetry tool or an older version of this one does. */
+const telemetrySubmodule = (repo) => {
+  const tel = join(repo, '.agents', 'telemetry'), tree = g(repo, 'hash-object', '-w', '-t', 'tree', '/dev/null');
+  g(repo, 'update-ref', 'refs/heads/telemetry', g(repo, 'commit-tree', tree, '-m', 'telemetry: root'));
+  g(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', '-b', 'telemetry', '--', './', '.agents/telemetry');
+  writeFileSync(join(tel, 'README.md'), '# telemetry\n'); installIgnoreBlocks(repo); g(tel, 'add', '-A'); g(tel, 'commit', '-q', '-m', 'seed');
 };
 
 test('installClaude: marked entry, foreign entries and later user edits preserved, idempotent, --remove strips ours only', () => {
@@ -48,7 +48,7 @@ test('installClaude: marked entry, foreign entries and later user edits preserve
   assert.match(installClaude(repo, REL, { local: true }), /settings\.local\.json$/);
 });
 
-test('installIgnoreBlocks: root block replaced in place beside other owners; inner block created when the telemetry dir exists; remove strips ours only', () => {
+test('installIgnoreBlocks: root block replaced in place beside other owners; inner block created when the telemetry dir exists', () => {
   const repo = tmp();
   writeFileSync(join(repo, '.gitignore'), 'node_modules/\n# >>> tokenomics (managed)\n.agents/telemetry/automation/live/\n# <<< tokenomics\n');
   let r = installIgnoreBlocks(repo, {}); assert.equal(r.inner, 'skipped (no .agents/telemetry)');
@@ -56,25 +56,65 @@ test('installIgnoreBlocks: root block replaced in place beside other owners; inn
   installIgnoreBlocks(repo, {}); assert.equal((readFileSync(join(repo, '.gitignore'), 'utf8').match(/delivery-monitor \(managed\)/g) || []).length, 1);
   mkdirSync(join(repo, '.agents', 'telemetry'), { recursive: true });
   r = installIgnoreBlocks(repo, {}); assert.equal(r.inner, 'installed'); assert.match(readFileSync(join(repo, '.agents', 'telemetry', '.gitignore'), 'utf8'), /\/delivery\/reports\//, 'created even though no inner .gitignore existed');
-  installIgnoreBlocks(repo, { remove: true }); gi = readFileSync(join(repo, '.gitignore'), 'utf8');
-  assert.ok(!/delivery-monitor/.test(gi)); assert.match(gi, /node_modules/); assert.match(gi, /tokenomics/); assert.ok(!/delivery/.test(readFileSync(join(repo, '.agents', 'telemetry', '.gitignore'), 'utf8')));
+  assert.match(gi, /node_modules/);
 });
 
-test('bootstrapTelemetry: creates the self-referential submodule on the telemetry branch, keeps interim files, idempotent', () => {
+const RECORDS = '.agents/telemetry/delivery';
+const ignored = (repo, name, dir = repo, base = RECORDS) => { try { g(dir, 'check-ignore', '-q', '--no-index', '--', `${base}/${name}`); return true; } catch { return false; } };
+const COMMITTABLE = ['events-t.jsonl', 'history-t.jsonl', 'runs/x.json', 'profile.json', 'calibration.json'];
+test('a new install ignores the step and diagnostic files, and keeps events, plans and calibration committable', () => {
+  const repo = tmp(); installIgnoreBlocks(repo);
+  for (const f of ['dispatches-t.jsonl', 'diagnostics-t.jsonl']) assert.ok(ignored(repo, f), f);
+  for (const f of COMMITTABLE) assert.ok(!ignored(repo, f), f);
+});
+
+test('a telemetry repository that another tool stages whole does not get the step files, also after --remove', () => {
+  const repo = tmp(), tel = join(repo, '.agents', 'telemetry'), dir = join(tel, 'delivery');
+  mkdirSync(dir, { recursive: true }); g(tel, 'init', '-q');
+  stubHooks(repo);
+  assert.equal(runScript(['--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0); assert.equal(hookCommands(repo).length, 3);
+  assert.equal(runScript(['--remove', '--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0); assert.doesNotMatch(readFileSync(join(repo, '.claude', 'settings.json'), 'utf8'), /_delivery/);
+  for (const f of ['dispatches-t.jsonl', 'diagnostics-t.jsonl', 'events-t.jsonl']) writeFileSync(join(dir, f), '{}\n');
+  g(tel, 'add', '-A');
+  assert.deepEqual(g(tel, 'ls-files', 'delivery').split('\n'), ['delivery/.gitignore', 'delivery/events-t.jsonl']);
+});
+
+test('an install from before the choice existed keeps committing its step files, through updates', () => {
   const repo = tmp();
-  mkdirSync(join(repo, '.agents', 'telemetry', 'delivery'), { recursive: true }); writeFileSync(join(repo, '.agents', 'telemetry', 'delivery', 'events-u.jsonl'), '{"v":2}\n');
-  assert.equal(bootstrapTelemetry(repo).status, 'created');
-  assert.ok(existsSync(join(repo, '.agents', 'telemetry', '.git'))); assert.equal(g(repo, 'rev-parse', '--verify', 'refs/heads/telemetry').length, 40);
-  assert.match(readFileSync(join(repo, '.gitmodules'), 'utf8'), /ignore = all/); assert.equal(g(join(repo, '.agents', 'telemetry'), 'branch', '--show-current'), 'telemetry');
-  assert.ok(existsSync(join(repo, '.agents', 'telemetry', 'delivery', 'events-u.jsonl')), 'interim file restored'); assert.ok(existsSync(join(repo, '.agents', 'telemetry', '.gitignore')));
-  // Review fix: the inner .gitignore also seeds tokenomics' four base transient lines (plain,
-  // outside our managed block) so a delivery-monitor-only install still ignores tokenomics'
-  // transients, alongside our own managed block.
-  const innerGi = readFileSync(join(repo, '.agents', 'telemetry', '.gitignore'), 'utf8');
-  for (const l of ['*/live/', '*/scopes/.pending-*', '*/scopes/.nagged-*', '*/scopes/.unclosed-*']) assert.ok(innerGi.split('\n').includes(l), `missing tokenomics base line ${l}`);
-  assert.match(innerGi, /# >>> delivery-monitor \(managed\)[\s\S]*\/delivery\/reports\/[\s\S]*# <<< delivery-monitor/, 'our own managed block also present');
-  assert.equal(bootstrapTelemetry(repo).status, 'already');
-  assert.equal(bootstrapTelemetry(mkdtempSync(join(tmpdir(), 'nogit-'))).status, 'no-git');
+  writeFileSync(join(repo, '.gitignore'), '# >>> delivery-monitor (managed) — transients only; plans/events/calibration stay COMMITTED\n.agents/telemetry/delivery/reports/\n# <<< delivery-monitor\n');
+  for (let i = 0; i < 2; i++) { installIgnoreBlocks(repo); assert.ok(!ignored(repo, 'dispatches-t.jsonl')); assert.ok(ignored(repo, 'reports/x.html')); }
+});
+
+test('step files that are already tracked stay shared when the ignore block is missing', () => {
+  const repo = tmp(), dir = join(repo, RECORDS);
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'dispatches-t.jsonl'), '{}\n'); g(repo, 'add', '-A');
+  installIgnoreBlocks(repo);
+  assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+});
+
+test('a tracked file of the same name elsewhere in the project does not make a new install shared', () => {
+  const repo = tmp(); writeFileSync(join(repo, 'dispatches-example.jsonl'), '{}\n'); g(repo, 'add', '-A');
+  installIgnoreBlocks(repo);
+  assert.ok(ignored(repo, 'dispatches-t.jsonl'));
+});
+
+test('no hook is wired when the ignore lines cannot be written, and a later try still keeps the records local', () => {
+  const repo = stubHooks(tmp()), blocked = join(repo, '.agents', 'telemetry', 'delivery', '.gitignore'); mkdirSync(blocked, { recursive: true });
+  assert.notEqual(runScript(['--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0);
+  assert.equal(existsSync(join(repo, '.claude', 'settings.json')), false);
+  rmdirSync(blocked);
+  assert.equal(runScript(['--repo', repo], { cwd: repo, env: isolated(repo) }).code, 0);
+  assert.ok(ignored(repo, 'dispatches-t.jsonl'));
+});
+
+test('--records shared and --records local switch the choice, wire nothing, and later installs keep it', () => {
+  const repo = stubHooks(tmp()), cli = (...a) => runScript([...a, '--repo', repo], { cwd: repo, env: isolated(repo) });
+  assert.equal(cli('--records', 'shared').code, 0); assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+  assert.equal(existsSync(join(repo, '.claude', 'settings.json')), false);
+  assert.equal(cli().code, 0); assert.ok(!ignored(repo, 'dispatches-t.jsonl'));
+  assert.equal(cli('--records', 'local').code, 0); assert.ok(ignored(repo, 'dispatches-t.jsonl'));
+  assert.equal(cli('--records', 'maybe').code, 2);
+  assert.match(cli('--doctor').out, /step records: local/);
 });
 
 test('installer and doctor use the same main owner from a linked worktree', () => {
@@ -90,9 +130,9 @@ test('doctorReport: wiring, plans, every ignore pattern in its owner, tracked tr
   const repo = tmp(); mkdirSync(join(repo, '.claude'), { recursive: true });
   let d = doctorReport(repo, REL);
   assert.ok(d.lines.some((l) => /hook: not wired/.test(l))); assert.ok(d.lines.some((l) => /plans: 0 open/.test(l))); assert.ok(d.lines.some((l) => /telemetry: plain-dir/.test(l))); assert.equal(d.ok, false);
-  bootstrapTelemetry(repo); installClaude(repo, REL, {}); installIgnoreBlocks(repo, {});
+  telemetrySubmodule(repo); installClaude(repo, REL, {}); installIgnoreBlocks(repo, {});
   d = doctorReport(repo, REL);
-  // F6: proving fixture for the blocker — after bootstrap turns .agents/telemetry into a real
+  // F6: proving fixture for the blocker — once .agents/telemetry is a real
   // submodule, a naive `git check-ignore -q <probe>` from the MAIN repo hits git's
   // "Pathspec '...' is in submodule" refusal and silently reports 0/3. This must read 3/3.
   assert.ok(d.lines.some((l) => /hook: wired/.test(l))); assert.ok(d.lines.some((l) => /ignore root: ok \(3\/3\)/.test(l))); assert.ok(d.lines.some((l) => /ignore inner: ok \(3\/3\)/.test(l))); assert.ok(d.lines.some((l) => /telemetry: submodule/.test(l))); assert.ok(d.lines.some((l) => /caveat: concurrency: best-effort/.test(l)));
@@ -125,11 +165,11 @@ test('doctorFindings: an unwired session Stop hook is a warning with the install
   const file = join(repo, '.claude', 'settings.json'), s = JSON.parse(readFileSync(file, 'utf8'));
   delete s.hooks.Stop; writeFileSync(file, JSON.stringify(s));
   const stop = doctorFindings(repo, REL).find((x) => /^session hook:/.test(x.line));
-  assert.equal(stop.severity, 'warning'); assert.match(stop.line, /not wired \(Claude Stop/); assert.match(stop.fix, /install-hooks\.mjs --no-submodule/);
+  assert.equal(stop.severity, 'warning'); assert.match(stop.line, /not wired \(Claude Stop/); assert.match(stop.fix, /install-hooks\.mjs$/);
 });
 
 test('staging check uses ls-files: untracked and tracked transients both detected, nothing staged', () => {
-  const repo = tmp(); bootstrapTelemetry(repo); const tel = join(repo, '.agents', 'telemetry');
+  const repo = tmp(); telemetrySubmodule(repo); const tel = join(repo, '.agents', 'telemetry');
   mkdirSync(join(tel, 'delivery'), { recursive: true });
   writeFileSync(join(tel, 'delivery', '.pending-x'), 'p');               // untracked, would be staged if ignore broke
   const ignore = join(tel, '.gitignore'); writeFileSync(ignore, readFileSync(ignore, 'utf8').replace('/delivery/.pending-*', ''));
@@ -145,7 +185,7 @@ test('staging check uses ls-files: untracked and tracked transients both detecte
 // leaves a sentinel proves no direct spawn remains, and a tree snapshot proves nothing is written.
 test('doctorFindings: injected git/gitExec carry every git call (linked worktree included), and nothing is written', { skip: process.platform === 'win32' }, () => {
   const repo = tmp(); mkdirSync(join(repo, '.claude'), { recursive: true });
-  bootstrapTelemetry(repo); installClaude(repo, REL, {}); installIgnoreBlocks(repo, {});
+  telemetrySubmodule(repo); installClaude(repo, REL, {}); installIgnoreBlocks(repo, {});
   const wt = join(mkdtempSync(join(tmpdir(), 'dm-linked-')), 'linked'); g(repo, 'worktree', 'add', '-q', '-b', 'linked', wt);
   const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   const bin = mkdtempSync(join(tmpdir(), 'dm-fakebin-')), sentinel = join(bin, 'DIRECT_GIT_RAN');
@@ -186,15 +226,9 @@ test('F6 fallback: a missing .gitignore during the fallback is undetermined, not
   assert.equal(d.ok, false);
 });
 
-test('bootstrapTelemetry: an interim file colliding with a name already on the telemetry branch is stranded in the stash dir, surfaced by doctor', () => {
-  const repo = tmp();
-  seedTelemetryBranchFile(repo, 'collide.txt', 'from branch\n');
-  mkdirSync(join(repo, '.agents', 'telemetry'), { recursive: true });
-  writeFileSync(join(repo, '.agents', 'telemetry', 'collide.txt'), 'interim content\n');
-  assert.equal(bootstrapTelemetry(repo).status, 'created');
-  const stash = join(repo, '.agents', 'telemetry.pre-submodule');
-  assert.ok(existsSync(stash), 'stash dir left behind for the colliding file');
-  assert.equal(readFileSync(join(stash, 'collide.txt'), 'utf8'), 'interim content\n');
+test('doctor names the files an older version left in the stash folder', () => {
+  const repo = tmp(), stash = join(repo, '.agents', 'telemetry.pre-submodule');
+  mkdirSync(stash, { recursive: true }); writeFileSync(join(stash, 'collide.txt'), 'interim content\n');
   const d = doctorReport(repo, REL);
   assert.ok(d.lines.some((l) => l === 'stranded interim files: 1 in .agents/telemetry.pre-submodule (collide.txt) — move the files back by hand, then rm -r .agents/telemetry.pre-submodule'), d.lines.join('\n'));
   assert.equal(d.ok, false);
@@ -226,7 +260,7 @@ test('doctor always exits 0, not ok — both the standalone script and `delivery
 
 test('doctorReport: git-state surfaces a dirty telemetry tree without touching it (no unmerged/merging state exercised here)', () => {
   const repo = tmp(); mkdirSync(join(repo, '.claude'), { recursive: true });
-  bootstrapTelemetry(repo); installClaude(repo, REL, {}); installIgnoreBlocks(repo, {});
+  telemetrySubmodule(repo); installClaude(repo, REL, {}); installIgnoreBlocks(repo, {});
   const tel = join(repo, '.agents', 'telemetry');
   writeFileSync(join(tel, 'README.md'), 'dirty edit\n');
   const d = doctorReport(repo, REL);
@@ -239,7 +273,7 @@ test('doctorReport: git-state surfaces a dirty telemetry tree without touching i
 
 test('doctorReport: per-open-run roster validity (tampered map_sha256 → INVALID) and per-session ok/closed/missing lines', () => {
   const repo = tmp();
-  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1' } });
+  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo } });
   const block = (runId, ref) => ({ campaign_id: 'sec', run_id: runId, version: 1, factory: 'feature-development', observation_start: '2026-09-14T00:00:00Z', source_epoch: { from: '2026-09-14T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [{ ref }] }] });
   const write = (name, obj) => { writeFileSync(join(repo, name), `\`\`\`json delivery-plan\n${JSON.stringify(obj)}\n\`\`\`\n`); return name; };
   cli('plan', 'register', '--from', write('p1.md', block('run-1', 'TASK-001')), '--id', 'reg-1', '--created-at', '2026-09-14T00:00:00Z');
@@ -278,7 +312,7 @@ test('script: --host copilot exits 2 UNSUPPORTED-HOST; default installs and prin
 
 test('doctor: says whether THIS session is bound; a binding to a closed plan is history, not attention', () => {
   const repo = tmp();
-  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '' } });
+  const cli = (...args) => execFileSync('node', [DELIVERY, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo, CLAUDE_CODE_SESSION_ID: '' } });
   const block = (runId) => ({ campaign_id: 'sec', run_id: runId, version: 1, factory: 'feature-development', observation_start: '2026-09-14T00:00:00Z', source_epoch: { from: '2026-09-14T00:00:00Z', until: null, integration_ref: 'main' }, campaign: { ref: 'sec' }, mission_kind: 'group', missions: [{ ref: 'G1', sequence: 1, tasks: [{ ref: 'TASK-001' }] }] });
   for (const r of ['run-1', 'run-2']) { writeFileSync(join(repo, `${r}.md`), `\`\`\`json delivery-plan\n${JSON.stringify(block(r))}\n\`\`\`\n`); cli('plan', 'register', '--from', `${r}.md`, '--id', r, '--created-at', '2026-09-14T00:00:00Z'); }
   const unbound = doctorReport(repo, REL, { env: { CLAUDE_CODE_SESSION_ID: 'me' } }).lines;
@@ -306,25 +340,25 @@ test('doctor: says whether THIS session is bound; a binding to a closed plan is 
  test('delivery doctor resolves an aliased repository before deriving hook script paths', () => {
   const repo=freshPrices(stubHooks(tmp())), base=mkdtempSync(join(tmpdir(),'dm-doctor-alias-')), alias=join(base,'a/b/c/d/e/alias');
   mkdirSync(join(base,'a/b/c/d/e'),{recursive:true});symlinkSync(repo,alias,'dir');
-  execFileSync('node',[SCRIPT,'--no-submodule'],{cwd:repo,env:{...process.env,CLAUDE_PROJECT_DIR:repo,DELIVERY_NO_SYNC:'1'}});
-  const output=execFileSync('node',[DELIVERY,'doctor'],{cwd:alias,encoding:'utf8',env:{...process.env,CLAUDE_PROJECT_DIR:alias,DELIVERY_NO_SYNC:'1',CLAUDE_CODE_SESSION_ID:''}});
+  execFileSync('node',[SCRIPT,'--no-submodule'],{cwd:repo,env:{...process.env,CLAUDE_PROJECT_DIR:repo}});
+  const output=execFileSync('node',[DELIVERY,'doctor'],{cwd:alias,encoding:'utf8',env:{...process.env,CLAUDE_PROJECT_DIR:alias,CLAUDE_CODE_SESSION_ID:''}});
   assert.match(output,/hook: wired/);assert.match(output,/budget hook: wired/);assert.match(output,/doctor: ok/);
  });
 
 const asyncEntry = (script, flag = '') => ({ matcher: '*', hooks: [{ type: 'command', command: `node "\${CLAUDE_PROJECT_DIR}/${REL}/hooks/${script}"${flag}`, timeout: 30, async: true }], [MARKER]: true });
 
-test('doctor: an async SubagentStop entry is reported as wired (async) with a --no-submodule hint, not as not wired', () => {
+test('doctor: an async SubagentStop entry is reported as wired (async) with a re-run hint, not as not wired', () => {
   const repo = tmp(); mkdirSync(join(repo, '.claude'), { recursive: true });
   writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify({ hooks: { SubagentStop: [asyncEntry('dispatch-hook.mjs', ' --stop')] } }));
   const hook = doctorFindings(repo, REL).find((x) => /^hook:/.test(x.line));
-  assert.equal(hook.line, 'hook: wired (async) - re-run install-hooks.mjs --no-submodule to make it synchronous');
+  assert.equal(hook.line, 'hook: wired (async) - re-run install-hooks.mjs to make it synchronous');
   assert.doesNotMatch(hook.line, /not wired/);
 });
 
-test('doctor: every SubagentStop/budget fix hint carries --no-submodule', () => {
+test('doctor: every SubagentStop/budget fix hint names the hook installer', () => {
   const repo = tmp();
   const fixes = doctorFindings(repo, REL).filter((x) => /^(hook|budget hook):/.test(x.line)).map((x) => x.fix);
-  assert.equal(fixes.length, 2); for (const f of fixes) assert.match(f, /install-hooks\.mjs --no-submodule/);
+  assert.equal(fixes.length, 2); for (const f of fixes) assert.match(f, /install-hooks\.mjs$/);
 });
 
 test('install/--remove honour an explicit --repo over cwd and CLAUDE_PROJECT_DIR', () => {

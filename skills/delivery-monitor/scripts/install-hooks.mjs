@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// STDLIB ONLY. Claude SubagentStop/Stop capture and PreToolUse budget hooks + shared telemetry submodule (spec §6.1, §6.6, D15).
-// bin/init.mjs runs this by default with --no-submodule (and --remove under init --no-delivery-tracking).
-import { realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// STDLIB ONLY. Claude SubagentStop/Stop capture and PreToolUse budget hooks (spec §6.1, §6.6, D15).
+// It never commits, pushes or creates a repository: what happens to the records is the project's choice.
+// bin/init.mjs runs its own copy of this with --skill-dir (and --remove when tracking is switched off).
+import { realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,81 +79,41 @@ export function installClaude(repo, rel, { local = false, remove = false } = {})
 const BEGIN = '# >>> delivery-monitor (managed)', END = '# <<< delivery-monitor';
 const ROOT_PATTERNS = ['.agents/telemetry/delivery/reports/', '.agents/telemetry/delivery/.lock/', '.agents/telemetry/delivery/.pending-*'];
 const INNER_PATTERNS = ['/delivery/reports/', '/delivery/.lock/', '/delivery/.pending-*'];
-// tokenomics install-hooks.mjs:307-311 — the four base transient patterns EVERY factory's
-// subfolder needs, plain (unmanaged) lines outside any BEGIN/END block since both skills' owned
-// blocks share this one inner .gitignore. Seeded once on bootstrap so a delivery-monitor-only
-// install still ignores tokenomics' own transients (and vice versa) even before tokenomics ever
-// runs its own installer.
-const TOKENOMICS_BASE_LINES = ['*/live/', '*/scopes/.pending-*', '*/scopes/.nagged-*', '*/scopes/.unclosed-*'];
-function seedTokenomicsBaseLines(file) {
-  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-  const have = new Set(text.split('\n').map((l) => l.trim()));
-  const missing = TOKENOMICS_BASE_LINES.filter((l) => !have.has(l));
-  if (!missing.length) return;
+// The step and diagnostic files. Their lines live in the delivery folder's own .gitignore, so they hold whichever repository
+// the folder belongs to, now or later.
+const RECORD_PATTERNS = ['/dispatches-*.jsonl', '/diagnostics-*.jsonl'];
+const RECORD_MODES = ['local', 'shared'];
+const blockRe = () => new RegExp(`\\n?${BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n]*[\\s\\S]*?${END}\\n?`);
+const textOf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
+const hasBlock = (file) => blockRe().test(textOf(file));
+function spliceBlock(file, lines, note) {
+  const stripped = textOf(file).replace(blockRe(), '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '');
   mkdirSync(dirname(file), { recursive: true });
-  const sep = text && !text.endsWith('\n') ? '\n' : '';
-  writeFileSync(file, `${text}${sep}${missing.join('\n')}\n`);
+  writeFileSync(file, `${stripped.replace(/\n*$/, stripped ? '\n\n' : '')}${BEGIN} — ${note}\n${lines.join('\n')}\n${END}\n`);
 }
-function spliceBlock(file, lines, remove) {
-  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
-  const re = new RegExp(`\\n?${BEGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n]*[\\s\\S]*?${END}\\n?`);
-  const stripped = text.replace(re, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '');
-  if (remove) { if (!text) return 'absent'; writeFileSync(file, stripped); return 'removed'; }
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${stripped.replace(/\n*$/, stripped ? '\n\n' : '')}${BEGIN} — transients only; plans/events/calibration stay COMMITTED\n${lines.join('\n')}\n${END}\n`);
-  return 'installed';
+const recordIgnore = (repo) => join(deliveryDir(repo), '.gitignore');
+/** "local": git ignores the step and diagnostic files, the choice of a new install. "shared": the project commits them, as every
+ * install did before the choice existed. The ignore files on disk are the only record of it. */
+export function recordsMode(repo, git = gitq) {
+  if (hasBlock(recordIgnore(repo))) return 'local';
+  if (hasBlock(join(repo, '.gitignore')) || hasBlock(join(repo, '.agents', 'telemetry', '.gitignore'))) return 'shared';
+  return existsSync(deliveryDir(repo)) && git(deliveryDir(repo), ['ls-files', '--', 'dispatches-*.jsonl']) ? 'shared' : 'local';
 }
-export function installIgnoreBlocks(repo, { remove = false } = {}) {
-  const root = spliceBlock(join(repo, '.gitignore'), ROOT_PATTERNS, remove);
-  const tel = join(repo, '.agents', 'telemetry');
-  const inner = existsSync(tel) ? spliceBlock(join(tel, '.gitignore'), INNER_PATTERNS, remove) : 'skipped (no .agents/telemetry)';
-  return { root, inner };
-}
-
-const TELEMETRY_README = '# telemetry\n\nShared durable telemetry submodule (branch `telemetry`), one subfolder per factory or cross-factory concern: `automation/` (tokenomics), `delivery/` (delivery-monitor). Nobody hand-commits here; each capture moment commits and pushes best-effort.\n';
-/** Ported from tokenomics install-hooks.mjs:329-404 — same branch, same layout, so both skills share one submodule. */
-export function bootstrapTelemetry(repo) {
-  const dir = join(repo, '.agents', 'telemetry');
-  const git = (args, cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 }).trim();
-  try { git(['rev-parse', '--git-dir']); } catch { return { status: 'no-git' }; }
-  if (existsSync(join(dir, '.git'))) return { status: 'already' };
-  const stash = `${dir}.pre-submodule`; let stashed = false;
-  const restore = () => { if (!stashed || !existsSync(stash)) return; try { mkdirSync(dir, { recursive: true }); for (const n of readdirSync(stash)) if (!existsSync(join(dir, n))) renameSync(join(stash, n), join(dir, n)); if (!readdirSync(stash).length) rmSync(stash, { recursive: true, force: true }); stashed = false; } catch { /* data preserved in stash; doctor surfaces it */ } };
-  try {
-    try { git(['rev-parse', '--verify', 'refs/heads/telemetry']); } catch {
-      try { git(['rev-parse', '--verify', 'refs/remotes/origin/telemetry']); git(['branch', 'telemetry', 'origin/telemetry']); }
-      catch { const tree = git(['hash-object', '-t', 'tree', '/dev/null']); const commit = git(['-c', 'user.email=telemetry@local', '-c', 'user.name=telemetry', 'commit-tree', tree, '-m', 'telemetry: root']); git(['update-ref', 'refs/heads/telemetry', commit]); }
-    }
-    const hadFiles = existsSync(dir) && readdirSync(dir).length > 0;
-    if (hadFiles) { renameSync(dir, stash); stashed = true; }
-    try { if (git(['ls-files', '.agents/telemetry'])) git(['rm', '-r', '-q', '--cached', '.agents/telemetry']); } catch { /* nothing tracked */ }
-    try { git(['push', 'origin', 'refs/heads/telemetry:refs/heads/telemetry']); } catch { /* no remote / offline */ }
-    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '--force', '-b', 'telemetry', '--', './', '.agents/telemetry']);
-    git(['config', '-f', '.gitmodules', 'submodule..agents/telemetry.ignore', 'all']); git(['add', '.gitmodules']);
-    restore();
-    if (!existsSync(join(dir, 'README.md'))) writeFileSync(join(dir, 'README.md'), TELEMETRY_README);
-    seedTokenomicsBaseLines(join(dir, '.gitignore'));
-    spliceBlock(join(dir, '.gitignore'), INNER_PATTERNS, false);
-    // Same as tokenomics: seed content (README + inner .gitignore, plus any restored interim files)
-    // must land as a real commit on the telemetry branch, not sit untracked in the checkout — an
-    // untracked seed leaves `gitState` permanently "dirty" and a teammate's first
-    // `clone --recurse-submodules` would pin an empty/unpushed commit. Always attempt it (not just
-    // when a fresh branch or interim files triggered it) — the README/.gitignore writes above can
-    // themselves be the only change (e.g. bootstrapping onto a telemetry branch another factory
-    // already created), and `git commit` failing on "nothing to commit" is caught, so this is a
-    // no-op when there truly is nothing new.
-    git(['add', '-A'], dir);
-    try { git(['-c', 'user.email=telemetry@local', '-c', 'user.name=telemetry', 'commit', '-m', 'telemetry: seed'], dir); } catch { /* nothing to commit */ }
-    try { git(['push', 'origin', 'HEAD:telemetry'], dir); } catch { /* no remote / offline */ }
-    git(['add', '.agents/telemetry']); // re-stage the gitlink at the commit the seed just moved it to
-    return { status: 'created' };
-  } catch (e) { restore(); return { status: 'failed', reason: String(e.message).split('\n')[0] }; }
+export function installIgnoreBlocks(repo, { records = recordsMode(repo) } = {}) {
+  const note = 'transients only; plans/events/calibration stay COMMITTED', file = recordIgnore(repo);
+  const tel = join(repo, '.agents', 'telemetry'), hadTelemetry = existsSync(tel);
+  // First: with only the root block on disk, a later run would take this for an install from before the choice.
+  if (records === 'local') spliceBlock(file, RECORD_PATTERNS, 'step records stay on this machine; to commit them: install-hooks.mjs --records shared');
+  spliceBlock(join(repo, '.gitignore'), ROOT_PATTERNS, note);
+  if (hadTelemetry) spliceBlock(join(tel, '.gitignore'), INNER_PATTERNS, note);
+  if (records === 'shared' && hasBlock(file)) { const rest = textOf(file).replace(blockRe(), '\n').trim(); if (rest) writeFileSync(file, `${rest}\n`); else rmSync(file); }
+  return { root: 'installed', inner: hadTelemetry ? 'installed' : 'skipped (no .agents/telemetry)', records };
 }
 
 export function telemetryMode(repo) { return existsSync(join(repo, '.agents', 'telemetry', '.git')) ? 'submodule' : 'plain-dir'; }
 
 // F6: `--no-index` answers purely from the .gitignore files on disk, so it works both before and
-// after bootstrapTelemetry() turns .agents/telemetry into a submodule (unlike a plain
+// after .agents/telemetry becomes a submodule (unlike a plain
 // `git check-ignore -q <probe>`, which refuses any pathspec inside a registered submodule's working
 // tree). If check-ignore refuses for some other reason, `checkIgnoreOne` returns `hit: null` rather
 // than guessing, and the fallback in `checkPatterns` reads the owner's actual `.gitignore` and looks
@@ -221,10 +182,10 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   const settings = asObject(readJson(join(repo, '.claude', 'settings.json'), {})), local = asObject(readJson(join(repo, '.claude', 'settings.local.json'), {}));
   const entries = (event, script, flag = '') => [...(settings.hooks?.[event] ?? []), ...(local.hooks?.[event] ?? [])].flatMap(e =>
     e?.matcher === '*' ? (e.hooks ?? []).filter(h => h.type === 'command' && h.command?.includes(`${posix(join(rel, 'hooks', script))}"${flag}`)) : []);
-  const fix = `node ${rel}/scripts/install-hooks.mjs --no-submodule`;
+  const fix = `node ${rel}/scripts/install-hooks.mjs`;
   const stops = entries('SubagentStop', 'dispatch-hook.mjs', ' --stop');
   if (stops.some(h => h.async !== true)) add('ok', `hook: wired (Claude SubagentStop, marker ${MARKER})`);
-  else if (stops.length) add('info', 'hook: wired (async) - re-run install-hooks.mjs --no-submodule to make it synchronous', fix);
+  else if (stops.length) add('info', 'hook: wired (async) - re-run install-hooks.mjs to make it synchronous', fix);
   else add('warning', `hook: not wired (Claude SubagentStop, marker ${MARKER})`, fix);
   // The session Stop hook records the main session's own steps.
   if (entries('Stop', 'dispatch-hook.mjs', ' --session-stop').length) add('ok', 'session hook: wired (Claude Stop, main-session steps)');
@@ -238,6 +199,7 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   // The plan-link check lives in the budget hook; this says which mode it runs in.
   try { const mode = planLinkMode(repo); add('info', `plan link: ${mode}${mode === PLAN_LINK_DEFAULT ? ' (default unless the profile sets planLink)' : ''}`); }
   catch (e) { add('warning', `plan link: the hook allows every unlinked dispatch (${String(e.message).split('\n')[0]})`); }
+  add('info', `step records: ${recordsMode(repo, git)}`);
   const runs = listRuns(repo); add('info', `plans: ${runs.filter((r) => r.status === 'open').length} open, ${runs.length} total`);
   add('info', `sessions bound: ${existsSync(sessionsDir(repo)) ? readdirSync(sessionsDir(repo)).length : 0}`);
   // The count alone hid that the orchestrating session was never bound — say so for THIS session.
@@ -250,11 +212,8 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   }
   const rootRes = checkPatterns(repo, ROOT_PATTERNS, (p) => p.replace(/\*$/, 'x').replace(/\/$/, '/x'), gitExec);
   add(rootRes.undetermined || rootRes.okCount !== rootRes.total ? 'warning' : 'ok', renderIgnoreLine('root', rootRes));
-  const tel = join(repo, '.agents', 'telemetry'); const mode = telemetryMode(repo); add('info', `telemetry: ${mode}${mode === 'plain-dir' ? ' (records ride the main tree until install-hooks.mjs bootstraps the shared submodule)' : ''}`);
-  // F6/restore(): a bootstrap that found a same-named file already checked out on the telemetry
-  // branch leaves that interim file stranded in the sibling stash dir instead of silently dropping
-  // it — surfaced here (regardless of submodule/plain-dir mode) rather than only promised in a code
-  // comment.
+  const tel = join(repo, '.agents', 'telemetry'); const mode = telemetryMode(repo); add('info', `telemetry: ${mode}${mode === 'plain-dir' ? ' (records are plain files of this project)' : ''}`);
+  // An older version of this script set up a telemetry submodule and could leave files it could not put back here.
   const stash = `${tel}.pre-submodule`;
   if (existsSync(stash)) {
     const stranded = readdirSync(stash);
@@ -306,22 +265,25 @@ export function doctorReport(repo, rel, opts = {}) {
   return { lines, ok };
 }
 
-const SWITCHES = ['--doctor', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host'];
-const USAGE_TEXT = `Usage: node install-hooks.mjs [--repo <dir>] [--local] [--no-submodule] [--remove] [--doctor]
+const SWITCHES = ['--doctor', '--ignore-only', '--local', '--no-submodule', '--remove'], VALUE_FLAGS = ['--repo', '--host', '--skill-dir', '--records'];
+const USAGE_TEXT = `Usage: node install-hooks.mjs [--repo <dir>] [--local] [--remove] [--doctor]
 
 With no flag: wires the SubagentStop and Stop capture hooks and the PreToolUse budget hook into .claude/settings.json of the
-project, adds the managed .gitignore blocks, and sets up the shared telemetry submodule.
+project and adds the managed .gitignore blocks. It never commits, pushes or creates a repository.
 
   --repo <dir>     the project to write to (default: CLAUDE_PROJECT_DIR, else the working directory)
+  --skill-dir <d>  the installed copy of this skill to wire, relative to the project (default: found by itself)
   --local          write .claude/settings.local.json instead of .claude/settings.json
-  --no-submodule   leave .agents/telemetry as it is; do not create the telemetry submodule
-  --remove         take this skill's hook entries and ignore blocks out again
+  --no-submodule   accepted for older callers; it changes nothing, since no submodule is ever created
+  --remove         take this skill's hook entries out again; the records and their ignore lines stay
+  --records <m>    local: git ignores the step records (a new install); shared: the project commits them; changes only this
+  --ignore-only    add or refresh only the managed .gitignore blocks; wires nothing
   --doctor         report the wiring and the telemetry state; writes nothing, always exits 0
   --host claude    the only supported host
   --help, -h       print this text; writes nothing
 `;
 /** The first thing wrong with the command line, or null. A flag this script does not know is refused, never ignored: a
- * mistyped --no-submodule must not run a full install. */
+ * mistyped --doctor must not run a full install. */
 function argvProblem(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -342,18 +304,30 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   if (problem) { process.stderr.write(`USAGE(${problem})\n`); return 2; }
   repo = resolveOwnerRepo(explicit ?? repo);
   const host = val('--host') ?? 'claude'; if (host !== 'claude') { process.stderr.write(`UNSUPPORTED-HOST(${host})\n`); return 2; }
-  const rel = hookRel(repo);
+  // The package's own copy wires the copy it installed; the caller names that place, because neither copy can infer it.
+  const named = val('--skill-dir');
+  if (named != null && !has('--remove') && !(inside(posix(named)) && HOOK_FILES.every((h) => existsSync(join(repo, named, 'hooks', h))))) { process.stderr.write(`USAGE(--skill-dir ${named} holds no delivery-monitor hooks inside ${repo})\n`); return 2; }
+  const rel = named != null ? posix(named) : hookRel(repo);
   // Review fix (spec §6.5/D21): doctor always exits 0 — `ok` is informational only, printed as the
   // final `doctor: ok`/`doctor: attention` line (doctorReport), never mapped to a nonzero exit.
   if (has('--doctor')) { const d = doctorReport(repo, rel ?? posix(relative(repo, skillRootOf())), { env: process.env }); for (const l of d.lines) console.log(l); return 0; }
-  const remove = has('--remove');
+  const remove = has('--remove'), records = val('--records');
+  if (records != null) {
+    if (!RECORD_MODES.includes(records)) { process.stderr.write(`USAGE(--records takes ${RECORD_MODES.join(' or ')})\n`); return 2; }
+    installIgnoreBlocks(repo, { records }); console.log(`step records: ${records}`); return 0;
+  }
+  if (has('--ignore-only')) { console.log(`step records: ${installIgnoreBlocks(repo).records}`); return 0; }
   if (!remove && rel == null) { process.stderr.write(`USAGE(no copy of the delivery-monitor hooks inside ${repo}; install the skill there first, then run its own install-hooks.mjs)\n`); return 2; }
   // Checked before the first write: a settings file that does not parse is never replaced, and nothing else is written either.
   const target = settingsFile(repo, has('--local')), unreadable = settingsProblem(target);
   if (unreadable) { process.stderr.write(`USAGE(${target} ${unreadable}; fix or delete the file, then run this again — nothing was written)\n`); return 2; }
-  let tel = { status: 'kept' }; if (!remove && !has('--no-submodule')) tel = bootstrapTelemetry(repo);
-  const file = installClaude(repo, rel, { local: has('--local'), remove }); const ig = installIgnoreBlocks(repo, { remove });
-  console.log(`${remove ? 'REMOVED' : 'INSTALLED'} ${file}`); console.log(`ignore blocks: root=${ig.root} inner=${ig.inner}`); console.log(`telemetry: ${telemetryMode(repo)} (${tel.status}${tel.reason ? `: ${tel.reason}` : ''})`);
+  // Before the hooks, so no record is written that git would pick up. --remove leaves the ignore lines: the records stay on
+  // disk, and another tool may stage the folder.
+  const ig = remove ? null : installIgnoreBlocks(repo);
+  const file = installClaude(repo, rel, { local: has('--local'), remove });
+  console.log(`${remove ? 'REMOVED' : 'INSTALLED'} ${file}`);
+  if (ig) { console.log(`ignore blocks: root=${ig.root} inner=${ig.inner}`); console.log(`step records: ${ig.records}`); }
+  console.log(`telemetry: ${telemetryMode(repo)}`);
   return 0;
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main());

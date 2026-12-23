@@ -9,7 +9,7 @@ import { plansDir } from './lib/paths.mjs';
 
 const CLI = fileURLToPath(new URL('./delivery.mjs', import.meta.url));
 const run = (cwd, args, env = {}) => {
-  try { return { code: 0, stdout: execFileSync('node', [CLI, ...args], { cwd, encoding: 'utf8', env: { ...process.env, DELIVERY_NO_SYNC: '1', CLAUDE_CODE_SESSION_ID: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] }), stderr: '' }; }
+  try { return { code: 0, stdout: execFileSync('node', [CLI, ...args], { cwd, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] }), stderr: '' }; }
   catch (e) { return { code: e.status, stdout: e.stdout ?? '', stderr: e.stderr ?? '' }; }
 };
 const git = (repo, ...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
@@ -75,7 +75,7 @@ test('plan check writes nothing, with sync enabled, and reads the main checkout 
   const r = withPlan();
   git(r, 'add', '-A'); git(r, 'commit', '-q', '-m', 'plans');
   const before = snapshot(join(r, '.agents')), status = git(r, 'status', '--porcelain');
-  for (const args of [['cart-retry-flow', 'T1.1'], ['nope'], ['cart-retry-flow', 'T9']]) run(r, ['plan', 'check', ...args], { DELIVERY_NO_SYNC: '' });
+  for (const args of [['cart-retry-flow', 'T1.1'], ['nope'], ['cart-retry-flow', 'T9']]) run(r, ['plan', 'check', ...args]);
   assert.equal(snapshot(join(r, '.agents')), before); assert.equal(git(r, 'status', '--porcelain'), status);
   const wt = join(mkdtempSync(join(tmpdir(), 'dm-check-wt-')), 'wt'); git(r, 'worktree', 'add', '-q', '-b', 'wt', wt);
   mkdirSync(join(wt, '.agents'), { recursive: true });

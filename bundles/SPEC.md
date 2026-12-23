@@ -192,6 +192,7 @@ leaves the item discoverable.
   "skillOverlays": {                         // role → capability overlay (optional)
     "qa-engineer": { "add": ["xcuitest"], "remove": ["playwright-testing"] }
   },
+  "deliveryTracking": false,                 // optional; false = installing this factory alone does not switch delivery tracking on (default: it does, when delivery-monitor is among its skills)
   "seed": { "knowledge": ".agents/manual-qa/knowledge" }, // optional, factory-relative src → project-relative dest
   "instructions": "instructions.md",         // optional, relative path
   "hooks": "hooks/hooks.json",               // optional, relative path
