@@ -11,10 +11,10 @@ import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservat
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
 import { composeRenames, itemMapper, reusedId, underCurrentIds } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
-import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
+import { checkoutOf, commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
-import { makeRoster, unmappedFactories } from './lib/roster.mjs';
+import { installRecordProblem, knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE } from './lib/steps.mjs';
 import { traceReport } from './lib/trace.mjs';
@@ -122,6 +122,20 @@ function emitRegistration(repo, io, { run, delta, token, at, createdAtOf, now, a
   return conflicts;
 }
 
+/** `--roster` and `--agents` say which agents the caller expects; they do not choose them. */
+function requireAgents(plan, expected) {
+  if (!expected) return;
+  const asked = [...new Set(String(expected).split(',').map((s) => s.trim()).filter(Boolean))].sort(), now = [...planAgents(plan)].sort();
+  if (asked.join() !== now.join()) throw cliError('USAGE', `roster must equal installed participating-factory union: ${now.join(',') || 'none'}`);
+}
+/** Says how the plan just saved still differs from the installation; returns the news. */
+function warnRoster(repo, run, io) {
+  const news = rosterNews(repo, { checkout: checkoutOf(repo) })(run), text = rosterNewsText(run, news);
+  if (text) io.stderr.write(`WARN ROSTER: ${text}\n`);
+  return news;
+}
+/** Said before a command that depends on the record can fail for want of it. */
+function warnInstallRecord(repo, checkout, io) { const text = installRecordProblem(repo, { checkout }); if (text) io.stderr.write(`WARN ROSTER: ${text}.\n`); }
 function cmdPlanRegister(repo, f, io, now) {
   const file = requireValue(f, 'from') ? resolve(repo, f.from) : null, token = f.id;
   if (!file || !token) throw cliError('USAGE', 'plan register needs --from <file> --id <token>');
@@ -135,7 +149,8 @@ function cmdPlanRegister(repo, f, io, now) {
     obj = imported;
     if (!f.yes) { out(io, '```json delivery-plan'); out(io, JSON.stringify(obj, null, 2)); out(io, '```'); out(io, `DRY-RUN ${runIdOf(obj)} v${obj.version} — re-run with --yes to register`); return 0; }
   }
-  let errs = validatePlan(obj); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
+  const checkout = checkoutOf(repo), accepted = knownFactories(repo, { checkout }); warnInstallRecord(repo, checkout, io);
+  let errs = validatePlan(obj, { factories: accepted }); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
   const full = assignIds(obj); errs = validateIds(full); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
   // The retry digest is taken from the plan as written, before calibrated estimates are filled in, so a retry is recognised
   // even though the fill stamps the current time.
@@ -218,7 +233,8 @@ function cmdPlanRegister(repo, f, io, now) {
   if (f['dry-run']) { out(io, `DRY-RUN ${runId} v${full.version} created=${delta.created.length} estimated=${delta.estimated.length} cancelled=${delta.cancelled.length} scope_removed_delivered=${scopeRemovedDelivered.length}`); return 0; }
   const factories = f.factories ? String(f.factories).split(',') : [full.factory];
   if (!factories.includes(full.factory)) throw cliError('USAGE', 'participating factories must include plan factory');
-  const roster = makeRoster(repo, factories, f.roster ? String(f.roster).split(',') : null);
+  if (factories.some((x) => !accepted.includes(x))) throw cliError('USAGE', 'unknown participating factory');
+  const participants = planParticipants(repo, factories, { checkout }); requireAgents(participants, f.roster);
   // F10.3 (continuation): mergeCatalogue (plan.mjs, unmodified) has no notion of ledger state, so it
   // marks every item missing from `next` as `cancelled: true`. Patch the delivered-removed subset
   // back to `cancelled: false, removed_delivered: true` here — that keeps resolveRef accepting them
@@ -234,7 +250,7 @@ function cmdPlanRegister(repo, f, io, now) {
   const rec = {
     run: runId, campaign_id: full.campaign_id, run_id: full.run_id, version: full.version, factory: full.factory, status: 'open',
     registered_at: prev?.registered_at ?? nowIso(now), updated_at: nowIso(now), observation_start: full.observation_start, source_epoch: full.source_epoch, mission_kind: full.mission_kind, branch_map: full.branch_map ?? null, branch_prefix: full.branch_prefix ?? null,
-    source: { path: file, rel, sha256: sha256(text), head: sourceHead }, canonical_sha256: canonicalHash(full), roster,
+    source: { path: file, rel, sha256: sha256(text), head: sourceHead }, canonical_sha256: canonicalHash(full), ...participants,
     ...(Object.keys(renames).length ? { budget_item_map: renames } : {}),
     import: full.import ?? null, supersedes: full.supersedes ?? null, items: mergedItems,
     versions: [...(prev?.versions ?? []), { version: full.version, at, keep_missing: keepMissing, canonical_sha256: canonicalHash(full), items: next }],
@@ -252,12 +268,9 @@ function cmdPlanRegister(repo, f, io, now) {
   if (calibrationNote) out(io, calibrationNote);
   if (calib || fill.kept) out(io, `CALIBRATED filled=${fill.filled} kept=${fill.kept} planner=${fill.planner} no-cell=${fill.no_cell} samples=${calib?.cal.samples ?? 0} (${calib ? `${CALIBRATION_FILE} ${calib.sha256.slice(0, 12)}` : 'no calibration table'})`);
   if (conflicts) throw cliError('ID-CONFLICT', `${conflicts} registration observation(s) conflict with existing records`);
-  // Not an error: the plan is tracked with the CLI. Said once per registration, because the hooks stay silent about it.
-  for (const factory of unmappedFactories(roster)) io.stderr.write(`WARN ROSTER-UNMAPPED(${factory}): this skill has no role map for that factory. The plan is registered; record its transitions with the CLI or a backfill. The dispatch hook records no dispatch of its agents and the budget guard does not check them; their usage is still captured for spend.\n`);
-  // An empty roster makes both hooks skip every agent, and they stay silent about it. Factories with no role map are
-  // left out: the line above already covers them.
-  const mapped = roster.factories.filter((x) => !unmappedFactories(roster).includes(x));
-  if (!roster.agents.length && mapped.length) io.stderr.write(`WARN ROSTER-EMPTY: no agent of ${mapped.join(', ')} is installed in this project. The plan is registered; the dispatch hook records no dispatch and the budget guard checks none until agents are installed and \`plan roster\` is run again.\n`);
+  // The hooks skip an agent that no plan admits, and stay silent about it.
+  const news = warnRoster(repo, rec, io);
+  if (news.empty.length) io.stderr.write(`WARN ROSTER-EMPTY: the plan admits no agent of ${news.empty.join(', ')}. It is registered; the dispatch hook records ${planAgents(rec).size ? 'none of its dispatches' : 'no dispatch'} and the budget guard checks none until one is installed and \`plan roster\` is run again.\n`);
   bindCaller(repo, runId, f, io, now, 'register');
   return 0;
 }
@@ -474,12 +487,12 @@ function cmdPlan(repo, p, io, now) {
   if (p.sub === 'show') { out(io, JSON.stringify(run, null, 2)); return 0; }
   if (p.sub === 'close') { run.status = 'closed'; run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'close', now)); out(io, `PLAN ${run.run} status=closed`); return 0; }
   if (p.sub === 'roster') {
-    if (!f.agents) throw cliError('USAGE', 'plan roster --plan <run> --agents a,b');
-    // R1: the run record stores only `roster` (the makeRoster snapshot) — there is no separate
-    // roster_agents field. Refresh using the run's saved participating factories and assert --agents
-    // equals the installed union; last-writer-wins.
-    run.roster = makeRoster(repo, run.roster?.factories ?? [run.factory], String(f.agents).split(',').map((s) => s.trim()).filter(Boolean));
-    run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'roster', now)); out(io, `PLAN ${run.run} roster=${run.roster.agents.join(',')}`); return 0;
+    // Last writer wins.
+    const checkout = checkoutOf(repo); warnInstallRecord(repo, checkout, io);
+    const before = planAgents(run) ?? new Set(), participants = planParticipants(repo, planFactories(run), { checkout });
+    requireAgents(participants, f.agents); delete run.added; Object.assign(run, participants);
+    const admitted = planAgents(run), removed = [...before].filter((a) => !admitted.has(a)).sort();
+    run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'roster', now)); out(io, `PLAN ${run.run} roster=${[...admitted].sort().join(',')}${removed.length ? ` removed=${removed.join(',')}` : ''}`); warnRoster(repo, run, io); return 0;
   }
   throw cliError('USAGE', `plan ${p.sub ?? ''}: expected register|list|show|close|roster`);
 }
@@ -588,10 +601,17 @@ function cmdReportTrace(repo, f, io, now) {
 }
 function cmdStatus(repo, p, io, now) {
   const planFlag = p.flags.plan != null ? requireValue(p.flags, 'plan') : null;
+  const checkout = checkoutOf(repo), recordProblem = installRecordProblem(repo, { checkout });
+  if (recordProblem) out(io, `ROSTER ${recordProblem}.`);
   // Unreadable input is a soft line; a programming error is INTERNAL, as in every command.
   const pricesLine = () => { const stale = pricesStaleText(pricesAge(repo, { now })); if (stale) out(io, `PRICES stale: ${stale}`); };
   const spendLine = () => { try { io.stdout.write(statusSpend(repo, { now })); } catch (e) { if (!isInputError(e)) throw e; out(io, `SPEND unavailable: ${e.message}`); } };
-  try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); }
+  const rosterLines = () => {
+    const open = listRuns(repo).filter((r) => r.status === 'open' && (!planFlag || r.run === planFlag)); if (!open.length) return;
+    const newsOf = rosterNews(repo, { checkout });
+    for (const r of open) { const text = rosterNewsText(r, newsOf(r)); if (text) out(io, `ROSTER ${text}`); }
+  };
+  try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); rosterLines(); }
   catch (e) {
     // Global spend remains useful before a plan or its first observation exists. Preserve the original status error.
     if (['NO-PLAN', 'NO-EVENTS'].includes(e.code)) {
@@ -719,8 +739,8 @@ function cmdBackfill(repo, p, io, now) {
 // Review fix (spec §6.5/D21): doctor always exits 0 — `ok` is informational only, surfaced as the
 // final `doctor: ok`/`doctor: attention` line doctorReport appends, never a nonzero exit code.
 function cmdDoctor(repo, p, io, now) {
-  repo = resolveOwnerRepo(repo);
-  const d = doctorReport(repo, hookRel(repo, skillRootOf(import.meta.url)) ?? relative(repo, skillRootOf(import.meta.url)), { env: io.env, now });
+  const checkout = checkoutOf(repo); repo = resolveOwnerRepo(repo);
+  const d = doctorReport(repo, hookRel(repo, skillRootOf(import.meta.url)) ?? relative(repo, skillRootOf(import.meta.url)), { env: io.env, now, checkout });
   try {
     const counts = coverage(repo, { env: io.env });
     const fields = ['identities', 'in_store', 'missing_from_store', 'gaps_resolved', 'gaps_unresolved', 'interrupted', 'unreadable_children', 'oldest_transcript_date'];

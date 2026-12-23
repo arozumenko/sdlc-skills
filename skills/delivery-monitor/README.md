@@ -59,25 +59,27 @@ commits the step files too, `--records local` stops that for new files. An older
 
 ## Roster
 
-`plan register` snapshots which installed agents are eligible to attribute dispatches to this
-run: the default roster is the **installed roles intersected with this skill's shipped
-factory→role map** (`references/factory-roles.json`) for the plan's own `factory`. A run whose
-work spans more than one factory supplies `--factories feature-development,test-automation` at
-registration (or later via `plan roster --plan <run> --agents <installed union>`) to widen that
-intersection. `--roster`/`plan roster --agents` must equal the computed union exactly — they
-assert it, they don't set it arbitrarily; an unknown factory or a role outside every named
-factory's map fails `USAGE`. The Claude hook reads this saved, already-validated roster snapshot
-only — it never re-walks installed agent directories or any source-checkout manifest itself.
+`plan register` saves which agents the plan admits: the hook records only their dispatches on it, and the budget guard checks
+only them. They are the installed agents of the factories that take part. That is the plan's own `factory`; name more with
+`--factories feature-development,data-team`.
 
-The map covers `feature-development`, `test-automation` and `manual-qa`. A plan from
-`product-management` or `security-testing` registers and prints `WARN ROSTER-UNMAPPED(<factory>)`:
-its roster holds none of that factory's roles, so the hook records no dispatch of its agents and
-the budget guard does not check them. Record such a plan's transitions with the CLI or a backfill;
-`doctor` repeats the note on the run's `roster:` line.
+A plan accepts the shipped factories, those in the install record (`.agents/sdlc-skills.lock.json`), and those the project names
+in its profile (`factories: [{name, owner, roles}]`). Which agent belongs to which:
 
-A plan whose mapped factories have no agent installed in the project registers and prints
-`WARN ROSTER-EMPTY`: with an empty roster the hook records no dispatch and the budget guard
-checks none. Install the agents, then refresh the roster with `plan roster --plan <run> --agents …`.
+- `feature-development`, `test-automation`, `manual-qa`: the shipped list (`references/factory-roles.json`), as before;
+- every other factory, and any further agent: the install record for Claude, or the profile. When neither names an agent, the
+  shipped list of `product-management` and `security-testing` answers. An agent that two of them give to different factories is
+  left out, and `doctor` names it.
+
+The hooks read what was saved, never the installation. After installing or removing agents, run `plan roster --plan <run>`;
+`status` and `doctor` say when a refresh would add an agent, and the refresh names the agents it removed (`removed=`), such as
+those that only another worktree has. `--roster` (`plan register`) and `--agents` (`plan roster`) are
+optional: they state the agents you expect, and the command fails with `USAGE` when that is not what is installed. A plan with a
+factory that has no agent installed registers and prints `WARN ROSTER-EMPTY`.
+
+**Different versions on one plan.** The plan keeps `roster` as version 0.3.11 knows it, and has the rest in `added`. An older
+monitor ignores `added` and goes on with the agents it knows. The factories of each new version are the ones its registration
+names, so repeat `--factories`; 0.3.11 refuses a name it does not know, so register such a plan with the newer monitor.
 
 ## What it does not do
 

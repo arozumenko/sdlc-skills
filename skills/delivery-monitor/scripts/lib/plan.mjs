@@ -35,13 +35,13 @@ export const runIdOf = (p) => `${p.campaign_id}/${p.run_id}`;
 
 /** F20: never throw on malformed input — every array/object field is shape-checked before it is
  * iterated or indexed, and a bad shape is reported as an error rather than crashing the caller. */
-export function validatePlan(p) {
+export function validatePlan(p, { factories = FACTORIES } = {}) {
   const errs = [];
   if (!isPlainObject(p)) return ['plan: not an object'];
   if (!ID_RE.test(p.campaign_id ?? '')) errs.push('campaign_id must match ^[a-z0-9][a-z0-9-]*$');
   if (!ID_RE.test(p.run_id ?? '')) errs.push('run_id must match ^[a-z0-9][a-z0-9-]*$');
   if (!Number.isInteger(p.version) || p.version < 1) errs.push('version must be a positive integer');
-  if (!FACTORIES.includes(p.factory)) errs.push(`factory must be ${FACTORIES.join('|')}`);
+  if (!factories.includes(p.factory)) errs.push(`factory must be ${factories.join('|')}`);
   if (!iso(p.observation_start)) errs.push('observation_start must be ISO');
   if (p.source_epoch != null && !isPlainObject(p.source_epoch)) errs.push('source_epoch must be an object');
   const ep = isPlainObject(p.source_epoch) ? p.source_epoch : {};

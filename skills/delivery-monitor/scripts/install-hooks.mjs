@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { currentSession, deliveryDir, sessionPath, sessionsDir, resolveOwnerRepo } from './lib/paths.mjs';
 import { peopleWithoutSteps } from './lib/dispatches.mjs';
 import { listRuns } from './lib/plan.mjs';
-import { git as gitq, gitState } from './lib/git.mjs';
-import { unmappedFactories, validRoster } from './lib/roster.mjs';
+import { checkoutOf, git as gitq, gitState } from './lib/git.mjs';
+import { installRecordProblem, planAgents, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { UNCONDITIONAL_CAVEATS, budgetCheckText, readDiagnostics } from './lib/report.mjs';
 import { budgetCheckState } from './lib/budget.mjs';
 import { pricesAge, pricesStaleText } from './lib/cost.mjs';
@@ -167,7 +167,7 @@ function stagingLeaks(tel, git) {
 
 /** One structured finding per doctor line. `git(cwd, args) → string|null` (lib/git.mjs `git` contract) and
  * `gitExec(cwd, args) → { ok, status, reason? }` default to direct spawns; doctor injects its hardened runner. */
-export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitExec = gitExecq, now = Date.now() } = {}) {
+export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitExec = gitExecq, now = Date.now(), checkout: ranIn = null } = {}) {
   const physical = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
   const asked = physical(repo);
   repo = resolveOwnerRepo(repo, git);
@@ -239,10 +239,13 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   // Printed only when stale: a model missing from an old table is unpriced, and nothing else says so.
   const stalePrices = pricesStaleText(pricesAge(repo, { now }));
   if (stalePrices) add('warning', `prices: stale — ${stalePrices}`);
-  for (const r of runs.filter((r) => r.status === 'open')) {
-    const rosterOk = validRoster(r.roster);
-    const unmapped = rosterOk ? unmappedFactories(r.roster) : [];
-    add(rosterOk ? 'ok' : 'warning', `roster: ${r.run} ${rosterOk ? 'valid' : 'INVALID (refresh with plan roster)'}${unmapped.length ? ` (no role map for ${unmapped.join(', ')}: the hook records no dispatch of its agents)` : ''}`);
+  const open = runs.filter((r) => r.status === 'open'), newsOf = open.length ? rosterNews(repo, { checkout: ranIn ?? asked }) : null;
+  const recordProblem = installRecordProblem(repo, { checkout: ranIn ?? asked });
+  if (recordProblem) add('warning', `roster: ${recordProblem}`);
+  for (const r of open) {
+    const news = planAgents(r) ? rosterNewsText(r, newsOf(r)) : null;
+    if (news) add('warning', `roster: ${news}`);
+    else add(planAgents(r) ? 'ok' : 'warning', `roster: ${r.run} ${planAgents(r) ? 'valid' : 'INVALID (refresh with plan roster)'}`);
   }
   if (existsSync(sessionsDir(repo))) {
     for (const f of readdirSync(sessionsDir(repo)).filter((n) => n.endsWith('.json')).sort()) {
@@ -304,7 +307,7 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   // An explicit --repo wins over cwd and CLAUDE_PROJECT_DIR, and must name the root it means.
   const explicit = val('--repo'); const problem = explicit != null && explicitRepoProblem(explicit);
   if (problem) { process.stderr.write(`USAGE(${problem})\n`); return 2; }
-  repo = resolveOwnerRepo(explicit ?? repo);
+  const checkout = checkoutOf(explicit ?? repo); repo = resolveOwnerRepo(explicit ?? repo);
   const host = val('--host') ?? 'claude'; if (host !== 'claude') { process.stderr.write(`UNSUPPORTED-HOST(${host})\n`); return 2; }
   // The package's own copy wires the copy it installed; the caller names that place, because neither copy can infer it.
   const named = val('--skill-dir');
@@ -312,7 +315,7 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   const rel = named != null ? posix(named) : hookRel(repo);
   // Review fix (spec §6.5/D21): doctor always exits 0 — `ok` is informational only, printed as the
   // final `doctor: ok`/`doctor: attention` line (doctorReport), never mapped to a nonzero exit.
-  if (has('--doctor')) { const d = doctorReport(repo, rel ?? posix(relative(repo, skillRootOf())), { env: process.env }); for (const l of d.lines) console.log(l); return 0; }
+  if (has('--doctor')) { const d = doctorReport(repo, rel ?? posix(relative(repo, skillRootOf())), { env: process.env, checkout }); for (const l of d.lines) console.log(l); return 0; }
   const remove = has('--remove'), records = val('--records');
   if (records != null) {
     if (!RECORD_MODES.includes(records)) { process.stderr.write(`USAGE(--records takes ${RECORD_MODES.join(' or ')})\n`); return 2; }
