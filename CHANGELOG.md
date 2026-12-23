@@ -17,6 +17,8 @@ Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.12 init 
   the profile silences them.
 - `delivery-monitor`: work on Opus 5.6 and Sonnet 5.6 counted as USD 0. It now has a price, also in reports about past work, so a planned
   task on these models can reach its warning or its stop.
+- `delivery-monitor`: since 0.3.11 a report no longer imports Codex runs, which `report --assess` did in 0.3.10. A project that uses Codex
+  runs `delivery.mjs backfill --codex` itself, for example before each report. `link` then says which change such a run worked on.
 
 ### Added
 
