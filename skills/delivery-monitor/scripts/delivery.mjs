@@ -11,10 +11,10 @@ import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservat
 import { assignIds, canonicalHash, estimateStatus, extractPlanBlock, listRuns, loadRun, mergeCatalogue, planDelta, registrationObservations, runIdOf, saveRun, toCatalogue, validateIds, validatePlan, validateSupersedes } from './lib/plan.mjs';
 import { composeRenames, itemMapper, reusedId, underCurrentIds } from './lib/renames.mjs';
 import { importTasksMarkdown } from './lib/plan-markdown.mjs';
-import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
+import { checkoutOf, commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
-import { disputedText, knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText, versionFactories } from './lib/plan-agents.mjs';
+import { knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE } from './lib/steps.mjs';
 import { traceReport } from './lib/trace.mjs';
@@ -122,8 +122,6 @@ function emitRegistration(repo, io, { run, delta, token, at, createdAtOf, now, a
   return conflicts;
 }
 
-/** The top of the worktree or checkout the command runs in, which may have an install of its own. */
-const checkoutOf = (repo) => git(repo, ['rev-parse', '--show-toplevel']) ?? repo;
 /** `--roster` and `--agents` say which agents the caller expects; they do not choose them. */
 function requireAgents(plan, expected) {
   if (!expected) return;
@@ -143,8 +141,8 @@ function cmdPlanRegister(repo, f, io, now) {
     obj = imported;
     if (!f.yes) { out(io, '```json delivery-plan'); out(io, JSON.stringify(obj, null, 2)); out(io, '```'); out(io, `DRY-RUN ${runIdOf(obj)} v${obj.version} — re-run with --yes to register`); return 0; }
   }
-  const checkout = checkoutOf(repo);
-  let errs = validatePlan(obj, { factories: knownFactories(repo, { checkout }) }); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
+  const checkout = checkoutOf(repo), accepted = knownFactories(repo, { checkout });
+  let errs = validatePlan(obj, { factories: accepted }); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
   const full = assignIds(obj); errs = validateIds(full); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
   // The retry digest is taken from the plan as written, before calibrated estimates are filled in, so a retry is recognised
   // even though the fill stamps the current time.
@@ -227,7 +225,8 @@ function cmdPlanRegister(repo, f, io, now) {
   if (f['dry-run']) { out(io, `DRY-RUN ${runId} v${full.version} created=${delta.created.length} estimated=${delta.estimated.length} cancelled=${delta.cancelled.length} scope_removed_delivered=${scopeRemovedDelivered.length}`); return 0; }
   const factories = f.factories ? String(f.factories).split(',') : [full.factory];
   if (!factories.includes(full.factory)) throw cliError('USAGE', 'participating factories must include plan factory');
-  const taking = planParticipants(repo, factories, { checkout }); requireAgents(taking, f.roster);
+  if (factories.some((x) => !accepted.includes(x))) throw cliError('USAGE', 'unknown participating factory');
+  const participants = planParticipants(repo, factories, { checkout }); requireAgents(participants, f.roster);
   // F10.3 (continuation): mergeCatalogue (plan.mjs, unmodified) has no notion of ledger state, so it
   // marks every item missing from `next` as `cancelled: true`. Patch the delivered-removed subset
   // back to `cancelled: false, removed_delivered: true` here — that keeps resolveRef accepting them
@@ -243,10 +242,10 @@ function cmdPlanRegister(repo, f, io, now) {
   const rec = {
     run: runId, campaign_id: full.campaign_id, run_id: full.run_id, version: full.version, factory: full.factory, status: 'open',
     registered_at: prev?.registered_at ?? nowIso(now), updated_at: nowIso(now), observation_start: full.observation_start, source_epoch: full.source_epoch, mission_kind: full.mission_kind, branch_map: full.branch_map ?? null, branch_prefix: full.branch_prefix ?? null,
-    source: { path: file, rel, sha256: sha256(text), head: sourceHead }, canonical_sha256: canonicalHash(full), ...taking,
+    source: { path: file, rel, sha256: sha256(text), head: sourceHead }, canonical_sha256: canonicalHash(full), ...participants,
     ...(Object.keys(renames).length ? { budget_item_map: renames } : {}),
     import: full.import ?? null, supersedes: full.supersedes ?? null, items: mergedItems,
-    versions: [...(prev?.versions ?? []), { version: full.version, at, keep_missing: keepMissing, canonical_sha256: canonicalHash(full), items: next, ...versionFactories(taking, prev?.versions ?? []) }],
+    versions: [...(prev?.versions ?? []), { version: full.version, at, keep_missing: keepMissing, canonical_sha256: canonicalHash(full), items: next }],
     requests: { ...(prev?.requests ?? {}) },
   };
   mkdirSync(deliveryDir(repo), { recursive: true });
@@ -262,9 +261,9 @@ function cmdPlanRegister(repo, f, io, now) {
   if (calib || fill.kept) out(io, `CALIBRATED filled=${fill.filled} kept=${fill.kept} planner=${fill.planner} no-cell=${fill.no_cell} samples=${calib?.cal.samples ?? 0} (${calib ? `${CALIBRATION_FILE} ${calib.sha256.slice(0, 12)}` : 'no calibration table'})`);
   if (conflicts) throw cliError('ID-CONFLICT', `${conflicts} registration observation(s) conflict with existing records`);
   // The hooks skip an agent that no plan admits, and stay silent about it.
-  const { disputed, without } = rosterNews(repo, { checkout })(rec);
-  if (disputed.length) io.stderr.write(`WARN ROSTER-DISPUTED: ${disputedText(disputed)} ${disputed.length === 1 ? 'is left out of the plan: its work is' : 'are left out of the plan: their work is'} not recorded on it. Repair the install record, or give ${disputed.length === 1 ? 'it' : 'each'} to one factory in it or in the profile, then run \`plan roster --plan ${runId}\`.\n`);
-  if (without.length) io.stderr.write(`WARN ROSTER-EMPTY: no agent of ${without.join(', ')} is installed in this project. The plan is registered; the dispatch hook records ${planAgents(rec).size ? 'none of its dispatches' : 'no dispatch'} and the budget guard checks none until agents are installed and \`plan roster\` is run again.\n`);
+  const news = rosterNews(repo, { checkout })(rec), differs = rosterNewsText(rec, news);
+  if (differs) io.stderr.write(`WARN ROSTER: ${differs}\n`);
+  if (news.empty.length) io.stderr.write(`WARN ROSTER-EMPTY: the plan admits no agent of ${news.empty.join(', ')}. It is registered; the dispatch hook records ${planAgents(rec).size ? 'none of its dispatches' : 'no dispatch'} and the budget guard checks none until one is installed and \`plan roster\` is run again.\n`);
   bindCaller(repo, runId, f, io, now, 'register');
   return 0;
 }
@@ -481,9 +480,9 @@ function cmdPlan(repo, p, io, now) {
   if (p.sub === 'show') { out(io, JSON.stringify(run, null, 2)); return 0; }
   if (p.sub === 'close') { run.status = 'closed'; run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'close', now)); out(io, `PLAN ${run.run} status=closed`); return 0; }
   if (p.sub === 'roster') {
-    // Last writer wins. Also puts back a factory of the project that an older monitor dropped.
-    const factories = planFactories(run, { recover: true }), taking = planParticipants(repo, factories, { checkout: checkoutOf(repo), keep: factories });
-    requireAgents(taking, f.agents); delete run.added; Object.assign(run, taking);
+    // Last writer wins.
+    const participants = planParticipants(repo, planFactories(run), { checkout: checkoutOf(repo) });
+    requireAgents(participants, f.agents); delete run.added; Object.assign(run, participants);
     run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'roster', now)); out(io, `PLAN ${run.run} roster=${[...planAgents(run)].sort().join(',')}`); return 0;
   }
   throw cliError('USAGE', `plan ${p.sub ?? ''}: expected register|list|show|close|roster`);

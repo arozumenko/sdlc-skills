@@ -77,8 +77,8 @@ optional: they state the agents you expect, and the command fails with `USAGE` w
 factory that has no agent installed registers and prints `WARN ROSTER-EMPTY`.
 
 **Different versions on one plan.** The plan keeps `roster` as version 0.3.11 knows it, and has the rest in `added`. An older
-monitor ignores `added` and goes on with the agents it knows. When it registers the next version, `added` is lost; `status` and
-`doctor` of the newer version say so, and `plan roster` puts it back.
+monitor ignores `added` and goes on with the agents it knows. The factories of each new version are the ones its registration
+names, so repeat `--factories`; 0.3.11 refuses a name it does not know, so register such a plan with the newer monitor.
 
 ## What it does not do
 
