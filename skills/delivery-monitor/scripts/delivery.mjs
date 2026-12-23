@@ -14,7 +14,7 @@ import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { checkoutOf, commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
-import { knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
+import { installRecordProblem, knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE } from './lib/steps.mjs';
 import { traceReport } from './lib/trace.mjs';
@@ -134,6 +134,8 @@ function warnRoster(repo, run, io) {
   if (text) io.stderr.write(`WARN ROSTER: ${text}\n`);
   return news;
 }
+/** Said before a command that depends on the record can fail for want of it. */
+function warnInstallRecord(repo, checkout, io) { const text = installRecordProblem(repo, { checkout }); if (text) io.stderr.write(`WARN ROSTER: ${text}.\n`); }
 function cmdPlanRegister(repo, f, io, now) {
   const file = requireValue(f, 'from') ? resolve(repo, f.from) : null, token = f.id;
   if (!file || !token) throw cliError('USAGE', 'plan register needs --from <file> --id <token>');
@@ -147,7 +149,7 @@ function cmdPlanRegister(repo, f, io, now) {
     obj = imported;
     if (!f.yes) { out(io, '```json delivery-plan'); out(io, JSON.stringify(obj, null, 2)); out(io, '```'); out(io, `DRY-RUN ${runIdOf(obj)} v${obj.version} — re-run with --yes to register`); return 0; }
   }
-  const checkout = checkoutOf(repo), accepted = knownFactories(repo, { checkout });
+  const checkout = checkoutOf(repo), accepted = knownFactories(repo, { checkout }); warnInstallRecord(repo, checkout, io);
   let errs = validatePlan(obj, { factories: accepted }); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
   const full = assignIds(obj); errs = validateIds(full); if (errs.length) throw cliError('SCHEMA-INVALID', errs[0]);
   // The retry digest is taken from the plan as written, before calibrated estimates are filled in, so a retry is recognised
@@ -486,7 +488,8 @@ function cmdPlan(repo, p, io, now) {
   if (p.sub === 'close') { run.status = 'closed'; run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'close', now)); out(io, `PLAN ${run.run} status=closed`); return 0; }
   if (p.sub === 'roster') {
     // Last writer wins.
-    const before = planAgents(run) ?? new Set(), participants = planParticipants(repo, planFactories(run), { checkout: checkoutOf(repo) });
+    const checkout = checkoutOf(repo); warnInstallRecord(repo, checkout, io);
+    const before = planAgents(run) ?? new Set(), participants = planParticipants(repo, planFactories(run), { checkout });
     requireAgents(participants, f.agents); delete run.added; Object.assign(run, participants);
     const admitted = planAgents(run), removed = [...before].filter((a) => !admitted.has(a)).sort();
     run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'roster', now)); out(io, `PLAN ${run.run} roster=${[...admitted].sort().join(',')}${removed.length ? ` removed=${removed.join(',')}` : ''}`); warnRoster(repo, run, io); return 0;
@@ -603,7 +606,8 @@ function cmdStatus(repo, p, io, now) {
   const spendLine = () => { try { io.stdout.write(statusSpend(repo, { now })); } catch (e) { if (!isInputError(e)) throw e; out(io, `SPEND unavailable: ${e.message}`); } };
   const rosterLines = () => {
     const open = listRuns(repo).filter((r) => r.status === 'open' && (!planFlag || r.run === planFlag)); if (!open.length) return;
-    const newsOf = rosterNews(repo, { checkout: checkoutOf(repo) });
+    const checkout = checkoutOf(repo), newsOf = rosterNews(repo, { checkout }), problem = installRecordProblem(repo, { checkout });
+    if (problem) out(io, `ROSTER ${problem}.`);
     for (const r of open) { const text = rosterNewsText(r, newsOf(r)); if (text) out(io, `ROSTER ${text}`); }
   };
   try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); rosterLines(); }

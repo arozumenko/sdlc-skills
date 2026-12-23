@@ -14,6 +14,10 @@ const sorted = (xs) => [...new Set(xs)].sort();
 /** The factories a plan may name: the shipped ones, and those the install record or the project's profile names. */
 export const knownFactories = (repo, { checkout = repo } = {}) => sorted([...FACTORIES, ...factoryRecords(repo, checkout).names]);
 
+/** A line when an install record cannot be read, else null: factories and agents that only a record or the profile names then count as unknown. */
+export const installRecordProblem = (repo, { checkout = repo } = {}) => (factoryRecords(repo, checkout).unread
+  ? 'an install record (.agents/sdlc-skills.lock.json) cannot be read, so its factories and agents are not known. Repair it before you change a plan' : null);
+
 /** The project's Claude agents (only Claude has the hooks that use a roster): `Map(role → {claims, factories})`. `claims`: the
  * factories that the install record or the profile names for it. `factories`: whose agent it is, that one claim, or by the shipped
  * list when there is none. Empty when more than one factory claims it, or when an install record cannot be read. */
@@ -60,9 +64,9 @@ export function planFactories(run) {
   return sorted(saved.length ? saved : [run.factory]);
 }
 
-/** `(run) → {missing, disputed, unread, empty, damaged}`: how the plan differs from the project as it is installed now.
+/** `(run) → {missing, disputed, empty, damaged}`: how the plan differs from the project as it is installed now.
  * `missing`: agents a refresh would admit. `disputed`: [role, claims] of agents it would leave out because several factories claim them.
- * `unread`: an install record cannot be read, so agents that only it or the profile names are left out. `empty`: factories with no admitted agent. */
+ * `empty`: factories with no admitted agent. */
 export function rosterNews(repo, { checkout = repo } = {}) {
   const records = factoryRecords(repo, checkout), agents = claudeAgents(records, checkout);
   return (run) => {
@@ -71,18 +75,16 @@ export function rosterNews(repo, { checkout = repo } = {}) {
     return {
       missing: [...now].filter((role) => !admitted.has(role)).sort(),
       disputed: [...agents].filter(([role, { claims }]) => claims.length > 1 && !now.has(role) && claims.some((f) => factories.includes(f))).map(([role, { claims }]) => [role, claims]),
-      unread: records.unread,
       empty: factories.filter((f) => ![...admitted].some((role) => isOf(role, f))),
       damaged: addedOf(run) === null,
     };
   };
 }
 /** What `status`, `doctor` and `plan register` say about a plan, or null when there is nothing to do. */
-export function rosterNewsText(run, { missing, disputed, unread, damaged }) {
+export function rosterNewsText(run, { missing, disputed, damaged }) {
   const said = [];
   if (damaged) said.push('has a damaged `added` field, so only its roster counts');
   if (missing.length) said.push(`does not admit ${missing.join(', ')}: no work of these agents is recorded on it`);
   if (disputed.length) said.push(`cannot admit ${disputed.map(([role, claims]) => `${role} (claimed by ${claims.join(', ')})`).join(', ')} at a refresh: name one factory for it in the profile or the install record first`);
-  if (unread) said.push('may miss agents at a refresh, because an install record (.agents/sdlc-skills.lock.json) cannot be read: repair it first');
   return said.length ? `${run.run} ${said.join('; ')}. Run \`plan roster --plan ${run.run}\`` : null;
 }

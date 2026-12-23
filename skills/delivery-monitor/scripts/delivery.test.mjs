@@ -994,6 +994,10 @@ test('plan roster names the agents it takes off the plan, and says why when the 
   const repo = initRepo(); installAgent(repo, 'js-dev'); installAgent(repo, 'builder'); mkdirSync(join(repo, '.agents'), { recursive: true });
   const record = join(repo, '.agents', 'sdlc-skills.lock.json'); writeFileSync(record, JSON.stringify({ v: 1, roles: { claude: { builder: { factory: 'feature-development', version: '1' } } } })); writePlan(repo, plan(1, [{ ref: 'TASK-001' }]));
   assert.equal(run(repo, ['plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z']).code, 0);
-  writeFileSync(record, '<<<<'); assert.match(run(repo, ['status']).stdout, /^ROSTER sec\/run-1 .*install record .*cannot be read/m);
-  const r = spawnSync('node', [CLI, 'plan', 'roster', '--plan', 'sec/run-1'], { cwd: repo, encoding: 'utf8' }); assert.equal(r.stdout, 'PLAN sec/run-1 roster=js-dev removed=builder\n'); assert.match(r.stderr, /^WARN ROSTER: .*cannot be read/);
+  writeFileSync(record, '<<<<'); const UNREAD = /install record .*cannot be read/g, cli = (...a) => spawnSync('node', [CLI, ...a], { cwd: repo, encoding: 'utf8' });
+  assert.match(run(repo, ['status']).stdout, /^ROSTER an install record .*cannot be read/m); assert.match(run(repo, ['doctor']).stdout, /roster: an install record .*cannot be read/);
+  const expected = cli('plan', 'roster', '--plan', 'sec/run-1', '--agents', 'js-dev,builder'); assert.notEqual(expected.status, 0); assert.equal(expected.stderr.match(UNREAD).length, 1);
+  writePlan(repo, plan(2, [{ ref: 'TASK-001' }])); const unknown = cli('plan', 'register', '--from', 'plan.md', '--id', 'reg-2', '--at', '2026-09-17T08:00:00Z', '--factories', 'feature-development,data-team');
+  assert.notEqual(unknown.status, 0); assert.equal(unknown.stderr.match(UNREAD).length, 1);
+  const r = cli('plan', 'roster', '--plan', 'sec/run-1'); assert.equal(r.stdout, 'PLAN sec/run-1 roster=js-dev removed=builder\n'); assert.equal(r.stderr.match(UNREAD).length, 1);
 });
