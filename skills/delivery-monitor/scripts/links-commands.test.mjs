@@ -8,6 +8,8 @@ import { dirname, join } from 'node:path';
 import { main } from './delivery.mjs';
 import { appendLinks, readLinks } from './lib/links.mjs';
 import { deliveryDir } from './lib/paths.mjs';
+import { shippedFactory, UNMAPPED_ROLES } from './lib/roster.mjs';
+import { fileURLToPath } from 'node:url';
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x' };
 function project(t) {
@@ -94,4 +96,9 @@ test('--since limits what is shown, not who a commit belongs to; steps without e
   const list = [pr(10, 1), pr(20, 30)], from = (d) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10), inner = gh(p, list);
   const exec = (c, a) => { if (a[1] !== 'list' || !a.includes('merged')) return inner(c, a); const since = /merged:(\S+?)\.\./.exec(a.at(-1))[1]; return JSON.stringify(list.filter((x) => x.mergedAt.slice(0, 10) >= since).map(({ commits, ...x }) => x)); };
   const r = await p.cli(['links', '--list', '--since', from(20)], exec); assert.equal(r.code, 0, r.err); assert.doesNotMatch(r.out, /#10/); assert.match(r.out, /#20 merged {2}T20\n {2}no recorded step/); assert.doesNotMatch(r.out, /Evidence without a change/); assert.match(r.out, /\nSteps without evidence:\n +1 {2}ba \(/);
+});
+test('a role that more than one shipped factory has is not guessed', () => {
+  for (const r of ['designer', 'scout', 'nobody', null]) assert.equal(shippedFactory(r), null, String(r)); assert.equal(shippedFactory('js-dev'), 'feature-development'); assert.equal(shippedFactory('threat-modeler'), 'security-testing');
+  const bundles = fileURLToPath(new URL('../../../bundles', import.meta.url)); if (!existsSync(bundles)) return; // an installed copy
+  for (const f of Object.keys(UNMAPPED_ROLES)) assert.deepEqual(UNMAPPED_ROLES[f], readdirSync(join(bundles, f, 'agents')).sort(), f);
 });

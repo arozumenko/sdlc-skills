@@ -56,3 +56,7 @@ test('an exit that may have ended the text with success, and a case: nothing aft
   for (const text of ['cd /q || exit 1; x', 'if a; then exit 2; fi; x']) assert.equal(ran(text), true, text);
 });
 test('several assignments on one line all count', () => assert.deepEqual(simpleCommands('n=7\nn=8 other=yes\nx "$n" "$other"', '/p')[0].argv, ['x', '8', 'yes']));
+test('an assignment from a command, and a cd that hides its error, may have failed', () => {
+  const ran = (text) => simpleCommands(text, '/p').find((c) => c.argv[0] === 'x').ran;
+  for (const text of ['r=$(false) && x; true', 'cd q 2>/dev/null && x; true', 'cd q &>/dev/null && x; true']) assert.equal(ran(text), false, text); for (const text of ['r=1 && x; true', 'r=$(a); x; true', 'cd q && x; true', 'cd q 2>/dev/null; x']) assert.equal(ran(text), true, text);
+});

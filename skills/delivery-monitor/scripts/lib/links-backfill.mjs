@@ -14,7 +14,7 @@ export function backfillLinks(repo, { since = null, dryRun = false, env = proces
   const { owner, sessions, unidentified, unreadable } = transcriptFiles(repo, env), counts = { steps: 0, added: 0, commits: 0, unidentified, unreadable, failed: 0 }, recorded = readLinks(owner).steps, stored = storedLinks(owner), cache = {};
   const from = since == null ? null : Date.parse(since);
   for (const { session, main, children } of sessions) {
-    if (from != null && [main, ...children.map((c) => c.path)].every((p) => !p || statSync(p).mtimeMs < from)) continue;
+    if (from != null && [main, ...children.map((c) => c.path)].every((p) => !p || !(statSync(p, { throwIfNoEntry: false })?.mtimeMs >= from))) continue;
     const read = (path, own = () => true) => { const shell = new ShellRuns(); let last = NaN; eachRecord(path, (r) => { if (own(r)) shell.add(r); const at = Date.parse(r.timestamp ?? ''); if (at > last || Number.isNaN(last)) last = at; }); if (shell.failed) counts.failed++; return { runs: shell.runs, last }; };
     const steps = [];
     for (const c of children) { try { steps.push({ step: c.key, role: c.role, ...read(c.path) }); } catch { counts.failed++; } }

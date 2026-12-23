@@ -82,7 +82,7 @@ function ghAct(c) {
     const path = args.find((a) => /(?:pulls|issues)\/\d+\//.test(a)), m = /^\/?repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(reviews|comments|merge|files)\b/.exec(path ?? ''); if (!m) return null;
     const writes = (flag('-X', '--method') ?? (args.some((a) => /^(?:-f|-F|--field|--raw-field|--input)$/.test(a)) ? 'POST' : 'GET')).toUpperCase() !== 'GET';
     if (m[4] === 'files' ? writes || m[2] !== 'pulls' : !writes) return null;
-    return { verb: { reviews: 'review', comments: 'comment', merge: 'merge', files: 'diff' }[m[4]], pr: Number(m[3]), repo: /[{}]/.test(m[1]) ? null : repoName(flag('--hostname'), m[1]) };
+    return { verb: { reviews: 'review', comments: 'comment', merge: 'merge', files: 'diff' }[m[4]], pr: Number(m[3]), repo: /[{}]/.test(m[1]) ? null : repoName(flag('--hostname') ?? args.find((a) => a.startsWith('--hostname='))?.slice(11), m[1]) };
   }
   return null;
 }
@@ -98,7 +98,7 @@ function ghAct(c) {
 export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Date.now(), onPartial = (n, all, why) => { throw new Error(why); } }) {
   const owner = (cache.owner ??= resolveOwnerRepo(repo)), kept = (name) => (cache[name] ??= new Map()), out = [], logs = kept('logs'), read = new Set(), mine = new Map(), named = [...worktrees, ...worktreesOf(runs)];
   const stepEnd = Math.max(0, ...runs.map((r) => r.end ?? r.start));
-  const ours = kept('ours'), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--git-dir']) != null && resolveOwnerRepo(dir, git) === owner; } catch (e) { if (e instanceof OutOfTime) throw e; o = false; } ours.set(dir, o); } return ours.get(dir); };
+  const ours = kept('ours'), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--show-superproject-working-tree']) === '' && resolveOwnerRepo(dir, git) === owner; } catch (e) { if (e instanceof OutOfTime) throw e; o = false; } ours.set(dir, o); } return ours.get(dir); };
   const logOf = (dir) => { read.add(dir); if (!logs.has(dir)) logs.set(dir, folderLog(dir) ?? []); return logs.get(dir); };
   const branchLogs = kept('branchLogs'), logOfBranch = (b) => { if (!branchLogs.has(b)) branchLogs.set(b, folderLog(owner, b)); return branchLogs.get(b); };
   /** Every commit git still has, on a branch or only in a log. */ const everyCommit = () => (cache.all ??= (gitOrThrow(owner, ['log', '--all', '--reflog', '--no-merges', '--format=%H%x1f%ct%x1f%s']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, ct, subject] = l.split('\x1f'); return { sha, at: Number(ct) * 1000, subject }; }));
@@ -164,9 +164,11 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
       const sure = found.filter(shown), rest = found.filter((e) => !shown(e));
       // Commands whose message the text does not give; a commit with some other message can only be theirs.
       const silent = cmds.filter((g) => g.verb !== 'commit' || !showsMessage(g));
-      const unique = silent.length > 0 && !silent.some((g) => g.loop) && rest.length <= silent.length && run.ok && !run.background;
+      // A commit with an id but none of the messages given was made by one of them.
+      const left = silent.some((g) => g.loop) ? silent.length : silent.length - sure.filter((e) => shown(e) === 'id' && !typed(cmds.filter((g) => !silent.includes(g)), run.command, e.subject)).length;
+      const unique = left > 0 && !silent.some((g) => g.loop) && rest.length <= left && run.ok && !run.background;
       for (const e of sure) credit(e, shown(e), twin(e) ? 'unclear' : null);
-      for (const e of rest) if (unique) credit(e, 'time'); else if (silent.length || (run.ok && !sure.length && rest.length <= cmds.length)) credit(e, 'time', 'unclear');
+      for (const e of rest) if (unique) credit(e, 'time'); else if (left > 0 || (run.ok && !sure.length && rest.length <= cmds.length)) credit(e, 'time', 'unclear');
     }
   }
   function credit(e, how, kind = null) {
@@ -176,7 +178,7 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
   function actOf(run, c, calls, from, to) {
     if (out.length > MAX_ACTS + mine.size) return;
     const act = (verb, sha) => { if (sha) add({ t: 'act', verb, sha, at: run.start }); };
-    const gh = ghAct(c); if (gh && !gh.repo && /\bGH_(?:REPO|HOST)\b/.test(run.command)) return;
+    const gh = ghAct(c); if (gh && ((!gh.repo && /\bGH_REPO\b/.test(run.command)) || (gh.repo?.split('/').length !== 3 && /\bGH_HOST\b/.test(run.command)))) return;
     const g = gitCall(c), dir = g ? g.dir : c.dir;
     // Without a repository in the command, the number is one of the folder's repository.
     if (gh?.pr) { if (gh.repo || (dir && (own(dir) || (!existsSync(dir) && (dir.startsWith(`${owner}/`) || named.some((w) => dir === w.path)))))) add({ t: 'act', verb: gh.verb, pr: gh.pr, repo: gh.repo, at: run.start }); return; }

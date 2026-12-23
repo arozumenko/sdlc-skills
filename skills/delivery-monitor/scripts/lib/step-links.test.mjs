@@ -232,3 +232,16 @@ test('one folder git cannot read: what the other calls proved is kept, and the c
   const w = world(t), bad = join(w.root, 'bad'); w.git('worktree', 'add', '-q', '-b', 'feat/bad', bad); const a = w.run('git commit -q --allow-empty -m "one"'), b = w.run('git commit -q --allow-empty -m "two"', { cwd: bad }), c = w.run('git commit -q --allow-empty -m "three"'); let told = null;
   fakeGit(w, `case "$*" in *"${bad} reflog"*) echo "fatal: unable to read log" >&2; exit 128;; esac`, () => assert.equal(commits(stepEvidence({ repo: w.dir, runs: [a, b, c], onPartial: (...x) => { told = x; } })).length, 2)); assert.deepEqual(told.slice(0, 2), [2, 3]); assert.match(told[2], /unable to read log/);
 });
+test('a commit known by its id uses up its command: another at that time is not its own', (t) => {
+  const w = world(t); w.file('m'); writeFileSync(join(w.root, 'msg'), 'mine'); const r = w.run('git commit --allow-empty -F ../msg && true', { during: () => w.git('commit', '-q', '--allow-empty', '-m', 'by a person') });
+  assert.deepEqual(commits(w.of(r)), [[w.head('HEAD~1'), 'wrote']]);
+});
+test('a host given to gh in any way is kept, or the number is not known', (t) => {
+  const w = world(t), repo = (c) => done(w, c).map((e) => e.repo);
+  for (const c of ['gh api --hostname=git.example.com repos/o/r/pulls/7/files', 'gh api --hostname git.example.com repos/o/r/pulls/7/files']) assert.deepEqual(repo(c), ['git.example.com/o/r'], c);
+  assert.deepEqual(repo('GH_HOST=git.example.com gh pr diff 7 -R o/r'), []); assert.deepEqual(repo('GH_HOST=x.example.com gh pr diff 7 -R git.example.com/o/r'), ['git.example.com/o/r']);
+});
+test('a submodule is another repository', (t) => {
+  const w = world(t), lib = join(w.root, 'lib'); execFileSync('git', ['init', '-q', '-b', 'main', lib], { env: BASE }); execFileSync('git', ['-C', lib, 'commit', '-q', '--allow-empty', '-m', 'l'], { env: BASE });
+  execFileSync('git', ['-C', w.dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib, 'vendor'], { env: BASE }); assert.deepEqual(done(w, 'cd vendor && gh pr diff 7'), []); assert.deepEqual(w.of(w.run('cd vendor && git commit -q --allow-empty -m "x"')), []);
+});

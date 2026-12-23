@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendLinks, factoryOf, linksOn, readLinks } from './links.mjs';
-import { deliveryDir } from './paths.mjs';
+import { deliveryDir, withLock } from './paths.mjs';
 import { ShellRuns } from './shell-runs.mjs';
 
 const tmp = (t) => { const d = mkdtempSync(join(tmpdir(), 'dm-links-')); t.after(() => rmSync(d, { recursive: true, force: true })); mkdirSync(deliveryDir(d), { recursive: true }); return d; };
@@ -85,4 +85,17 @@ test('a profile that cannot be read does not switch links on', (t) => {
 test('a record the collector cannot read is remembered, not thrown', () => {
   const s = new ShellRuns(), at = '2026-11-02T10:00:00Z'; s.add({ timestamp: at, message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command: 'ls' } }] } });
   s.add({ timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: 't', content: [{ text: { toString: null } }] }] } }); assert.equal(s.runs.length, 1); assert.match(s.failed, /./);
+});
+test('writing links does not hold the lock the other records need, and waits for its own', (t) => {
+  const repo = tmp(t), rec = { step: 'claude:s:a', role: 'js-dev', evidence: [] }; withLock(repo, () => assert.equal(appendLinks(repo, rec), true));
+  mkdirSync(join(deliveryDir(repo), '.links.lock')); assert.throws(() => appendLinks(repo, { ...rec, step: 'claude:s:b' }), (e) => e.code === 'LOCK-BUSY');
+});
+test('a session continued as a copy has not done again what the first one did', (t) => {
+  const repo = tmp(t), old = { t: 'act', verb: 'diff', pr: 7, repo: null, at: NOW }, own = { t: 'act', verb: 'diff', pr: 8, repo: null, at: NOW + 9 };
+  appendLinks(repo, { step: 'claude:a:main.unbound', evidence: [old] }, { now: NOW }); appendLinks(repo, { step: 'claude:b:main.p', evidence: [old, own] }, { now: NOW + 10 }); appendLinks(repo, { step: 'claude:c:main.p', evidence: [{ ...old, at: NOW + 20 }] }, { now: NOW + 20 });
+  assert.deepEqual([...readLinks(repo).steps.values()].map((s) => [s.step, s.evidence.map((e) => e.pr)]), [['claude:a:main.unbound', [7]], ['claude:b:main.p', [8]], ['claude:c:main.p', [7]]]);
+});
+test('the folder the agent ran in was installed from another factory: disputed', (t) => {
+  const repo = tmp(t), tree = tmp(t); lock(repo, { claude: { scout: { factory: 'a', version: '1' } } }); lock(tree, { claude: { scout: { factory: 'b', version: '1' } } });
+  assert.equal(factoryOf(repo, 'claude', 'scout', tree).disputed, true); lock(tree, { claude: { scout: { factory: 'a', version: '2' } } }); assert.deepEqual(factoryOf(repo, 'claude', 'scout', tree), { factory: 'a', factory_version: '2' }, 'the copy it ran from');
 });

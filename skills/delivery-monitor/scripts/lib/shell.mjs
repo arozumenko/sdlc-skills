@@ -27,7 +27,7 @@ export function simpleCommands(text, cwd = null) {
   let vars = new Map();
   const out = [], opaque = /(?:^|[\n;&|])\s*(?:function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*(?:\(\s*\)\s*)?\{/.test(text) || /(?:^|[\n;&|]|\b(?:then|do|else)\s)\s*case\s[^\n]*\sin\b/.test(text); // holds a function or a `case`
   let ended = false, last = null; // after an `exit` that may have ended the text with success; the list with the last command
-  let i = 0, heredocs = [], opened = null;
+  let i = 0, heredocs = [], opened = null, hushed = false; // the command hides what it says about a failure
 
   /** Reads the bodies of the here-documents opened on the line that ends at `i` (just after its newline). */
   const bodies = () => {
@@ -100,7 +100,7 @@ export function simpleCommands(text, cwd = null) {
     };
     const did = () => { const list = and, certain = sure && !ended, blocked = nested > 0 || opaque || ended; return () => !blocked && outer.sure && (certain || (outer.top === true && list === last && !list.or)); };
     const flush = () => {
-      let w = words; words = []; const doc = opened; opened = null; if (w.length) last = and; const sets = [];
+      let w = words; words = []; const doc = opened; opened = null; if (w.length) last = and; const sets = [], quiet = hushed; hushed = false;
       while (w.length) {
         if (w[0].text === 'for' || w[0].text === 'select' || w[0].text === 'case') { if (w[0].text !== 'case') loops++; if (w[0].text !== 'case') vars.delete(w[1]?.text); return; }
         if (w[0].text === 'while' || w[0].text === 'until') loops++;
@@ -114,11 +114,11 @@ export function simpleCommands(text, cwd = null) {
         break;
       }
       // In front of a command they are that command's only.
-      if (!w.length) { for (const [name, value] of sets) { if (value == null) vars.delete(name); else vars.set(name, value); touched(name); } return; }
+      if (!w.length) { for (const [name, value] of sets) { if (value == null) vars.delete(name); else vars.set(name, value); touched(name); if (value == null) easy = false; } return; }
       if (w[0].text === 'cd' || w[0].text === 'pushd') {
         const to = w.slice(1).find((x) => x.text !== '--' && x.text !== '-P' && x.text !== '-L');
         dir = !to || !to.known || to.text === '-' || to.text.startsWith('~') ? null : isAbsolute(to.text) ? resolve(to.text) : dir == null ? null : resolve(dir, to.text);
-        touched(null); return;
+        touched(null); if (quiet) easy = false; return;
       }
       if (w[0].text === 'popd') { dir = null; return; }
       w = unwrapped(w); if (!w.length) return;
@@ -136,12 +136,12 @@ export function simpleCommands(text, cwd = null) {
       else if (c === '#') { while (i < text.length && text[i] !== '\n') i++; }
       else if (c === '(') { i++; if (words.length) { words.push({ text: '(', known: false }); continue; } const ran = did(); last = and; const kept = new Map(vars); list(dir, loops > 0, { get sure() { return ran(); } }); vars = kept; }
       else if (c === ')') { flush(); i++; return; }
-      else if (c === '&' && text[i + 1] === '>') { i++; redirection(); }
+      else if (c === '&' && text[i + 1] === '>') { i++; hushed = true; redirection(); }
       else if (c === ';' || c === '&' || c === '|') { flush(); const from = i; while (';&|'.includes(text[i] ?? ' ')) i++; next(text.slice(from, i).replace('|&', '|')); }
       else if (c === '<' || c === '>') redirection();
       else {
         const v = word();
-        if (/^\d$/.test(v.text) && (text[i] === '<' || text[i] === '>')) redirection(); else words.push(v);
+        if (/^\d$/.test(v.text) && (text[i] === '<' || text[i] === '>')) { if (v.text === '2') hushed = true; redirection(); } else words.push(v);
       }
     }
     flush();

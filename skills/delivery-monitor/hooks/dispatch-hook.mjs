@@ -270,7 +270,7 @@ function recordLinks(repo, { step, role, shell, payload, now, onlyWithEvidence =
     if (shell.failed) failed(`a shell call could not be read: ${shell.failed.slice(0, 200)}`);
     const evidence = within(LINKS_MS, () => stepEvidence({ repo, runs: shell.runs, onPartial: (n, all, why) => failed(`${why}: ${n} of ${all} shell calls read`) }));
     if (onlyWithEvidence && !evidence.length) return;
-    appendLinks(repo, { step, role, ...factoryOf(repo, 'claude', role), evidence }, { now });
+    appendLinks(repo, { step, role, ...factoryOf(repo, 'claude', role, payload.cwd ? git(payload.cwd, ['rev-parse', '--show-toplevel']) : null), evidence }, { now });
   } catch (e) { failed(String(e?.message ?? e).split('\n')[0].slice(0, 300)); }
 }
 

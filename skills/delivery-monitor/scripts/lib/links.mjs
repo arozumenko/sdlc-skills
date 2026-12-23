@@ -2,7 +2,7 @@
 // role belonged to when it ran. Append-only and apart from the step file, whose older readers drop records with fields they do not know.
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendLine, cliError, deliveryDir, nowIso, profilePath, resolveOwnerRepo, whoAmI, withLock } from './paths.mjs';
+import { appendLine, cliError, deliveryDir, nowIso, profilePath, resolveOwnerRepo, retryBusy, whoAmI, withLock } from './paths.mjs';
 
 const VERSION = 'link.v1';
 const isObject = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
@@ -15,12 +15,14 @@ export function linksOn(repo) {
 }
 
 /** The factory `role` belongs to on `host`: the one the installer recorded, or one the project names in its profile. Null when
- * none claims it, and also `disputed` when more than one does. */
-export function factoryOf(repo, host, role) {
+ * none claims it, and also `disputed` when more than one does. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
+export function factoryOf(repo, host, role, ranIn = null) {
   const owner = resolveOwnerRepo(repo), claims = [];
   if (role) {
-    const lock = readJson(join(owner, '.agents', 'sdlc-skills.lock.json')), roles = lock.v === 1 ? lock.roles : null, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
-    if (typeof installed?.factory === 'string') claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
+    for (const root of new Set([ranIn, owner].filter(Boolean))) {
+      const lock = readJson(join(root, '.agents', 'sdlc-skills.lock.json')), roles = lock.v === 1 ? lock.roles : null, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
+      if (typeof installed?.factory === 'string' && !claims.some((c) => c.factory === installed.factory)) claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
+    }
     const own = readJson(profilePath(owner)).factories;
     for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role)) claims.push({ factory: f.name, factory_version: f.version ?? null });
   }
@@ -65,7 +67,8 @@ export function appendLinks(repo, rec, { now = Date.now(), dryRun = false, store
   const says = (had) => had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); });
   if (dryRun || stored) { if (says((stored ?? storedLinks(repo)).get(rec.step))) return false; if (dryRun) return true; }
   const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = JSON.stringify(recordOf(rec, now));
-  return withLock(repo, () => { if (!stored && says(storedLinks(repo).get(rec.step))) return false; mkdirSync(deliveryDir(repo), { recursive: true }); appendLine(file, line); return true; });
+  // A lock of its own: reading the links must not keep a parallel agent from recording its step.
+  return retryBusy(() => withLock(repo, () => { if (!stored && says(storedLinks(repo).get(rec.step))) return false; mkdirSync(deliveryDir(repo), { recursive: true }); appendLine(file, line); return true; }, { name: '.links.lock' }));
 }
 
 /** A session resumed as a new one takes its agents along: the same agent id and the same evidence under a second step. The first
@@ -80,6 +83,11 @@ function withoutCopies(steps) {
       for (const [k, e] of s.found) if (!first.found.has(k)) first.found.set(k, e);
       s.found = new Map(); s.copy_of = first.step;
     }
+  }
+  // The main session has no such id: there the same evidence at the same millisecond is the copy.
+  const acts = new Map(), session = (s) => s.step.split(':').slice(0, 2).join(':');
+  for (const s of [...steps.values()].filter((x) => x.step.split(':').pop().startsWith('main.')).sort((a, b) => hook(a) - hook(b) || String(a.at).localeCompare(String(b.at)))) {
+    for (const [k, e] of s.found) if (e.at != null) { const id = `${k} ${e.at}`, first = acts.get(id); if (!first) acts.set(id, s); else if (session(first) !== session(s)) s.found.delete(k); }
   }
 }
 

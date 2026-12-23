@@ -84,8 +84,8 @@ export function whoAmI(repo) {
 }
 
 /** Advisory mkdir lock, 60 s stale rule. Serialises only this skill's own writes; no cross-process promise (spec §6.1). */
-export function withLock(repo, fn, { staleMs = 60000, now = Date.now() } = {}) {
-  const dir = join(deliveryDir(repo), '.lock');
+export function withLock(repo, fn, { staleMs = 60000, now = Date.now(), name = '.lock' } = {}) {
+  const dir = join(deliveryDir(repo), name);
   mkdirSync(deliveryDir(repo), { recursive: true });
   try { mkdirSync(dir); } catch (e) {
     if (e.code !== 'EEXIST') throw e;

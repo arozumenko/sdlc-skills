@@ -1,7 +1,7 @@
 // STDLIB ONLY. Changes (pull requests, and commits made straight to the default branch) and the steps that worked on them. A step and
 // a change join on a pull request number or a commit id, followed through what replaced it. A branch name alone never joins them.
 import { execFileSync } from 'node:child_process';
-import { git } from './git.mjs';
+import { git, gitOrThrow } from './git.mjs';
 import { cliError, sha256 } from './paths.mjs';
 
 const LIMIT = 1000, BATCH = 25;
@@ -42,7 +42,7 @@ export const branchRef = (repo, branch) => [`refs/remotes/origin/${branch}`, `re
  * merge those it brought in. A squash, a merge and every commit of a rebase merge belong to their pull request. */
 export function directCommits(repo, branch, prs, { since = null, until = null } = {}) {
   const ref = branchRef(repo, branch); if (!ref) return [];
-  const log = (git(repo, ['log', '--first-parent', '--format=%H%x1f%P%x1f%at%x1f%ct%x1f%s', ref, '--']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, parents, at, ct, subject] = l.split('\x1f'); return { sha, parents: parents.split(' ').filter(Boolean), authored: Number(at) * 1000, at: Number(ct) * 1000, subject }; });
+  const log = (gitOrThrow(repo, ['log', '--first-parent', '--format=%H%x1f%P%x1f%at%x1f%ct%x1f%s', ref, '--']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, parents, at, ct, subject] = l.split('\x1f'); return { sha, parents: parents.split(' ').filter(Boolean), authored: Number(at) * 1000, at: Number(ct) * 1000, subject }; });
   const place = new Map(log.map((c, i) => [c.sha, i])), taken = new Set();
   for (const p of prs) {
     if (p.state !== 'MERGED' || p.base !== branch) continue; // it brought nothing here
