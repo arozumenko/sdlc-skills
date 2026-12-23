@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { deliveryDir, retryBusy, sha256 } from './paths.mjs';
 import { sessionRun } from './plan.mjs';
 import { ingestDispatch, snapshotFromTranscript } from './dispatches.mjs';
+import { ShellRuns } from './shell-runs.mjs';
 import { usageRecord } from './transcript-usage.mjs';
 
 export const CHUNK = 64 * 1024;
@@ -32,11 +33,12 @@ export function readMainDelta(path, cursor = {}) {
     const out = { messages: {}, firstTs: null, lastTs: null, records: 0, human: [], agent: [], bytes: 0, torn: false, last_uuid: null }, skippedBefore = c.skipped;
     let stretch = c.agentLast == null ? null : { a: c.agentLast, b: c.agentLast, fresh: false };
     const close = () => { if (stretch?.fresh) out.agent.push([iso(stretch.a), iso(stretch.b)]); };
+    const shell = new ShellRuns(); out.shell = shell;
     const handle = (bytes, lineAt) => {
       const text = bytes.toString('utf8'); if (!text.trim()) return;
       let r; try { r = JSON.parse(text); } catch { c.skipped++; return; }
       if (!r || typeof r !== 'object' || Array.isArray(r)) { c.skipped++; return; }
-      out.records++;
+      out.records++; if (r.isSidechain !== true) shell.add(r);
       if (typeof r.uuid === 'string') out.last_uuid = r.uuid;
       const t = typeof r.timestamp === 'string' ? Date.parse(r.timestamp) : NaN, timed = Number.isFinite(t);
       if (timed) {
@@ -97,5 +99,5 @@ export function recordMainSession(repo, { session, transcriptPath, now = Date.no
   }
   mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(delta.cursor)); renameSync(tmp, file);
-  return { key, wrote, skipped: delta.skipped };
+  return { key, wrote, skipped: delta.skipped, shell: delta.shell };
 }

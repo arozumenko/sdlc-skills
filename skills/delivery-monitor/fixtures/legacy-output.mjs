@@ -12,6 +12,7 @@ export function legacyCommand(command) {
       delete doc.envelope.coverage?.diagnostics?.['stop-hook-failed'];
       delete doc.envelope.coverage?.diagnostics?.['stop-without-transcript'];
       delete doc.envelope.coverage?.diagnostics?.['main-session-capture-failed'];
+      delete doc.envelope.coverage?.diagnostics?.['links-failed'];
       stdout = `${JSON.stringify(doc, null, 2)}\n`;
     }
   } catch { /* text output */ }

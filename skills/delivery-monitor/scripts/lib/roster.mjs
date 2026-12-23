@@ -10,9 +10,12 @@ const sorted = (xs) => [...new Set(xs)].sort();
  * references/factory-roles.json: any change to that file changes `map_sha256` and makes every saved roster invalid in a
  * project that updates. A plan from one of them registers; its roster holds none of that factory's roles, so the hooks
  * record and check no dispatch of its agents. */
-export const UNMAPPED_FACTORIES = ['product-management', 'security-testing'];
+export const UNMAPPED_ROLES = { 'product-management': ['designer', 'discovery-researcher', 'product-owner'], 'security-testing': ['security-lead', 'security-reviewer', 'threat-modeler'] };
+export const UNMAPPED_FACTORIES = Object.keys(UNMAPPED_ROLES);
 export const FACTORIES = [...Object.keys(map.factories), ...UNMAPPED_FACTORIES];
 const rolesOf = (f) => (Object.hasOwn(map.factories, f) ? map.factories[f] : []);
+/** The one shipped factory with this role; null for none or several. */
+export function shippedFactory(role) { const f = FACTORIES.filter((x) => rolesOf(x).includes(role) || UNMAPPED_ROLES[x]?.includes(role)); return f.length === 1 ? f[0] : null; }
 /** The participating factories of a roster snapshot that have no role map. */
 export const unmappedFactories = (roster) => (Array.isArray(roster?.factories) ? roster.factories.filter((f) => UNMAPPED_FACTORIES.includes(f)) : []);
 export function installedAgents(repo) {

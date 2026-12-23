@@ -12,7 +12,10 @@ import { appendObservation, makeObservation } from '../scripts/lib/events.mjs';
 import { costOf, loadPricesChecked } from '../scripts/lib/cost.mjs';
 import { listRuns, sessionRun } from '../scripts/lib/plan.mjs';
 import { deliberatelyUnlinked } from '../scripts/lib/plan-link.mjs';
-import { git } from '../scripts/lib/git.mjs';
+import { appendLinks, factoryOf, linksOn } from '../scripts/lib/links.mjs';
+import { ShellRuns } from '../scripts/lib/shell-runs.mjs';
+import { stepEvidence } from '../scripts/lib/step-links.mjs';
+import { git, within } from '../scripts/lib/git.mjs';
 import { validRoster } from '../scripts/lib/roster.mjs';
 import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
@@ -86,7 +89,7 @@ export const CONTEXT_HEAVY = 500_000;
 const NOT_AUTHORED = [/^<command-/, /^\[SYSTEM NOTIFICATION/, /^<task-notification>/];
 const isFollowUp = (r, text) => (r.origin?.kind === 'coordinator' && text.trim().length > 0) || !r.isMeta && !r.isCompactSummary && !r.isVisibleInTranscriptOnly && text.trim() && !NOT_AUTHORED.some((re) => re.test(text.trimStart()));
 const contextOf = (u) => (u ? (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : 0);
-export function parseTranscript(path) {
+export function parseTranscript(path, { onRecord = null } = {}) {
   const out = { firstTs: null, lastTs: null, firstUserText: '', records: 0, complete: false, hasActivity: false, followUps: [], stats: { turns: 0, turns_over_500k: 0, max_context: 0, compactions: 0 }, usage: {}, messages: {}, anon: { records: 0, usage: {} }, last_uuid: null, torn: false, branch: null, lastRecordAt: null };
   let text; try { text = readFileSync(path, 'utf8'); } catch { return out; }
   const lines = text.split('\n');
@@ -103,6 +106,7 @@ export function parseTranscript(path) {
     if (!line.trim()) continue;
     let r; try { r = JSON.parse(line); } catch { continue; } // malformed/torn lines contribute no evidence to lastRecord
     if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    onRecord?.(r);
     if (out.records === 0) out.branch = typeof r.gitBranch === 'string' ? r.gitBranch : null;
     out.records++;
     out.last_uuid = typeof r.uuid === 'string' ? r.uuid : null;
@@ -200,7 +204,7 @@ export function appendOrRevise(repo, rec, opts) { let r = rec; for (let k = 0; k
 // F19: diagnostics lines are exactly {at, kind, session, agent_id, detail} with `kind` drawn from the
 // fixed vocabulary the report reader (Task 8) recognises — unbound-session | unknown-role |
 // no-transcript | incomplete-transcript | invalid-roster | task-crossing | budget-check-unavailable | stop-hook-failed |
-// stop-without-transcript | main-session-capture-failed. Any other
+// stop-without-transcript | main-session-capture-failed | links-failed. Any other
 // shape/kind folds into that reader's `malformed` bucket, so this writer never emits one.
 const DIAG_TAIL = 1024 * 1024;
 /** Bounded read: only the last 1 MiB of the diagnostics file is scanned (files can reach MBs), so "once" holds per (session, kind)
@@ -223,7 +227,7 @@ const ONCE_KINDS = new Set(['unbound-session', 'invalid-roster', 'budget-check-u
 // For these kinds "once" means at most once within the recent diagnostics window: `alreadyDiagnosed` scans only the last 1 MiB
 // of the file, so after more than that of other lines the same agent's line is written again. No marker is kept on disk for
 // this rare case; a repeated line only raises a count.
-const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed', 'main-session-capture-failed', 'stop-without-transcript']);
+const ONCE_PER_AGENT = new Set(['task-crossing', 'stop-hook-failed', 'main-session-capture-failed', 'stop-without-transcript', 'links-failed']);
 export function diagnose(repo, slug, kind, payload, detail, now, { lockRetry } = {}) {
   try {
     const write = () => {
@@ -255,16 +259,33 @@ export function bindByBranch(repo, payload, now, slug) {
   } catch { return null; }
 }
 
-function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
+/** The host stops a hook after 30 seconds. */
+const LINKS_MS = 10_000;
+/** What the step's own commands prove about commits and pull requests, with or without a plan. A failure leaves a diagnostic and
+ * nothing else: the step is already recorded. `onlyWithEvidence`: the main session stops every turn. */
+function recordLinks(repo, { step, role, shell, payload, now, onlyWithEvidence = false }) {
+  const failed = (why) => diagnose(repo, whoAmI(repo).slug, 'links-failed', payload, why, now);
+  try {
+    if (!linksOn(repo)) return;
+    if (shell.failed) failed(`a shell call could not be read: ${shell.failed.slice(0, 200)}`);
+    const evidence = within(LINKS_MS, () => stepEvidence({ repo, runs: shell.runs, onPartial: (n, all, why) => failed(`${why}: ${n} of ${all} shell calls read`) }));
+    if (onlyWithEvidence && !evidence.length) return;
+    appendLinks(repo, { step, role, ...factoryOf(repo, 'claude', role, payload.cwd ? git(payload.cwd, ['rev-parse', '--show-toplevel']) : null), evidence }, { now });
+  } catch (e) { failed(String(e?.message ?? e).split('\n')[0].slice(0, 300)); }
+}
+
+/** `later({step, role, shell})`: what the links need, for the caller to record when everything else is done. */
+function handleStopUnsafe(payload, { repo, now = Date.now(), later } = {}) {
   repo = resolveOwnerRepo(repo);
   const none = { wrote: [], diagnostic: null };
   if (!payload?.session_id || !payload?.agent_id) return none;
   const child = findChildTranscript(payload);
   if (!child) { try { diagnose(repo, whoAmI(repo).slug, 'stop-without-transcript', payload, 'no child transcript for this agent id', now); } catch { /* best effort */ } return none; }
   let meta = {}; try { meta = JSON.parse(readFileSync(child.metaPath, 'utf8')) ?? {}; } catch { /* optional metadata */ }
-  const tr = parseTranscript(child.path);
+  const shell = new ShellRuns(), tr = parseTranscript(child.path, { onRecord: (r) => shell.add(r) });
   // Evidence is independent of attribution admission. A failed capture must not suppress legacy observations.
   try { ingestDispatch(repo, snapshotFromTranscript(tr, { session: payload.session_id, agent_id: payload.agent_id, agent_type: meta.agentType || payload.agent_type || null, description: meta.description ?? '', repo, now })); } catch { /* hooks never fail the host */ }
+  later({ step: `claude:${payload.session_id}:${payload.agent_id}`, role: meta.agentType || payload.agent_type || null, shell });
   if (!listRuns(repo).some((r) => r.status === 'open')) return none;
   const { slug } = whoAmI(repo);
   const run = sessionRun(repo, 'claude', payload.session_id) ?? bindByBranch(repo, payload, now, slug);
@@ -318,8 +339,8 @@ function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
 }
 
 export function handleStop(payload, options = {}) {
-  let result;
-  try { result = handleStopUnsafe(payload, options); } catch (e) {
+  let result, links = null;
+  try { result = handleStopUnsafe(payload, { ...options, later: (x) => { links = x; } }); } catch (e) {
     // The result is the same as before, but the failure leaves one line: without it a lost capture looks like no spend.
     result = { wrote: [], diagnostic: null };
     try {
@@ -350,6 +371,8 @@ export function handleStop(payload, options = {}) {
     // The PreToolUse cursor is per agent and has no use once the agent has stopped.
     try { rmSync(join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), { force: true }); } catch { /* best effort */ }
   }
+  // The links come last: nothing else the monitor records waits for them.
+  if (links) recordLinks(resolveOwnerRepo(options.repo ?? ownerRepo(payload)), { ...links, payload, now: options.now ?? Date.now() });
   return result;
 }
 
@@ -361,6 +384,7 @@ export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry }
     if (!payload.transcript_path) throw new Error('Stop payload has no transcript_path');
     const result = recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
     if (result.skipped > 0) diagnose(repo, whoAmI(repo).slug, 'incomplete-transcript', payload, `${result.skipped} main-session transcript line(s) could not be read`, now);
+    recordLinks(repo, { step: result.key, role: null, shell: result.shell, payload, now, onlyWithEvidence: true });
     return result;
   } catch (e) {
     try { const r = resolveOwnerRepo(repo ?? ownerRepo(payload ?? {})); diagnose(r, whoAmI(r).slug, 'main-session-capture-failed', payload ?? {}, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }

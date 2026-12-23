@@ -1,8 +1,8 @@
 // STDLIB ONLY. Append-only dispatch evidence, independent of plan attribution and observations.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, openSync, readSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { cliError, deliveryDir, nowIso, profilePath, sha256, whoAmI, withLock } from './paths.mjs';
+import { appendLine, cliError, deliveryDir, nowIso, profilePath, sha256, whoAmI, withLock } from './paths.mjs';
 
 const VERSION = 'dispatch.v1';
 const COUNTERS = ['input', 'output', 'cache_write', 'cache_write_1h', 'cache_read'];
@@ -166,14 +166,7 @@ export function readDispatches(repo) {
 function append(repo, record, slug = whoAmI(repo).slug) {
   mkdirSync(deliveryDir(repo), { recursive: true });
   const path = join(deliveryDir(repo), `dispatches-${slug}.jsonl`);
-  // Preserve a prior torn final line as its own malformed line instead of joining the next valid snapshot onto it.
-  let separator = '';
-  if (existsSync(path)) {
-    const fd = openSync(path,'r');
-    try { const size=fstatSync(fd).size; if(size) { const byte=Buffer.alloc(1); readSync(fd,byte,0,1,size-1); if(byte[0]!==10) separator='\n'; } }
-    finally { closeSync(fd); }
-  }
-  appendFileSync(path, `${separator}${JSON.stringify(record)}\n`);
+  appendLine(path, JSON.stringify(record));
 }
 
 export function ingestDispatch(repo, snapshot, { index = null, dryRun = false } = {}) {

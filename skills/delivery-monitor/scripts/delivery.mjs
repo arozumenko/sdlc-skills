@@ -27,6 +27,8 @@ import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
 import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
+import { backfillLinks } from './lib/links-backfill.mjs';
+import { linksList, renderLinksList } from './lib/links-list.mjs';
 import { defaultCodexDir, importCodex } from './lib/codex-import.mjs';
 
 export const SKILL_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -517,6 +519,7 @@ function validateProfile(obj, tpl) {
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
     else if (k === 'housekeepingTypes') { if (!Array.isArray(v) || !v.every((t) => typeof t === 'string' && HOUSEKEEPING_TYPE.test(t))) errs.push('profile.housekeepingTypes must be an array of words (letters, digits, -)'); }
+    else if (k === 'factories') { const text = (x) => typeof x === 'string' && x.trim() !== ''; if (!Array.isArray(v) || !v.every((x) => text(x?.name) && text(x.owner) && Array.isArray(x.roles) && x.roles.length && x.roles.every(text))) errs.push('profile.factories must be an array of {name, owner, roles: [role, …]}'); }
     else if (k === 'tokenomics') { if (typeof v !== 'string' || !v) errs.push('profile.tokenomics must be a non-empty string'); }
     else if (k === 'baselines') {
       if (v == null || typeof v !== 'object' || Array.isArray(v)) errs.push('profile.baselines must be an object');
@@ -644,6 +647,12 @@ function cmdSpend(repo, p, io) {
  * cliError → exit 2. */
 function cmdBackfill(repo, p, io, now) {
   const f = p.flags;
+  if (f.links) {
+    if (f.codex || f.transcripts || f.git || f.pr) throw cliError('USAGE', '--links, --codex, --transcripts, --git and --pr are exclusive');
+    const r = backfillLinks(repo, { since: f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null, dryRun: Boolean(f['dry-run']), env: io.env, now });
+    out(io, `BACKFILL links ${Object.entries(r).map(([k, n]) => `${k}=${n}`).join(' ')}${f['dry-run'] ? ' (dry-run)' : ''}`);
+    return 0;
+  }
   if (f.codex) {
     if (f.transcripts || f.git || f.pr) throw cliError('USAGE', '--codex, --transcripts, --git and --pr are exclusive');
     // The import has no dry run and no window: a flag it would ignore is refused rather than run without it.
@@ -664,7 +673,7 @@ function cmdBackfill(repo, p, io, now) {
     return 0;
   }
   if (f.git && f.pr) throw cliError('USAGE', '--git and --pr are exclusive');
-  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run] | backfill --codex [--codex-dir <dir>]');
+  if (!f.git && !f.pr) throw cliError('USAGE', 'backfill --git --plan <run> --head <sha> [--since] [--cutoff] [--dry-run] | backfill --pr --plan <run> [--from-json <file>] [--since] [--cutoff] [--dry-run] | backfill --links [--since] [--dry-run] | backfill --transcripts [--since <iso>] [--dry-run] | backfill --codex [--codex-dir <dir>]');
   const planFlag = f.plan != null ? requireValue(f, 'plan') : null;
   const run = resolveRun(repo, planFlag);
   const since = f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null;
@@ -779,7 +788,14 @@ function cmdRetract(repo, p, io, now) {
   out(io, `RETRACTED ${retracted}${f['dry-run'] ? ' (dry-run)' : ''}`); return 0;
 }
 
-export const COMMANDS = { calibrate: cmdCalibrate, plan: cmdPlan, session: cmdSession, event: cmdEvent, retract: cmdRetract, profile: cmdProfile, report: cmdReport, spend: cmdSpend, status: cmdStatus, backfill: cmdBackfill, doctor: cmdDoctor, history: cmdHistory };
+/** Read-only: the changes and the steps linked to them, each link with its proof. */
+function cmdLinks(repo, p, io) {
+  const f = p.flags; if (!f.list) throw cliError('USAGE', 'links --list [--since <date>] [--json]');
+  const d = linksList(repo, { since: f.since != null ? isoOrThrow(requireValue(f, 'since'), '--since') : null, ...(io.gh ? { exec: io.gh } : {}) });
+  out(io, f.json ? JSON.stringify(d, null, 2) : renderLinksList(d)); return 0;
+}
+
+export const COMMANDS = { calibrate: cmdCalibrate, plan: cmdPlan, session: cmdSession, event: cmdEvent, retract: cmdRetract, profile: cmdProfile, report: cmdReport, spend: cmdSpend, status: cmdStatus, backfill: cmdBackfill, links: cmdLinks, doctor: cmdDoctor, history: cmdHistory };
 export async function main(argv = process.argv.slice(2), { repo = process.env.CLAUDE_PROJECT_DIR ?? process.cwd(), now = Date.now(), stdout = process.stdout, stderr = process.stderr, env = process.env, gh = null } = {}) {
   const io = { stdout, stderr, gh, env }; const p = parseArgs(argv); const fn = COMMANDS[p.cmd];
   if (!fn) { stderr.write(`USAGE(unknown command ${p.cmd ?? ''}; expected ${Object.keys(COMMANDS).join('|')})\n`); return 2; }

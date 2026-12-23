@@ -7,7 +7,9 @@
 //
 //   { "v": 1, "package": { "name", "version", "commit" }, "installed_at",
 //     "targets": [], "factories": [], "delivery_tracking": "on|off|n/a",
-//     "excluded": [] }
+//     "excluded": [], "roles": { "<host>": { "<role>": { "factory", "version" } } } }
+//
+// `roles` names the factory and version each installed agent file came from. A run writes only the roles it wrote to disk.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, dirname } from "path";
 import { execFileSync } from "child_process";
@@ -34,6 +36,15 @@ export function writeLock(cwd, lock) {
 
 const union = (a, b) => [...new Set([...(a || []), ...(b || [])])];
 
+/** `prev` with the roles this run wrote; a role written from no factory (null) leaves the record. */
+function mergeRoles(prev, run) {
+  const out = {};
+  for (const host of union(Object.keys(prev || {}), Object.keys(run || {}))) {
+    out[host] = Object.fromEntries(Object.entries({ ...prev?.[host], ...run?.[host] }).filter(([, from]) => from));
+  }
+  return out;
+}
+
 /**
  * The lock after this run. `run` carries this run's package, installed_at,
  * targets and factories, and `excluded` / `delivery_tracking` as set by this
@@ -51,6 +62,7 @@ export function mergeLock(prev, run) {
     factories: union(p.factories, run.factories),
     delivery_tracking: run.delivery_tracking ?? p.delivery_tracking ?? "n/a",
     excluded: [...(run.excluded ?? p.excluded ?? [])],
+    roles: mergeRoles(p.roles, run.roles),
   };
 }
 

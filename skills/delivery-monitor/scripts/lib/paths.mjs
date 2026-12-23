@@ -1,7 +1,7 @@
 // STDLIB ONLY. Paths, identity, errors and the advisory lock for the delivery ledger (spec §6.1, D3, D21).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
 
@@ -84,8 +84,8 @@ export function whoAmI(repo) {
 }
 
 /** Advisory mkdir lock, 60 s stale rule. Serialises only this skill's own writes; no cross-process promise (spec §6.1). */
-export function withLock(repo, fn, { staleMs = 60000, now = Date.now() } = {}) {
-  const dir = join(deliveryDir(repo), '.lock');
+export function withLock(repo, fn, { staleMs = 60000, now = Date.now(), name = '.lock' } = {}) {
+  const dir = join(deliveryDir(repo), name);
   mkdirSync(deliveryDir(repo), { recursive: true });
   try { mkdirSync(dir); } catch (e) {
     if (e.code !== 'EEXIST') throw e;
@@ -108,4 +108,14 @@ export function retryBusy(fn, { tries = 5, waitMs = 40, sleep = sleepMs } = {}) 
     try { return fn(); } catch (e) { if (e?.code !== 'LOCK-BUSY' || left <= 0) throw e; }
     sleep(waitMs);
   }
+}
+
+/** Appends one line. A line an earlier writer left unfinished stays a bad line of its own; the new one is not joined onto it. */
+export function appendLine(path, line) {
+  let separator = '';
+  if (existsSync(path)) {
+    const fd = openSync(path, 'r');
+    try { const { size } = fstatSync(fd); if (size) { const byte = Buffer.alloc(1); readSync(fd, byte, 0, 1, size - 1); if (byte[0] !== 10) separator = '\n'; } } finally { closeSync(fd); }
+  }
+  appendFileSync(path, `${separator}${line}\n`);
 }

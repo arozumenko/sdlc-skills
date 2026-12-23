@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -945,4 +945,12 @@ test('plan register: one WARN ROSTER-UNMAPPED line on stderr for a factory with 
   assert.equal(mixed.status, 0, mixed.stderr); assert.equal(mixed.stderr, WARN); assert.deepEqual(mixed.roster.agents, ['js-dev']);
   const mapped = register('feature-development'); assert.equal(mapped.status, 0, mapped.stderr); assert.equal(mapped.stderr, '');
   const unknown = register('feature-development', ['--factories', 'feature-development,ops']); assert.equal(unknown.status, 2); assert.match(unknown.stderr, /^USAGE\(unknown participating factory\)/);
+});
+
+test('profile set takes a project factory, as the documentation says', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'dm-profile-')); execFileSync('git', ['init', '-q', repo]);
+  const set = (factories) => { writeFileSync(join(repo, 'p.json'), JSON.stringify({ factories })); return spawnSync('node', [CLI, 'profile', 'set', '--from', 'p.json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo } }); };
+  assert.equal(set([{ name: 'ours', owner: 'Team', roles: ['builder'] }]).status, 0);
+  const bad = set([{ name: 'ours' }]); assert.equal(bad.status, 2); assert.match(bad.stderr, /profile\.factories must be/);
+  rmSync(repo, { recursive: true, force: true });
 });
