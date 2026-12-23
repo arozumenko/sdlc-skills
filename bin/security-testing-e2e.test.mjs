@@ -10,8 +10,8 @@
 //
 // Network is blocked via GIT_CONFIG_GLOBAL pointing `insteadOf` at a
 // nonexistent path (fixtures/security-testing-e2e/no-network.gitconfig): the
-// factory's `skills: ["memory", "knowledge-curation"]` are monorepo orphan
-// skills (skills.json: `monorepo: sdlc-skills`), so a correct install never
+// factory's `skills: ["memory", "knowledge-curation", "delivery-monitor"]` are
+// monorepo orphan skills (skills.json: `monorepo: sdlc-skills`), so a correct install never
 // touches git-clone at all. If that ever regresses, the clone attempt fails
 // loudly against /nonexistent/ instead of silently reaching the network.
 //
