@@ -604,13 +604,13 @@ function cmdReportTrace(repo, f, io, now) {
 }
 function cmdStatus(repo, p, io, now) {
   const planFlag = p.flags.plan != null ? requireValue(p.flags, 'plan') : null;
+  const checkout = checkoutOf(repo), recordProblem = installRecordProblem(repo, { checkout });
+  if (recordProblem) out(io, `ROSTER ${recordProblem}.`);
   // Unreadable input is a soft line; a programming error is INTERNAL, as in every command.
   const pricesLine = () => { const stale = pricesStaleText(pricesAge(repo, { now })); if (stale) out(io, `PRICES stale: ${stale}`); };
   const spendLine = () => { try { io.stdout.write(statusSpend(repo, { now })); } catch (e) { if (!isInputError(e)) throw e; out(io, `SPEND unavailable: ${e.message}`); } };
   const rosterLines = () => {
-    const open = listRuns(repo).filter((r) => r.status === 'open' && (!planFlag || r.run === planFlag)), checkout = checkoutOf(repo), problem = installRecordProblem(repo, { checkout });
-    if (problem) out(io, `ROSTER ${problem}.`);
-    if (!open.length) return;
+    const open = listRuns(repo).filter((r) => r.status === 'open' && (!planFlag || r.run === planFlag)); if (!open.length) return;
     const newsOf = rosterNews(repo, { checkout });
     for (const r of open) { const text = rosterNewsText(r, newsOf(r)); if (text) out(io, `ROSTER ${text}`); }
   };

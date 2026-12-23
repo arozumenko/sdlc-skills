@@ -1001,4 +1001,6 @@ test('plan roster names the agents it takes off the plan, and says why when the 
   assert.notEqual(unknown.status, 0); assert.equal(unknown.stderr.match(UNREAD).length, 1);
   const r = cli('plan', 'roster', '--plan', 'sec/run-1'); assert.equal(r.stdout, 'PLAN sec/run-1 roster=js-dev removed=builder\n'); assert.equal(r.stderr.match(UNREAD).length, 1);
   cli('plan', 'close', 'sec/run-1'); for (const c of ['status', 'doctor']) assert.equal(cli(c).stdout.match(UNREAD)?.length, 1, `${c} with no open plan`);
+  const fresh = initRepo(); mkdirSync(join(fresh, '.agents'), { recursive: true }); writeFileSync(join(fresh, '.agents', 'sdlc-skills.lock.json'), '<<<<');
+  const first = spawnSync('node', [CLI, 'status'], { cwd: fresh, encoding: 'utf8' }); assert.equal(first.stdout.match(UNREAD)?.length, 1, 'before the first plan'); assert.match(first.stderr, /NO-PLAN/);
 });
