@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { main } from './delivery.mjs';
 import { appendLinks } from './lib/links.mjs';
+import { gap } from './lib/dispatches.mjs';
 import { deliveryDir } from './lib/paths.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -156,4 +157,8 @@ test('a declared merge commit is its pull request; an old declared pull request 
   const p = project(t); p.git('commit', '-q', '--allow-empty', '-m', 'squashed (#1)'); const squash = p.git('rev-parse', 'HEAD'); p.pr(1, ['1'.repeat(40)], { mergeCommit: { oid: squash } }); const old = { old: true, mergedAt: '2026-01-05T00:00:00Z', closedAt: '2026-01-05T00:00:00Z' }; p.pr(2, ['2'.repeat(40)], old);
   const link = (...a) => p.cli(['link', ...a, '--role', 'r', '--factory', 'team', '--kind', 'wrote']); await link('--commit', squash, '--id', 'a'); await link('--pr', '2', '--id', 'b'); await link('--pr', '99', '--id', 'c');
   const j = await p.trace(); assert.deepEqual([groupOf(j)[1], groupOf(j)[2], j.gaps.declared_without_change], ['factory wrote it', 'factory wrote it', 1]); assert.match((await p.cli(['report', '--trace'])).out, /1 declared step names a change that was not found/);
+});
+test('an agent stop that left no record is counted in its period only, and a later record settles it', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); gap(p.repo, 'claude:s1:gone'); gap(p.repo, 'claude:s1:old', { now: Date.parse('2025-01-01T00:00:00Z') }); gap(p.repo, 'claude:s1:a', { now: Date.now() - DAY });
+  assert.equal((await p.trace('--since', soon(-2))).gaps.stops_without_record, 1); assert.match((await p.cli(['report', '--trace', '--since', soon(-2)])).out, /1 agent stop left no record/);
 });
