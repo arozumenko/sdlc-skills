@@ -110,3 +110,7 @@ test('an install record that cannot be read may name another factory: disputed, 
   const repo = tmp(t), tree = tmp(t); lock(repo, { claude: { scout: { factory: 'a', version: '1' } } }); writeFileSync(join(tree, '.agents', 'sdlc-skills.lock.json'), '<<<<<<< HEAD'); const f = factoryOf(repo, 'claude', 'scout', tree); assert.deepEqual([f.factory, f.disputed], [null, true]);
   appendLinks(repo, { step: 'claude:s:z', role: 'scout', ...f, evidence: [] }, { now: NOW }); appendLinks(repo, { step: 'claude:s:z', role: 'scout', factory: 'a', factory_version: '1', evidence: [] }, { now: NOW + 1 }); assert.equal(readLinks(repo).steps.get('claude:s:z').factory, null);
 });
+test('the installer and the project name the same factory: that one; a disputed step is not written again and again', (t) => {
+  const repo = tmp(t); lock(repo, { claude: { ba: { factory: 'a', version: '1' } } }); profile(repo, [{ name: 'a', owner: 'x', roles: ['ba'] }]); assert.deepEqual(factoryOf(repo, 'claude', 'ba'), { factory: 'a', factory_version: '1' });
+  const rec = { step: 'claude:s:y', role: 'ba', evidence: [] }; appendLinks(repo, { ...rec, disputed: true }); assert.equal(appendLinks(repo, { ...rec, factory: 'a' }), false);
+});

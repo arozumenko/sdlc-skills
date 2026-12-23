@@ -201,7 +201,7 @@ test('a folder that could not be entered: what came after it did not run', (t) =
 });
 test('options before the number of a pull request, and a target that is not known', (t) => {
   const w = world(t); other(w); w.git('switch', '-q', 'feat/p'); assert.deepEqual(acts(done(w, 'gh pr diff --color never 7')), [['diff', 7]]); assert.deepEqual(acts(done(w, 'gh pr review --approve -b "looks 3" 7')), [['review', 7]]);
-  assert.deepEqual(acts(done(w, 'gh pr diff --color never "$N"')), []); assert.deepEqual(acts(done(w, 'gh pr review --approve -b "good"')), [['review', w.head()]]);
+  assert.deepEqual(acts(done(w, 'gh pr diff --color never "$N"')), []); assert.deepEqual(acts(done(w, 'gh pr review --approve -b "good"')), []);
 });
 test('the host of a named repository is kept, and a git folder given by option is not this one', (t) => {
   const w = world(t), repo = (c) => done(w, c).map((e) => [e.pr, e.repo]);
@@ -259,5 +259,12 @@ test('a test before the branch was moved elsewhere is about what it was before',
   const r = w.run(`true && git reset -q --hard ${tip}`); assert.deepEqual(acts(w.of({ ...r, command: `npm test && git reset -q --hard ${tip}` })), [['test', q]]);
 });
 test('more acts than are kept: the caller is told', (t) => {
-  const w = world(t), r = { ...w.run('true'), command: Array.from({ length: 260 }, (_, i) => `gh pr diff ${i + 1}`).join('\n') }; let told = null; const ev = stepEvidence({ repo: w.dir, runs: [r], onPartial: (...x) => { told = x[2]; } }); assert.ok(ev.length >= 200 && ev.length < 260); assert.match(told, /acts/);
+  const w = world(t), r = { ...w.run('true'), command: Array.from({ length: 1100 }, (_, i) => `gh pr diff ${i + 1}`).join('\n') }; let told = null; const ev = stepEvidence({ repo: w.dir, runs: [r], onPartial: (...x) => { told = x[2]; } }); assert.ok(ev.length >= 1000 && ev.length < 1100); assert.match(told, /acts/);
+});
+test('a pull request that gh had to look up itself is not known here: the local branch may be an old one', (t) => {
+  const w = world(t); other(w); w.git('switch', '-q', 'feat/p'); for (const c of ['gh pr diff', 'gh pr diff feat/p', 'gh pr merge --squash']) assert.deepEqual(done(w, c), [], c);
+});
+test('installing packages or asking for a version is not testing', (t) => {
+  const w = world(t), tip = other(w); w.git('switch', '-q', 'feat/p'); for (const c of ['npm ci --ignore-scripts', 'npx tsc --version', 'npx tsc -v', 'pytest -V']) assert.deepEqual(done(w, c), [], c);
+  for (const c of ['npm run ci', 'npx tsc --noEmit', 'pytest -v']) assert.deepEqual(acts(done(w, c)), [['test', tip]], c);
 });

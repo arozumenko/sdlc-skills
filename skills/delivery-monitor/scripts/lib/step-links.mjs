@@ -9,7 +9,7 @@ import { folderLog, replacedCommits } from './git-log.mjs';
 import { resolveOwnerRepo, sha256 } from './paths.mjs';
 import { simpleCommands } from './shell.mjs';
 
-const MAX_ACTS = 200;
+const MAX_ACTS = 1000;
 /** Git drops the entries of a log that no branch holds after 30 days. */
 const LOG_KEPT_MS = 29 * 86_400_000;
 /** `git [options] <verb> args` → `{verb, args, known, dir}` with `-C` applied; null for any other command. */
@@ -55,14 +55,14 @@ export function defaultBranch(repo) {
   return ['main', 'master', 'trunk'].find((b) => git(repo, ['rev-parse', '-q', '--verify', `refs/heads/${b}`]) != null) ?? null;
 }
 
-const TEST = [/^(?:npm|pnpm|yarn|bun) (?:run )?(?:test|build|check|lint|typecheck|e2e|ci)\b/, /^(?:npx|pnpm exec|bunx) (?:jest|vitest|playwright|tsc|eslint)\b/, /^(?:jest|vitest|pytest|tox|ruff|mypy|phpunit|rspec|ctest|tsc|swiftlint)\b/, /^node (?:\S+ )*--test\b/, /^python3? -m (?:pytest|unittest)\b/, /^(?:uv|poetry|pipenv) run (?:\S+ )*?(?:pytest|ruff|mypy|python3? -m pytest)\b/,
+const TEST = [/^(?:npm|pnpm|yarn|bun) (?:run )?(?:test|build|check|lint|typecheck|e2e)\b|^(?:npm|pnpm|yarn|bun) run ci\b/, /^(?:npx|pnpm exec|bunx) (?:jest|vitest|playwright|tsc|eslint)\b/, /^(?:jest|vitest|pytest|tox|ruff|mypy|phpunit|rspec|ctest|tsc|swiftlint)\b/, /^node (?:\S+ )*--test\b/, /^python3? -m (?:pytest|unittest)\b/, /^(?:uv|poetry|pipenv) run (?:\S+ )*?(?:pytest|ruff|mypy|python3? -m pytest)\b/,
   /^(?:\S*\/)?(?:gradlew?|mvnw?)\b/, /^(?:cargo|go|swift|dotnet|bazel) (?:test|build|check|vet)\b/, /^make (?:\S+ )*(?:test|check|build|lint|all)\S*/, /^xcodebuild\b/, /^bundle exec (?:rspec|rake)\b/];
 
 /** The options of `gh pr` that take a value. */
 const VALUED = new Set(['-b', '--body', '-F', '--body-file', '-t', '--subject', '--color', '-e', '--exclude', '--match-head-commit', '-A', '--author-email', '--branch']);
 /** `o/r`, with the host in front when the command names one. */
 const repoName = (host, name) => (host ? `${host}/${name}` : name);
-/** `gh pr <verb> …` or a writing `gh api` call on one pull request → `{verb, pr, repo, branch}`; null for anything else. */
+/** `gh pr <verb> …` or a writing `gh api` call on one pull request → `{verb, pr, repo}`; null for anything else, also without a number. */
 function ghAct(c) {
   if (c.argv[0] !== 'gh' || has(c.argv, '--help', '-h')) return null;
   const args = [], known = []; let named = null;
@@ -76,7 +76,7 @@ function ghAct(c) {
     if (target && !known[i]) return null;
     const parts = named?.replace(/^https?:\/\//, '').split('/') ?? [], repo = url ? repoName(url[1], url[2]) : named && repoName(parts.at(-3), parts.slice(-2).join('/'));
     if (url || /^#?\d+$/.test(target ?? '')) return { verb: args[1], pr: Number(url?.[3] ?? target.replace('#', '')), repo };
-    return repo ? null : { verb: args[1], branch: target };
+    return null; // gh looks it up by the branch on GitHub, which the local one may not be
   }
   if (args[0] === 'api') {
     const path = args.find((a) => /(?:pulls|issues)\/\d+\//.test(a)), m = /^\/?repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(reviews|comments|merge|files)\b/.exec(path ?? ''); if (!m) return null;
@@ -188,11 +188,10 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     /** The branch the folder had when this command ran, not known when the text switches before and after it. */
     const checkedOut = () => {
       const before = headAt(dir, from - 1), after = headAt(dir, to); if (!before) return after;
-      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout', 'reset', 'rebase'].includes(m.verb) && !has(m.args, '--')) || (ghAct(x)?.verb === 'checkout' && x.dir === dir) ? [i] : []; });
+      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout', 'reset', 'rebase'].includes(m.verb) && !has(m.args, '--')) || (x.argv[0] === 'gh' && x.argv[2] === 'checkout' && x.dir === dir) ? [i] : []; });
       return !moves.length ? (before.branch === after?.branch ? after : null) : moves.every((i) => i < at) ? after : moves.every((i) => i > at) ? before : null;
     };
     const here = () => { const h = checkedOut(); return h?.branch && h.branch !== mainBranch() ? ownWork(h.sha, to) : null; };
-    if (gh) { act(gh.verb, gh.branch ? tip(gh.branch, to) : here()); return; }
     if (g) {
       const plain = g.args.filter((a, i) => !a.startsWith('-') && g.known[i]);
       if (g.verb === 'switch' || g.verb === 'checkout') { if (plain.length === 1 && !has(g.args, '-b', '-B', '-c', '-C', '--', '--orphan', '--detach')) act('checkout', tip(plain[0], to)); }
@@ -203,7 +202,8 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
       }
       return;
     }
-    const text = c.argv.join(' '); if (TEST.some((re) => re.test(text)) && !/^\S*(?:gradlew?|mvnw?) (?:--stop|--version|-v|tasks|clean)$/.test(text)) act('test', here());
+    const text = c.argv.join(' '); if (has(c.argv, '--version', '-V', '-version') || /\btsc -v$/.test(text)) return;
+    if (TEST.some((re) => re.test(text)) && !/^\S*(?:gradlew?|mvnw?) (?:--stop|--version|-v|tasks|clean)$/.test(text)) act('test', here());
   }
 
   function replacements() {

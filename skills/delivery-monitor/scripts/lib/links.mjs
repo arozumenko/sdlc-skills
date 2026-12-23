@@ -25,7 +25,7 @@ export function factoryOf(repo, host, role, ranIn = null) {
       if (typeof installed?.factory === 'string' && !claims.some((c) => c.factory === installed.factory)) claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
     }
     const own = readJson(profilePath(owner)).factories;
-    for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role)) claims.push({ factory: f.name, factory_version: f.version ?? null });
+    for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role) && !claims.some((c) => c.factory === f.name)) claims.push({ factory: f.name, factory_version: f.version ?? null });
   }
   return claims.length === 1 && !unread ? claims[0] : { factory: null, factory_version: null, ...(claims.length || unread ? { disputed: true } : {}) };
 }
@@ -65,7 +65,7 @@ export const storedLinks = (repo) => together(readLines(repo).lines);
 
 /** Appends what a stop of `rec.step` proved. Returns false, and writes nothing, when the file already says all of it. */
 export function appendLinks(repo, rec, { now = Date.now(), dryRun = false, stored = null } = {}) {
-  const says = (had) => had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); });
+  const says = (had) => had && !(had.factory == null && !had.disputed && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); });
   if (dryRun || stored) { if (says((stored ?? storedLinks(repo)).get(rec.step))) return false; if (dryRun) return true; }
   const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = JSON.stringify(recordOf(rec, now));
   // A lock of its own: reading the links must not keep a parallel agent from recording its step.
