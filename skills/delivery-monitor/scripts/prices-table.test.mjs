@@ -1,5 +1,5 @@
 // The shipped price table against the multipliers Anthropic publishes
-// (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-23):
+// (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-23; the 5.6 models 2026-12-23):
 // a 5-minute cache write is 1.25x the input price; a cache read is 0.1x the
 // input price, except 0.025x on Fable 5.2 and 5.1 and 0.05x on Opus and
 // Sonnet 5.6 and 5.5. The gpt-* rows (Codex runs, from the octoshell tokenomics table) follow the same rules: cache read 0.05x input on
