@@ -3,8 +3,32 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.11`, tagged `v0.3.11`.
+The version in `package.json` and the plugin manifests is `0.3.12`, tagged `v0.3.12`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
+
+## 0.3.12 - 2026-12-23
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.12 init …`.
+
+### Changes that need attention when you update
+
+- `delivery-monitor`: cost warnings are on by default in Claude Code. The user sees them at the end of a turn as `Stop says: Cost warning
+  from the delivery monitor`. "Stop" is Claude Code's name for the end of a turn; the warning does not stop work. `"stepBudget": "off"` in
+  the profile silences them.
+- `delivery-monitor`: work on Opus 5.6 and Sonnet 5.6 counted as USD 0. It now has a price, also in reports about past work, so a planned
+  task on these models can reach its warning or its stop.
+
+### Added
+
+- `delivery-monitor`: one warning when an agent run, a main session or a planned task passes its limit. The limits are `budgetDefaultUsd` (10)
+  for an agent run, `budgetSessionUsd` (250) for a main session on one plan, and the planned range for a task. The agent, the main
+  session and the user are each told once. The refusal of a task far over its range stays as it was.
+- `delivery-monitor`: a plan accepts any factory the project has installed or named in its profile, and records and budgets its agents. Before,
+  it accepted five fixed names and left out the agents of `product-management` and `security-testing`. Existing plans change only when
+  someone runs `plan roster`. 0.3.11 can share such a plan and keeps the agents it knows.
+- `delivery-monitor`: `status`, `doctor` and the plan commands say when an agent is claimed by two factories or an install record cannot be
+  read, and `plan roster` names the agents it removes. `WARN ROSTER-UNMAPPED` is gone.
+- `delivery-monitor`: prices of `claude-opus-5-6` and `claude-sonnet-5-6`.
 
 ## 0.3.11 - 2026-12-23
 
