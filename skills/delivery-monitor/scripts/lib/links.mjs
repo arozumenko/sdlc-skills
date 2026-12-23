@@ -14,9 +14,9 @@ export function linksOn(repo) {
   try { return JSON.parse(readFileSync(file, 'utf8'))?.captureBranch !== false; } catch (e) { throw cliError('USAGE', `cannot read profile.json (${e.message})`); }
 }
 
-/** The factory `role` belongs to on `host` (null: on any host): the one the installer recorded, or one the project names in its profile. Null when
- * none claims it, and also `disputed` when more than one does or an install record cannot be read. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
-export function factoryOf(repo, host, role, ranIn = null) {
+/** Who claims `role` on `host` (null: on any host): the factory the installer recorded, and those the project names in its profile. `unread`: an
+ * install record cannot be read. `ranIn`: the checkout the agent ran in, which may have an install of its own. */
+export function claimsOf(repo, host, role, ranIn = null) {
   const owner = resolveOwnerRepo(repo), claims = []; let unread = false;
   if (role) {
     for (const root of new Set([ranIn, owner].filter(Boolean))) {
@@ -30,6 +30,11 @@ export function factoryOf(repo, host, role, ranIn = null) {
     const own = readJson(profilePath(owner)).factories;
     for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role) && !claims.some((c) => c.factory === f.name)) claims.push({ factory: f.name, factory_version: f.version ?? null });
   }
+  return { claims, unread };
+}
+/** The one factory that claims `role`. Null when none does, and also `disputed` when more than one does or an install record cannot be read. */
+export function factoryOf(repo, host, role, ranIn = null) {
+  const { claims, unread } = claimsOf(repo, host, role, ranIn);
   return claims.length === 1 && !unread ? claims[0] : { factory: null, factory_version: null, ...(claims.length || unread ? { disputed: true } : {}) };
 }
 

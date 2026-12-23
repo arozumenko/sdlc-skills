@@ -47,7 +47,7 @@ test('the record of another host, a disputed role and an agent with no file do n
   profile(repo, [{ name: 'c', owner: 'T', roles: ['builder', 'ghost'] }]);
   const a = planParticipants(repo, ['a']);
   assert.deepEqual(a.added, { factories: ['a'], roles: {} });
-  assert.deepEqual(rosterNews(repo)(a).disputed, ['builder']);
+  assert.deepEqual(rosterNews(repo)(a).disputed, [{ role: 'builder', claims: ['a', 'c'] }]);
   assert.deepEqual(planParticipants(repo, ['b']).added.roles, { reviewer: 'b' });
   assert.deepEqual(planParticipants(repo, ['c']).added.roles, {});
 });
@@ -91,4 +91,18 @@ test('news: agents installed since, and a project factory an older monitor dropp
   const left = planParticipants(repo, ['feature-development']), e3 = versionFactories(left, run.versions); assert.deepEqual(e3, { added_factories: [] });
   assert.deepEqual(rosterNews(repo)({ ...left, versions: [e1, e3] }).factories, []);
   assert.deepEqual(versionFactories(left, [{}]), {}, 'a plan that never had one is saved exactly as before');
+});
+test('an agent a plan of shipped factories loses to a dispute is named; a dispute between others is not', (t) => {
+  const repo = project(t); agents(repo, ['js-dev', 'builder']); lock(repo, { claude: { builder: from('feature-development') } });
+  const run = planParticipants(repo, ['feature-development']); assert.ok(planAgents(run).has('builder'));
+  profile(repo, [{ name: 'ops', owner: 'T', roles: ['builder'] }]);
+  const after = planParticipants(repo, ['feature-development']); assert.ok(!planAgents(after).has('builder'));
+  for (const r of [run, after]) assert.deepEqual(rosterNews(repo)(r).disputed, [{ role: 'builder', claims: ['feature-development', 'ops'] }]);
+  assert.deepEqual(rosterNews(repo)(planParticipants(repo, ['manual-qa'])).disputed, []);
+});
+test('a plan of only a project factory whose `added` is lost or damaged is repaired from its versions', (t) => {
+  const repo = project(t); agents(repo, ['etl-dev']); profile(repo, [{ name: 'data-team', owner: 'T', roles: ['etl-dev'] }]);
+  const run = planParticipants(repo, ['data-team']), versions = [versionFactories(run, [])];
+  for (const added of [undefined, 'x']) { const broken = { roster: run.roster, added, versions }; assert.equal(planAgents(broken), null); assert.deepEqual(planFactories(broken, { recover: true }), ['data-team']); }
+  const turned = Object.fromEntries(Object.entries(run.roster).reverse()); assert.ok(planAgents({ ...run, roster: turned }), 'the order of the fields does not matter');
 });

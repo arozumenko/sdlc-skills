@@ -305,7 +305,7 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   // An explicit --repo wins over cwd and CLAUDE_PROJECT_DIR, and must name the root it means.
   const explicit = val('--repo'); const problem = explicit != null && explicitRepoProblem(explicit);
   if (problem) { process.stderr.write(`USAGE(${problem})\n`); return 2; }
-  repo = resolveOwnerRepo(explicit ?? repo);
+  const checkout = gitq(explicit ?? repo, ['rev-parse', '--show-toplevel']) ?? explicit ?? repo; repo = resolveOwnerRepo(explicit ?? repo);
   const host = val('--host') ?? 'claude'; if (host !== 'claude') { process.stderr.write(`UNSUPPORTED-HOST(${host})\n`); return 2; }
   // The package's own copy wires the copy it installed; the caller names that place, because neither copy can infer it.
   const named = val('--skill-dir');
@@ -313,7 +313,7 @@ export function main(argv = process.argv.slice(2), repo = process.env.CLAUDE_PRO
   const rel = named != null ? posix(named) : hookRel(repo);
   // Review fix (spec §6.5/D21): doctor always exits 0 — `ok` is informational only, printed as the
   // final `doctor: ok`/`doctor: attention` line (doctorReport), never mapped to a nonzero exit.
-  if (has('--doctor')) { const d = doctorReport(repo, rel ?? posix(relative(repo, skillRootOf())), { env: process.env }); for (const l of d.lines) console.log(l); return 0; }
+  if (has('--doctor')) { const d = doctorReport(repo, rel ?? posix(relative(repo, skillRootOf())), { env: process.env, checkout }); for (const l of d.lines) console.log(l); return 0; }
   const remove = has('--remove'), records = val('--records');
   if (records != null) {
     if (!RECORD_MODES.includes(records)) { process.stderr.write(`USAGE(--records takes ${RECORD_MODES.join(' or ')})\n`); return 2; }

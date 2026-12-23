@@ -4,9 +4,9 @@
 // older monitor that shares the plan keeps what it has. `added` holds what 0.3.11 does not know and ignores:
 //   { factories: [name], roles: { role: factory } }
 // Both are fixed when the plan is registered or refreshed. The hooks read only these, never the installation.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { factoryOf } from './links.mjs';
+import { claimsOf } from './links.mjs';
 import { cliError, profilePath, resolveOwnerRepo } from './paths.mjs';
 import { emptyRoster, FACTORIES, installedAgents, makeRoster, rolesOf, UNMAPPED_ROLES, validRoster } from './roster.mjs';
 
@@ -30,13 +30,14 @@ export function knownFactories(repo, { checkout = repo } = {}) {
   return [...FACTORIES, ...ownNames(names.filter(isName))];
 }
 
-/** `(role) → {factory, disputed}` for the Claude agents of the project: only Claude has the hooks that use a roster. The shipped
- * list answers only for a role with no record. One reader serves many plans, so each role is looked up once. */
+/** `Map(role → {factories, disputed, claims, unread})` of the project's Claude agents: only Claude has the hooks that use a roster.
+ * `factories`: whose agent it is. The shipped list answers only for a role with no record. */
 function claudeAgents(repo, checkout) {
   const found = new Map();
   for (const role of sorted([...installedAgents(repo, ['.claude']), ...installedAgents(checkout, ['.claude'])])) {
-    const { factory, disputed = false } = factoryOf(repo, 'claude', role, checkout);
-    found.set(role, { factory, disputed, shipped: factory == null && !disputed ? Object.keys(UNMAPPED_ROLES).filter((f) => UNMAPPED_ROLES[f].includes(role)) : [] });
+    const { claims, unread } = claimsOf(repo, 'claude', role, checkout), names = claims.map((c) => c.factory).sort();
+    const disputed = unread || names.length > 1, shipped = Object.keys(UNMAPPED_ROLES).filter((f) => UNMAPPED_ROLES[f].includes(role));
+    found.set(role, { factories: disputed ? [] : names.length ? names : shipped, disputed, claims: names, unread });
   }
   return found;
 }
@@ -48,7 +49,7 @@ function participants(repo, factories, { agents, known }) {
   const roles = {};
   for (const [role, from] of agents) {
     if (roster.agents.includes(role)) continue;
-    const factory = [from.factory, ...from.shipped].find((f) => names.includes(f));
+    const factory = from.factories.find((f) => names.includes(f));
     if (factory) roles[role] = factory;
   }
   const added = { factories: ownNames(names), roles };
@@ -72,15 +73,15 @@ function addedOf({ added, roster }) {
 /** The agents a plan admits, or null when its roster is not valid. */
 export function planAgents(run) {
   const added = addedOf(run) ?? NONE, { roster } = run;
-  const onlyOwn = added.factories.length > 0 && JSON.stringify(roster) === JSON.stringify(emptyRoster());
+  const onlyOwn = added.factories.length > 0 && Object.entries(emptyRoster()).every(([k, v]) => JSON.stringify(roster?.[k]) === JSON.stringify(v));
   return onlyOwn || validRoster(roster) ? new Set([...roster.agents, ...Object.keys(added.roles)]) : null;
 }
 
-/** Factories of the project that an older monitor dropped: it rebuilds a plan at the next version without `added`, and its entry
- * in `versions` has no `added_factories`. Shipped factories are not looked for, because it can change those itself. */
+/** Factories of the project that the plan had and `added` no longer names. An older monitor drops them: it rebuilds a plan at the
+ * next version without `added`, and its entry in `versions` has no `added_factories`, so the last entry that has them counts.
+ * Shipped factories are not looked for, because it can change those itself. */
 function droppedFactories(run) {
   const versions = Array.isArray(run.versions) ? run.versions : [];
-  if (versions.at(-1)?.added_factories) return [];
   const last = versions.findLast((v) => Array.isArray(v?.added_factories))?.added_factories ?? [];
   return last.filter((f) => isName(f) && !(addedOf(run) ?? NONE).factories.includes(f));
 }
@@ -100,26 +101,30 @@ export function versionFactories(plan, earlier) {
   return names.length || earlier.some((v) => v?.added_factories?.length) ? { added_factories: names } : {};
 }
 
-/** `(run) → {agents, factories, disputed, damaged}`: what a refresh of the plan would add, and what needs a person. */
+/** `(run) → {agents, factories, disputed, damaged}`: what a refresh of the plan would add, and what needs a person. `disputed`:
+ * agents that a factory of the plan claims, or may claim, and that a refresh leaves out. */
 export function rosterNews(repo, { checkout = repo } = {}) {
   const agents = claudeAgents(repo, checkout), known = knownFactories(repo, { checkout });
-  const disputed = [...agents].filter(([, from]) => from.disputed).map(([role]) => role);
   return (run) => {
     const admitted = planAgents(run) ?? new Set(), factories = planFactories(run, { recover: true });
     const now = planAgents(participants(repo, factories, { agents, known: [...known, ...factories] })) ?? new Set();
     return {
       agents: [...now].filter((a) => !admitted.has(a)).sort(), factories: droppedFactories(run),
-      disputed: factories.some((f) => !rolesOf(f).length) ? disputed.filter((a) => !now.has(a)) : [], damaged: addedOf(run) === null,
+      disputed: [...agents].filter(([role, a]) => a.disputed && !now.has(role) && (a.claims.some((f) => factories.includes(f)) || (a.unread && (admitted.has(role) || ownNames(factories).length > 0))))
+        .map(([role, { claims }]) => ({ role, claims })),
+      damaged: addedOf(run) === null,
     };
   };
 }
+/** `builder (claimed by a, b)`; with no claim that can be read, the install record is the trouble. */
+export const disputedText = (disputed) => disputed.map(({ role, claims }) => `${role} (${claims.length > 1 ? `claimed by ${claims.join(', ')}` : 'an install record cannot be read'})`).join(', ');
 /** One line about a plan for `status` and `doctor`, or null when a refresh would change nothing. */
 export function rosterNewsText(run, news) {
   const said = [];
   if (news.damaged) said.push('has a damaged `added` field, so only its roster counts');
-  if (news.factories.length) said.push(`lost the factory ${news.factories.join(', ')} when an older version saved it`);
+  if (news.factories.length) said.push(`lost the factory ${news.factories.join(', ')} (saved by an older version, or edited)`);
   if (news.agents.length) said.push(`does not admit ${news.agents.join(', ')}: no work of these agents is recorded on it`);
   const act = said.length ? ` Run \`plan roster --plan ${run.run}\`` : '';
-  if (news.disputed.length) said.push(`leaves out ${news.disputed.join(', ')}: more than one factory claims it, or the install record cannot be read`);
+  if (news.disputed.length) said.push(`has disputed agents: ${disputedText(news.disputed)}. A refresh leaves them out`);
   return said.length ? `${run.run} ${said.join(', and ')}.${act}` : null;
 }

@@ -938,7 +938,7 @@ test('a factory of the project as the second factory: registered before its agen
   // 0.3.11 at the next version: no `added`, no `added_factories`, and it changed the shipped factories.
   assert.equal(register(3, 'feature-development,manual-qa').stderr, ''); const old = saved(); assert.deepEqual(old.versions.at(-1).added_factories, []); assert.doesNotMatch(run(repo, ['status']).stdout, /ROSTER/, 'left out on purpose');
   delete old.versions.at(-1).added_factories; writeFileSync(file, JSON.stringify(old));
-  assert.match(run(repo, ['status']).stdout, /^ROSTER sec\/run-1 lost the factory data-team when an older version saved it, and does not admit etl-dev:/m);
+  assert.match(run(repo, ['status']).stdout, /^ROSTER sec\/run-1 lost the factory data-team \(saved by an older version, or edited\), and does not admit etl-dev:/m);
   assert.equal(run(repo, ['plan', 'roster', '--plan', 'sec/run-1']).stdout, 'PLAN sec/run-1 roster=etl-dev,js-dev,qa-auditor\n');
   assert.deepEqual([saved().roster.factories, saved().added], [['feature-development', 'manual-qa'], { factories: ['data-team'], roles: { 'etl-dev': 'data-team' } }]);
   assert.doesNotMatch(run(repo, ['status']).stdout, /ROSTER/);
@@ -973,6 +973,20 @@ test('plan register: two factories, one without an agent, and a name nobody know
   const unknown = register('feature-development,ops'); assert.equal(unknown.status, 2); assert.match(unknown.stderr, /^USAGE\(unknown participating factory\)/);
 });
 
+test('plan register: a disputed agent is called disputed, not missing', () => {
+  const repo = initRepo(); installAgent(repo, 'builder'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
+  mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['builder'] }, { name: 'ops', owner: 'T', roles: ['builder'] }] }));
+  const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, 'WARN ROSTER-DISPUTED: builder (claimed by data-team, ops) is left out of the plan: its work is not recorded on it. Give it to one factory in the install record or the profile, then run `plan roster --plan sec/run-1`.\n');
+});
+test('both doctor commands see an install that only the worktree has', () => {
+  const repo = initRepo(); git(repo, 'commit', '-q', '--allow-empty', '-m', 'x'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
+  mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['etl-dev'] }] }));
+  assert.equal(run(repo, ['plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z']).code, 0);
+  const tree = join(repo, 'wt'); git(repo, 'worktree', 'add', '-q', tree); installAgent(tree, 'etl-dev');
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: '' }; delete env.CLAUDE_PROJECT_DIR;
+  for (const [file, args] of [['delivery.mjs', ['doctor']], ['install-hooks.mjs', ['--doctor']]]) assert.match(execFileSync('node', [join(CLI, '..', file), ...args], { cwd: tree, encoding: 'utf8', env }), /^roster: sec\/run-1 does not admit etl-dev/m, file);
+});
 test('profile set takes a project factory, as the documentation says', () => {
   const repo = mkdtempSync(join(tmpdir(), 'dm-profile-')); execFileSync('git', ['init', '-q', repo]);
   const set = (factories) => { writeFileSync(join(repo, 'p.json'), JSON.stringify({ factories })); return spawnSync('node', [CLI, 'profile', 'set', '--from', 'p.json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: repo } }); };

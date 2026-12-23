@@ -14,7 +14,7 @@ import { importTasksMarkdown } from './lib/plan-markdown.mjs';
 import { commitTime, firstCommitContaining, git, relPath } from './lib/git.mjs';
 import { deriveGitObservations } from './lib/git-backfill.mjs';
 import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill.mjs';
-import { factoriesWithoutAgents, knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText, versionFactories } from './lib/plan-agents.mjs';
+import { disputedText, factoriesWithoutAgents, knownFactories, planAgents, planFactories, planParticipants, rosterNews, rosterNewsText, versionFactories } from './lib/plan-agents.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE } from './lib/steps.mjs';
 import { traceReport } from './lib/trace.mjs';
@@ -262,7 +262,8 @@ function cmdPlanRegister(repo, f, io, now) {
   if (calib || fill.kept) out(io, `CALIBRATED filled=${fill.filled} kept=${fill.kept} planner=${fill.planner} no-cell=${fill.no_cell} samples=${calib?.cal.samples ?? 0} (${calib ? `${CALIBRATION_FILE} ${calib.sha256.slice(0, 12)}` : 'no calibration table'})`);
   if (conflicts) throw cliError('ID-CONFLICT', `${conflicts} registration observation(s) conflict with existing records`);
   // The hooks skip an agent that no plan admits, and stay silent about it.
-  const without = factoriesWithoutAgents(rec);
+  const { disputed } = rosterNews(repo, { checkout })(rec), without = factoriesWithoutAgents(rec).filter((f) => !disputed.some((d) => d.claims.includes(f)));
+  if (disputed.length) io.stderr.write(`WARN ROSTER-DISPUTED: ${disputedText(disputed)} ${disputed.length === 1 ? 'is left out of the plan: its work is' : 'are left out of the plan: their work is'} not recorded on it. Give ${disputed.length === 1 ? 'it' : 'each'} to one factory in the install record or the profile, then run \`plan roster --plan ${runId}\`.\n`);
   if (without.length) io.stderr.write(`WARN ROSTER-EMPTY: no agent of ${without.join(', ')} is installed in this project. The plan is registered; the dispatch hook records ${planAgents(rec).size ? 'none of its dispatches' : 'no dispatch'} and the budget guard checks none until agents are installed and \`plan roster\` is run again.\n`);
   bindCaller(repo, runId, f, io, now, 'register');
   return 0;
