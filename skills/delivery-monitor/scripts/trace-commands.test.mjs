@@ -195,3 +195,18 @@ test('one id for two changes keeps the role and factory of each; the same id and
   await link('1', 'dev', 'team1'); assert.equal((await link('2', 'rev', 'team2')).code, 0); assert.deepEqual((await p.trace()).factories.map((f) => [f.factory, f.wrote]), [['team1', 1], ['team2', 1]]);
   const r = await link('1', 'rev', 'team2'); assert.equal(r.code, 2); assert.match(r.err, /already declared by dev \(team1\)/); assert.equal(p.lines().length, 2);
 });
+test('a stop without a transcript before the first recording is counted, and the period starts there', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); diagnose(p, ['stop-without-transcript', '2026-01-02T00:00:00Z', 'gone']);
+  const j = await p.trace(); assert.deepEqual([j.gaps.stops_without_record, j.period.since.slice(0, 10)], [1, '2026-01-02']); assert.equal((await p.trace('--until', '2026-01-03')).gaps.stops_without_record, 1);
+});
+test('GitHub that fails halfway has still said where the default branch is: a checkout behind it gives no data', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('git commit -q --allow-empty -m "straight one"')); p.pr(1, ['1'.repeat(40)]); await p.collect();
+  const half = (c, a) => { if (a[0] === 'api' && !/defaultBranchRef/.test(a.at(-1))) throw new Error('timed out'); return p.gh(c, a); }, read = async () => JSON.parse((await p.cli(['report', '--trace', '--json'], half)).out);
+  const same = await read(); assert.deepEqual([same.source.kind, same.totals.direct_commits], ['commits', 1]);
+  p.tip.sha = 'f'.repeat(40); const j = await read(); assert.deepEqual([j.source.kind, j.totals, j.changes], ['no data', null, null]); assert.match(j.source.reason, /timed out.*behind GitHub/);
+});
+test('one id declared for a branch and later for its pull request is one link, with the stronger kind', async (t) => {
+  const p = project(t); p.git('switch', '-q', '-c', 'x'); p.git('commit', '-q', '--allow-empty', '-m', 'some work'); const sha = p.git('rev-parse', 'HEAD'); p.git('switch', '-q', 'main'); p.pr(1, [sha]);
+  const link = async (...a) => assert.equal((await p.cli(['link', '--id', 'run', '--role', 'dev', '--factory', 'team', ...a])).code, 0); await link('--branch', 'x', '--kind', 'took part'); await link('--pr', '1', '--kind', 'wrote');
+  const j = await p.trace(), c = j.changes.find((x) => x.number === 1); assert.deepEqual([c.links.length, c.links[0].kind, c.links[0].evidence.length, c.group, j.groups['factory wrote it'].declared_links, j.gaps.declared_without_change], [1, 'wrote', 2, 'factory wrote it', 1, 0]);
+});

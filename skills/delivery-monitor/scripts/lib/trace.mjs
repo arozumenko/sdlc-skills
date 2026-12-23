@@ -39,7 +39,7 @@ function workerOf(step, who) {
 /** `since` and `until` choose the changes by when they reached the default branch, and the steps by their start. Without `since`: from the oldest record of any kind. */
 export function traceReport(repo, { since = null, until = null, exec, env = process.env, now = Date.now() } = {}) {
   const asked = checkedPeriod(since, until), hi = asked.until ? Date.parse(asked.until) : Infinity, profile = readProfile(repo), on = linksOn(repo);
-  const measured = periodSteps(repo, asked), told = readDiagnosticRecords(repo).filter((d) => TOLD.has(d.kind)), began = [...told.filter((d) => d.kind !== 'stop-without-transcript').map((d) => Date.parse(d.at)), ...measured.steps.map((s) => Date.parse(s.started_at)), ...[...readLinks(repo).steps.values()].flatMap((s) => [Date.parse(s.at), ...s.evidence.map((e) => e.at)])].reduce((a, b) => (b < a && b < hi ? b : a), Infinity);
+  const measured = periodSteps(repo, asked), told = readDiagnosticRecords(repo).filter((d) => TOLD.has(d.kind)), began = [...told.map((d) => Date.parse(d.at)), ...measured.steps.map((s) => Date.parse(s.started_at)), ...[...readLinks(repo).steps.values()].flatMap((s) => [Date.parse(s.at), ...s.evidence.map((e) => e.at)])].reduce((a, b) => (b < a && b < hi ? b : a), Infinity);
   if (asked.since == null && asked.until != null && began === Infinity) throw cliError('USAGE', `nothing is recorded before ${asked.until}; give --since to see the changes of that time`);
   const period = { since: asked.since ?? (began < Infinity ? new Date(began).toISOString() : null), until: asked.until }, work = linkedWork(repo, { ...period, exec, partly: true });
   if (asked.since == null) period.since = work.from; // earlier when a declared change is older than every record

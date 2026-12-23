@@ -1,5 +1,5 @@
 // STDLIB ONLY. `links --list`: every change with the steps that worked on it and what proves each link.
-import { branchRef, directCommits, historyGap, linkSteps, localDefaultBranch, readPullRequests } from './changes.mjs';
+import { RANK, branchRef, directCommits, historyGap, linkSteps, localDefaultBranch, readPullRequests } from './changes.mjs';
 import { readLinks } from './links.mjs';
 import { shippedFactory } from './roster.mjs';
 
@@ -8,6 +8,16 @@ const isMain = (s) => s.role == null && /:main\.[^:]*$/.test(s.step);
 export function whoDid(s) {
   const known = s.factory != null, factory = known ? s.factory : s.disputed || s.capture === 'declared' ? null : shippedFactory(s.role);
   return { role: s.role, main_session: isMain(s), factory, factory_version: s.factory_version ?? null, inferred: !known && factory != null, ...(s.disputed && !known ? { disputed: true } : {}) };
+}
+/** One id may name the same change twice, as a branch and later as its pull request: one link, of the stronger kind. Another role or factory stays a link of its own. */
+function joinDeclared(links) {
+  const seen = new Map();
+  return links.filter((l) => {
+    if (!l.step.startsWith('declared:')) return true;
+    const key = JSON.stringify([l.step.slice(0, l.step.lastIndexOf('#')), l.role, l.factory]), same = seen.get(l.change) ?? new Map(), had = same.get(key); seen.set(l.change, same);
+    if (!had) { same.set(key, l); return true; }
+    had.evidence = [...had.evidence, ...l.evidence]; had.shared ||= l.shared; if (RANK[l.kind] > RANK[had.kind]) had.kind = l.kind; return false;
+  });
 }
 /** Every change since the first recorded work (or `since`, when earlier) and every link. `source`: `pull requests`, or, when `partly` allows it
  * and they cannot be read, `commits`, or `no data` (with `reason`) when a list may be cut short or the default branch is not known. Its
@@ -24,15 +34,16 @@ export function linkedWork(repo, { since = null, until = null, exec, partly = fa
     if (oldest < Date.parse(from)) read(out.from = new Date(oldest).toISOString());
   } catch (e) {
     if (!partly || !e.exit) throw e;
-    out.prs = [];
-    const branch = localDefaultBranch(repo); if (e.incomplete || !branch) return { ...out, source: { kind: 'no data', reason: `${e.message}${branch ? '' : '; and git does not say which branch is the default one'}` } };
+    Object.assign(out, e.known, { prs: [] });
+    const branch = out.defaultBranch ?? localDefaultBranch(repo); if (e.incomplete || !branch) return { ...out, source: { kind: 'no data', reason: `${e.message}${branch ? '' : '; and git does not say which branch is the default one'}` } };
     out.source = { kind: 'commits', reason: e.message }; out.defaultBranch = branch;
   }
   const gap = historyGap(repo, out.defaultBranch, { since: out.from, tip: out.tip });
-  if (gap.reason && partly && out.source.kind === 'commits') return { ...out, source: { kind: 'no data', reason: `${out.source.reason}; and ${gap.reason}` } };
-  if (gap.reason) out.source.direct_reason = gap.reason; else if (gap.until && !(until && Date.parse(until) <= Date.parse(gap.until))) out.source.direct_reason = `this checkout is behind GitHub, known only up to ${gap.until}; git fetch reads the rest`;
+  const lacks = gap.reason ?? (gap.until && !(until && Date.parse(until) <= Date.parse(gap.until)) ? `this checkout is behind GitHub, known only up to ${gap.until}; git fetch reads the rest` : null);
+  if (lacks && out.source.kind === 'commits') return { ...out, source: { kind: 'no data', reason: `${out.source.reason}; and ${lacks}` } };
+  if (lacks) out.source.direct_reason = lacks;
   out.direct = directCommits(repo, out.defaultBranch, out.prs, { since: out.from });
-  out.links = linkSteps(steps, out).map((l) => ({ ...l, ...whoDid(steps.get(l.step)) }));
+  out.links = joinDeclared(linkSteps(steps, out).map((l) => ({ ...l, ...whoDid(steps.get(l.step)) })));
   return out;
 }
 export const whenOf = (c) => Date.parse(c.ended ?? c.created) || c.at || 0;

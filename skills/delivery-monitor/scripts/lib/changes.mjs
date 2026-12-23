@@ -11,8 +11,11 @@ const ms = (x) => (x ? Date.parse(x) : NaN);
 /** `{repository, host, defaultBranch, tip, prs}` from gh (`tip`: the commit the default branch is at there): pull requests merged or closed since `since`, and all open ones, each with every
  * commit. `also`: numbers to read whenever they were merged. A full list is read again in slices of days. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
 export function readPullRequests(repo, { exec = ghExec, since = null, now = Date.now(), also = [] } = {}) {
-  const gh = (...args) => { try { return JSON.parse(exec('gh', args, repo)); } catch (e) { throw cliError('USAGE', `gh ${args.slice(0, 2).join(' ')} failed (${String(e.stderr || e.message).trim().split('\n')[0]})`); } };
+  let known = null; // what GitHub has already said, for the caller when a later call fails
+  const gh = (...args) => { try { return JSON.parse(exec('gh', args, repo)); } catch (e) { throw Object.assign(cliError('USAGE', `gh ${args.slice(0, 2).join(' ')} failed (${String(e.stderr || e.message).trim().split('\n')[0]})`), { known }); } };
   const about = gh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef,url'), [owner, name] = about.nameWithOwner.split('/'), DAY = 86_400_000, day = (at) => new Date(at).toISOString().slice(0, 10);
+  const ask = (body) => gh('api', 'graphql', '-f', `query=query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${body}}}`).data.repository;
+  known = { repository: about.nameWithOwner, host: about.url ? new URL(about.url).host : null, defaultBranch: about.defaultBranchRef.name, tip: ask('defaultBranchRef{target{oid}}').defaultBranchRef?.target?.oid ?? null };
   const read = (state, from, to) => {
     const list = gh('pr', 'list', '--state', state, '--limit', String(LIMIT), '--json', FIELDS, ...(from == null ? [] : ['--search', `${state}:${day(from)}..${day(to)}`]));
     if (list.length < LIMIT) return list;
@@ -26,15 +29,13 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
   for (const n of new Set(also)) if (!found.some((p) => p.number === n)) { try { found.push(gh('pr', 'view', String(n), '--json', FIELDS)); } catch { /* no such pull request: the reader shows what names it */ } }
   const prs = [...new Map(found.map((p) => [p.number, { number: p.number, title: p.title, head: p.headRefName, base: p.baseRefName, state: p.state, created: p.createdAt, ended: p.mergedAt ?? p.closedAt ?? null, mergeSha: p.mergeCommit?.oid ?? null, commits: [] }])).values()];
   const fields = (after) => `commits(first:100${after ? `,after:"${after}"` : ''}){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid authoredDate message}}}`;
-  const ask = (body) => gh('api', 'graphql', '-f', `query=query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${body}}}`).data.repository;
-  const tip = ask('defaultBranchRef{target{oid}}').defaultBranchRef?.target?.oid ?? null;
   for (let i = 0; i < prs.length; i += BATCH) {
     const part = prs.slice(i, i + BATCH), got = ask(part.map((p) => `p${p.number}:pullRequest(number:${p.number}){${fields()}}`).join(' '));
     for (const p of part) for (let page = got[`p${p.number}`].commits; page; page = page.pageInfo?.hasNextPage ? ask(`p:pullRequest(number:${p.number}){${fields(page.pageInfo.endCursor)}}`).p.commits : null) {
       p.commits.push(...page.nodes.map(({ commit: c }) => ({ sha: c.oid, at: ms(c.authoredDate), subject: c.message.split('\n')[0] })));
     }
   }
-  return { repository: about.nameWithOwner, host: about.url ? new URL(about.url).host : null, defaultBranch: about.defaultBranchRef.name, tip, prs };
+  return { ...known, prs };
 }
 
 /** Where the history of `branch` is read: the copy of the remote's when there is one. Null without the branch. */
@@ -71,7 +72,7 @@ export function directCommits(repo, branch, prs, { since = null, until = null } 
   return log.filter((c) => !taken.has(c.sha) && !(since && c.at < ms(since)) && !(until && c.at >= ms(until))).reverse().map(({ sha, parents, at, authored, subject }) => ({ sha, at, authored, subject, shas: parents.length > 1 ? (git(repo, ['rev-list', sha, `^${parents[0]}`]) ?? sha).split('\n') : [sha] }));
 }
 
-const RANK = { wrote: 3, 'took part': 2, unclear: 1 };
+export const RANK = { wrote: 3, 'took part': 2, unclear: 1 };
 /** `[{step, change, kind, shared, evidence}]`: the strongest kind for each step and change, with what proves it. `change` is a pull
  * request or a direct commit of `changes` (`{repository, defaultBranch, prs, direct}`). `shared`: the step wrote more than one
  * change that reached the default branch, so its cost is not one change's. */
