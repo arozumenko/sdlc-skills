@@ -17,7 +17,8 @@ import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill
 import { makeRoster, unmappedFactories } from './lib/roster.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE } from './lib/steps.mjs';
-import { renderTrace, traceReport } from './lib/trace.mjs';
+import { traceReport } from './lib/trace.mjs';
+import { renderTrace } from './lib/trace-text.mjs';
 import { declareLink } from './lib/declare.mjs';
 import { episodeOf } from './lib/timeline.mjs';
 import { doctorReport, hookRel, skillRootOf } from './install-hooks.mjs';

@@ -250,7 +250,7 @@ test('return rates use the same equal-weight fallback as quantiles when weights 
 
 // Astra round 3 regressions.
 test('hook pricing uses each message\'s final usage, not its first streamed record', async () => {
-  const { parseTranscript } = await import('../../hooks/dispatch-hook.mjs');
+  const { parseTranscript } = await import('./transcript-reader.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'dm-tr-')), p = join(dir, 'agent-x.jsonl');
   const ts = (s) => `2026-11-03T10:00:${String(s).padStart(2, '0')}.000Z`;
   const a = (s, id, out, text) => ({ type: 'assistant', timestamp: ts(s), message: { id, model: 'claude-sonnet-5-5', role: 'assistant', content: text ? [{ type: 'text', text }] : [{ type: 'tool_use', id: 't' }], usage: { input_tokens: 10, output_tokens: out, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
