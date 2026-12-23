@@ -219,10 +219,20 @@ While the latest such diagnostic is at most 7 days old, `status` prints `BUDGET 
 `doctor` prints `budget check: OFF …` as a warning; otherwise both print `ok`. It clears 7 days after the last failure,
 not on repair.
 
+**Cost warnings on every step (Claude Code).** Work with no planned range has a default limit: `budgetDefaultUsd` (10) for one agent
+run, `budgetSessionUsd` (250) for one main-session segment (its work on one plan). Passing it warns once and never stops work;
+the same goes for a planned task over its range, before the guard's threshold. Told once each: the running agent, the
+orchestrating session at its next launch of an agent, and the user at the end of the session's next turn. When you get such a
+warning as the orchestrator, tell the user and take it into account; it is not a refusal. `status` prints `NOTICE` for a warning
+nobody was told, a planned task over its range with no warning on this computer, and a run that cannot be compared because a
+model has no price (then the known part counts as a minimum). Profile setting `stepBudget`: `"warn"` (default) or `"off"`; off
+silences only the warnings. The state is local (`.pending-notice-*`, `.pending-step-*`, ignored by git); `report --trace` lists
+crossed limits from the shared records, for Codex runs too. Best effort, like the guard: a failure lets the call proceed and
+writes one `notice-failed` diagnostic a session.
+
 `status` adds BUDGET lines and `report --json` adds `budget`: resolved exceeded/stopped counts per open plan, and
 lifetime coverage as dispatch counts and USD (`budgeted`, `all`, `unbudgeted`, `codex`). `status` also prints
-`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). Profile limits for steps with no plan range: `budgetDefaultUsd` (10) per sub-agent or Codex run,
-`budgetSessionUsd` (250) per main-session segment. `report --trace` compares them; nothing at runtime does (the guard refuses only on a plan task range). The project total includes ownerless
+`BUDGET guard: best effort, not a ceiling: …` with the limits above (`budget.guard` in JSON). The project total includes ownerless
 work; a plan's coverage includes work allocated or attributed to that plan. Coverage ignores report window/item filters.
 Transient per-agent cursors are `.pending-budget-*.json` (ignored by the transient patterns), replaced
 only by a rename; one that does not parse is treated as absent and the dispatch is evaluated again.

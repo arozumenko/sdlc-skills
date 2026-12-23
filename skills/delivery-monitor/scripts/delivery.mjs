@@ -5,6 +5,8 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliError, currentSession, isInputError, deliveryDir, nowIso, profilePath, sha256, resolveOwnerRepo } from './lib/paths.mjs';
 import { snapshot, writeBinding } from './lib/history.mjs';
+import { hasNotice, noticeText, openNotices, stepBudgetProblem, taskNoticeId } from './lib/notices.mjs';
+import { noticesOn } from './lib/step-notices.mjs';
 import { NONE_BOUND_BY, cliPath, planLinkProblem } from './lib/plan-link.mjs';
 import { planCheck } from './lib/plan-check.mjs';
 import { DEFECT_EVENTS, DEFECT_SEVERITIES, DEFECT_STAGES, EVENTS, appendObservation, factKey, makeObservation, readRaw, resolveObservations } from './lib/events.mjs';
@@ -26,7 +28,7 @@ import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibra
 import { loadPricesChecked, pricesAge, pricesStaleText } from './lib/cost.mjs';
 import { renderSpend, spendReport, statusSpend } from './lib/spend.mjs';
 import { attributeSpend, renderAttribution } from './lib/attribution.mjs';
-import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary } from './lib/budget.mjs';
+import { BUDGET_GUARD_NOTE, budgetCheckState, budgetSummary, canonicalBudgetItem } from './lib/budget.mjs';
 import { tombstone } from './lib/dispatches.mjs';
 import { backfillTranscripts, coverage } from './lib/transcript-backfill.mjs';
 import { backfillLinks } from './lib/links-backfill.mjs';
@@ -522,6 +524,7 @@ function validateProfile(obj, tpl) {
     const v = obj[k];
     if (['capturePrompts', 'captureRefs', 'captureBranch'].includes(k)) { if (typeof v !== 'boolean') errs.push(`profile.${k} must be boolean`); }
     else if (['budgetSoftMultiplier', 'budgetHardMultiplier', 'budgetDefaultUsd', 'budgetSessionUsd'].includes(k)) { if (!Number.isFinite(v) || v <= 0) errs.push(`profile.${k} must be a finite number > 0`); }
+    else if (k === 'stepBudget') { const bad = stepBudgetProblem(v); if (bad) errs.push(bad); }
     else if (k === 'planLink') { const bad = planLinkProblem(v); if (bad) errs.push(bad); }
     else if (k === 'zeroDurationSec') { if (!Number.isInteger(v) || v < 0) errs.push('profile.zeroDurationSec must be an integer >= 0'); }
     else if (k === 'minWholeWeeks') { if (!Number.isInteger(v) || v < 3) errs.push('profile.minWholeWeeks must be an integer >= 3'); }
@@ -601,11 +604,22 @@ function cmdStatus(repo, p, io, now) {
     const newsOf = rosterNews(repo, { checkout: checkoutOf(repo) });
     for (const r of open) { const text = rosterNewsText(r, newsOf(r)); if (text) out(io, `ROSTER ${text}`); }
   };
-  try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); rosterLines(); }
+  const noticeLines = () => {
+    let on; try { on = noticesOn(repo); } catch (e) { out(io, `NOTICE cost notices are off: ${e.message}`); return; }
+    if (!on) return;
+    for (const n of openNotices(repo, { now })) out(io, `NOTICE ${n.kind === 'unpriced' ? 'cannot be compared with its limit' : 'not shown to anyone yet'}: ${noticeText(n)}`);
+    const { active } = resolveObservations(repo);
+    for (const r of listRuns(repo).filter((x) => x.status === 'open' && (!planFlag || x.run === planFlag))) {
+      const over = new Set(active.filter((o) => o.plan === r.run && o.event === 'budget_exceeded').map((o) => canonicalBudgetItem(r, o.item_id)));
+      const silent = r.items.filter((i) => over.has(i.item_id) && !hasNotice(repo, taskNoticeId(repo, r, i))).map((i) => i.ref);
+      if (silent.length) out(io, `NOTICE ${r.run}: ${silent.join(', ')} went over the planned range; no notice was made on this computer`);
+    }
+  };
+  try { io.stdout.write(renderStatus(assemble(repo, { plans: planFlag ? [planFlag] : null, now, costs: false }))); rosterLines(); noticeLines(); }
   catch (e) {
     // Global spend remains useful before a plan or its first observation exists. Preserve the original status error.
     if (['NO-PLAN', 'NO-EVENTS'].includes(e.code)) {
-      spendLine();
+      noticeLines(); spendLine();
       try { out(io, renderBudgetCoverage(budgetSummary(repo))); }
       catch (problem) { if (!isInputError(problem)) throw problem; out(io, renderBudgetCoverage({ unavailable: problem.message })); }
       out(io, `BUDGET check: ${budgetCheckText(budgetCheckState(repo, { now }))}`);

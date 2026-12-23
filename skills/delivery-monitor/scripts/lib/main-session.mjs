@@ -4,7 +4,7 @@ import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rena
 import { join } from 'node:path';
 import { deliveryDir, retryBusy, sha256 } from './paths.mjs';
 import { sessionRun } from './plan.mjs';
-import { ingestDispatch, snapshotFromTranscript } from './dispatches.mjs';
+import { ingestDispatch, readDispatches, reduce, snapshotFromTranscript } from './dispatches.mjs';
 import { ShellRuns } from './shell-runs.mjs';
 import { usageRecord } from './transcript-usage.mjs';
 
@@ -86,6 +86,18 @@ export function readMainDelta(path, cursor = {}) {
  * delta (only messages read now; `reduce` unions message ids per key and joins intervals), with no refs, so attribution never
  * gives it a task. The cursor advances only after the snapshot is stored, so a failed write is read again at the next Stop. A
  * busy lock (a parallel Stop or hook) is retried a few times first (`lockRetry`, see `retryBusy`). */
+/** The usage of a segment so far, kept in the cursor file so that a turn need not read the store. `last`: the newest message, which
+ * may still grow in the next turn; only its growth is added then. A segment the file does not know starts from the stored steps. */
+function segmentTotal(repo, key, known, messages) {
+  const list = Object.entries(messages), last = list.length ? { id: list.at(-1)[0], ...list.at(-1)[1] } : known?.last ?? null;
+  if (!known) return list.length ? { usage: reduce(readDispatches(repo)).get(key)?.usage ?? {}, last } : null;
+  const usage = structuredClone(known.usage);
+  for (const [id, { model, ...counts }] of list) {
+    const before = known.last?.id === id && known.last.model === model ? known.last : {}, into = usage[model] ??= {};
+    for (const [k, v] of Object.entries(counts)) into[k] = (into[k] ?? 0) + Math.max(0, v - (before[k] ?? 0));
+  }
+  return { usage, last };
+}
 export function recordMainSession(repo, { session, transcriptPath, now = Date.now(), lockRetry }) {
   const dir = deliveryDir(repo), file = join(dir, `.pending-main-${sha256(String(session))}.json`);
   let cursor = {}; try { cursor = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { /* first Stop of the session */ }
@@ -97,7 +109,9 @@ export function recordMainSession(repo, { session, transcriptPath, now = Date.no
     const { prompts, ...snap } = snapshotFromTranscript({ firstTs: delta.firstTs, lastRecordAt: delta.lastTs, records: delta.records, complete: !delta.torn, torn: delta.torn, last_uuid: delta.last_uuid, messages: delta.messages }, { session, agent_id, agent_type: 'orchestrator', repo, now });
     retryBusy(() => ingestDispatch(repo, { ...snap, branch: null, human: delta.human, agent: delta.agent }), lockRetry);
   }
+  const segments = { ...cursor.segments }, total = segmentTotal(repo, key, segments[agent_id], delta.messages);
+  if (total) segments[agent_id] = total;
   mkdirSync(dir, { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(delta.cursor)); renameSync(tmp, file);
-  return { key, wrote, skipped: delta.skipped, shell: delta.shell };
+  const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify({ ...delta.cursor, segments })); renameSync(tmp, file);
+  return { key, plan: run?.run ?? null, usage: total?.usage ?? null, wrote, skipped: delta.skipped, shell: delta.shell };
 }

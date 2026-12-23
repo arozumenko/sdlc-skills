@@ -226,6 +226,9 @@ plans, events, dispatches, profile, prices or a live transcript make the budget 
 calibration: a task's budget is the USD range saved on its plan item, so a missing or damaged calibration file changes
 nothing here. A task without a USD range remains unbudgeted.
 
+`notice-failed` is in the same vocabulary, one line per session: a cost warning (SKILL.md, "Cost warnings on every step") could not
+be worked out or written. The call it belongs to went ahead, or was refused, as without it.
+
 `stop-hook-failed` is in the same vocabulary, with the same shape: at most one line per session and agent within the recent
 diagnostics window, when the SubagentStop handler itself throws. The window is the last 1 MiB of the diagnostics file; past
 it, a repeated failure of the same agent is written again, so the count can be higher than the number of agents.

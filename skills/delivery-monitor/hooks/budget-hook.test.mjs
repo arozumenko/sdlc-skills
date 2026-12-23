@@ -231,46 +231,46 @@ const breakLedger=f=>writeFileSync(join(f.d,'events-broken.jsonl'),'{not json\n'
 test('a call the hook does not budget never reads the events ledger; a budgeted one still reports a ledger it cannot read',()=>{
  // No open plan.
  let f=fixture();f.run.status='closed';f.run.updated_at='2026-11-19T00:00:00Z';saveRun(f.repo,f.run);breakLedger(f);
- assert.deepEqual(hook(f,child(f,'a',100).payload),{});assert.deepEqual(hook(f,pre()),{});assert.equal(unavailable(f),0,'no open plan');
+ assert.equal(denied(hook(f,child(f,'a',100).payload)),false);assert.equal(denied(hook(f,pre())),false);assert.equal(unavailable(f),0,'no open plan');
  // A session bound to no plan.
  f=fixture();rmSync(sessionPath(f.repo,'claude','s'));breakLedger(f);
- assert.deepEqual(hook(f,child(f,'a',100).payload),{});assert.equal(unavailable(f),0,'unbound session');
+ assert.equal(denied(hook(f,child(f,'a',100).payload)),false);assert.equal(unavailable(f),0,'unbound session');
  // A role outside the roster, a task in hours, a task without an estimate, a description that names no task.
  f=fixture();breakLedger(f);const other=child(f,'r',100);writeFileSync(other.path.replace('.jsonl','.meta.json'),JSON.stringify({description:'Build T',agentType:'not-installed',toolUseId:'tool-r'}));
- assert.deepEqual(hook(f,{...other.payload,agent_type:'not-installed'}),{});
+ assert.equal(denied(hook(f,{...other.payload,agent_type:'not-installed'})),false);
  delete f.run.items.find(i=>i.ref==='U').estimate;saveRun(f.repo,f.run);
- for(const ref of ['H','U','unknown']) {assert.deepEqual(hook(f,child(f,`a-${ref}`,100,ref).payload),{});assert.deepEqual(hook(f,pre(ref)),{});}
+ for(const ref of ['H','U','unknown']) {assert.equal(denied(hook(f,child(f,`a-${ref}`,100,ref).payload)),false);assert.equal(denied(hook(f,pre(ref))),false);}
  assert.equal(unavailable(f),0,'unbudgeted calls');
  // The same broken ledger and a budgeted task: allowed, and the reason is on record.
- assert.deepEqual(hook(f,child(f,'b',100).payload),{});assert.equal(unavailable(f),1,'budgeted call');
+ assert.equal(denied(hook(f,child(f,'b',100).payload)),false);assert.equal(unavailable(f),1,'budgeted call');
 });
-test('a subagent the hook does not budget is evaluated once: later calls do not read its transcript',()=>{
+test('a subagent the hook does not budget is evaluated once: its later calls need no new verdict',()=>{
  const f=fixture(),c=child(f,'a',100,'H');
- assert.deepEqual(hook(f,c.payload),{});
+ assert.equal(denied(hook(f,c.payload)),false);
  const state=JSON.parse(readFileSync(cacheFile(f),'utf8'));assert.equal(state.unbudgeted,true);assert.equal(state.run,R);
  rmSync(c.path);
- assert.deepEqual(hook(f,c.payload),{});assert.equal(unavailable(f),0,'no re-evaluation, so nothing to fail on');
+ assert.equal(denied(hook(f,c.payload)),false);assert.equal(unavailable(f),0,'no re-evaluation, so nothing to fail on');
  assert.equal(budgets(f).length,0);
 });
 test('dispatch metadata that changes after a subagent was found unbudgeted makes the hook evaluate it again',()=>{
  const f=fixture(),c=child(f,'a',100,'unknown'),meta=c.path.replace('.jsonl','.meta.json');
  writeFileSync(meta,JSON.stringify({agentType:'js-dev',toolUseId:'tool-a'}));
- assert.deepEqual(hook(f,c.payload),{});assert.equal(JSON.parse(readFileSync(cacheFile(f),'utf8')).unbudgeted,true);
+ assert.equal(denied(hook(f,c.payload)),false);assert.equal(JSON.parse(readFileSync(cacheFile(f),'utf8')).unbudgeted,true);
  writeFileSync(meta,JSON.stringify({description:'Build T',agentType:'js-dev',toolUseId:'tool-a'}));
  assert.equal(denied(hook(f,c.payload)),true,'the task the metadata now names is checked');
  // Same size, modification time set back, other content: still a change.
  const h=fixture(),e=child(h,'a',100,'H'),m=e.path.replace('.jsonl','.meta.json'),at=statSync(m);
- assert.deepEqual(hook(h,e.payload),{});assert.equal(JSON.parse(readFileSync(cacheFile(h),'utf8')).unbudgeted,true);
+ assert.equal(denied(hook(h,e.payload)),false);assert.equal(JSON.parse(readFileSync(cacheFile(h),'utf8')).unbudgeted,true);
  writeFileSync(m,readFileSync(m,'utf8').replace('Build H','Build T'));utimesSync(m,at.atime,at.mtime);
  assert.equal(statSync(m).size,at.size);
  assert.equal(denied(hook(h,e.payload)),true,'content decides, not size and time');
  // Metadata that is gone is a change too: the call is evaluated, cannot be, and that is on record.
- const g=fixture(),d=child(g,'a',100,'H');assert.deepEqual(hook(g,d.payload),{});rmSync(d.path.replace('.jsonl','.meta.json'));
- assert.deepEqual(hook(g,d.payload),{});assert.equal(unavailable(g),1);
+ const g=fixture(),d=child(g,'a',100,'H');assert.equal(denied(hook(g,d.payload)),false);rmSync(d.path.replace('.jsonl','.meta.json'));
+ assert.equal(denied(hook(g,d.payload)),false);assert.equal(unavailable(g),1);
 });
 test('a plan that changes after a subagent was found unbudgeted is evaluated again, and a stop is enforced',()=>{
  const f=fixture(),c=child(f,'a',100,'H');
- assert.deepEqual(hook(f,c.payload),{});assert.equal(JSON.parse(readFileSync(cacheFile(f),'utf8')).unbudgeted,true);
+ assert.equal(denied(hook(f,c.payload)),false);assert.equal(JSON.parse(readFileSync(cacheFile(f),'utf8')).unbudgeted,true);
  f.run.items.find(i=>i.ref==='H').estimate=est;f.run.version=2;saveRun(f.repo,f.run);
  assert.equal(denied(hook(f,c.payload)),true);assert.equal(JSON.parse(readFileSync(cacheFile(f),'utf8')).unbudgeted,undefined);
  assert.equal(denied(hook(f,c.payload)),true);
@@ -291,7 +291,7 @@ test('a call in a bound session that the hook does not budget does not ask git w
  writeFileSync(join(bin,'git'),`#!/bin/sh\necho "$@" >> ${JSON.stringify(marker)}\nexit 1\n`);chmodSync(join(bin,'git'),0o755);
  const run=payload=>{const p=spawnSync(process.execPath,[SCRIPT],{input:JSON.stringify(payload),encoding:'utf8',env:{...process.env,PATH:`${bin}:${process.env.PATH}`,CLAUDE_PROJECT_DIR:f.repo}});assert.equal(p.status,0,p.stderr);return p.stdout.trim()?JSON.parse(p.stdout):{};};
  const c=child(f,'a',100,'H');
- assert.deepEqual(run(c.payload),{});assert.deepEqual(run(c.payload),{});assert.deepEqual(run(pre('H')),{});
+ assert.equal(denied(run(c.payload)),false);assert.equal(denied(run(c.payload)),false);assert.equal(denied(run(pre('H'))),false);
  const calls=existsSync(marker)?readFileSync(marker,'utf8'):'';
  assert.doesNotMatch(calls,/config|branch/,calls);
 });
@@ -400,7 +400,7 @@ test('a launch naming a task with no USD range records dispatched on that task a
  const view=()=>{const doc=assemble(f.repo,{now:NOW});return doc.plans[0].items.filter(i=>['H','U'].includes(i.ref)).map(i=>[i.ref,i.cost_usd,i.cost_gaps]).sort();};
  const before=view(),samples=collect(f.repo,{now:NOW});
  assert.deepEqual(before,[['H',100,[]],['U',100,[]]]);assert.deepEqual(samples.samples.map(s=>s.ref).sort(),['H','U']);
- for(const [ref,id] of [['H','toolu_h'],['U','toolu_u']]) assert.deepEqual(hook(f,launch(f,`codex exec "Build ${ref}"`,id)),{},ref);
+ for(const [ref,id] of [['H','toolu_h'],['U','toolu_u']]) assert.equal(denied(hook(f,launch(f,`codex exec "Build ${ref}"`,id))),false,ref);
  assert.deepEqual(launches(f).map(o=>[o.source_record_id,o.item_id,o.level]).sort(),[['codex-launch:s:toolu_h',`${R}/task-H`,'task'],['codex-launch:s:toolu_u',`${R}/task-U`,'task']]);
  assert.equal(budgets(f).length,0,'no budget check, no crossing');
  assert.deepEqual(view(),before,'no dispatch-not-ended gap, cost unchanged');
