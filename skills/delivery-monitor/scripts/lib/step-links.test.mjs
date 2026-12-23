@@ -268,12 +268,12 @@ test('installing packages or asking for a version is not testing', (t) => {
   const w = world(t), tip = other(w); w.git('switch', '-q', 'feat/p'); for (const c of ['npm ci --ignore-scripts', 'npx tsc --version', 'npx tsc -v', 'pytest -V',
     'npx playwright install chromium', 'npx playwright-cli open https://x.test', './gradlew dependencies', './gradlew -p test-app dependencies', './gradlew --stop', 'mvn dependency:tree', 'mvn -pl test-utils dependency:tree',
     'xcodebuild -list', 'bundle exec rake db:migrate', 'npm run test:install', 'pytest --help',
-    'npx tsc --showConfig', 'npx tsc --init', 'ruff rule F401', 'npx jest --listTests', 'npx playwright test --list', 'pytest --collect-only', 'npx eslint --print-config a.js', './gradlew test --dry-run', 'make -n test', 'swiftlint rules']) assert.deepEqual(done(w, c), [], c);
+    'npx tsc --showConfig', 'npx jest -v', 'npx eslint -v', 'npx vitest list', 'npx tsc --init', 'ruff rule F401', 'npx jest --listTests', 'npx playwright test --list', 'pytest --collect-only', 'npx eslint --print-config a.js', './gradlew test --dry-run', 'make -n test', 'swiftlint rules']) assert.deepEqual(done(w, c), [], c);
   for (const c of ['npm run ci', 'npx tsc --noEmit', 'pytest -v']) assert.deepEqual(acts(done(w, c)), [['test', tip]], c);
 });
 
 test('building, checking and testing count as a test of the checked-out change', (t) => {
   const w = world(t), tip = other(w); w.git('switch', '-q', 'feat/p');
-  for (const c of ['npx playwright test a.spec.ts', './gradlew :app:testDebugUnitTest --tests X', './gradlew clean build -x lint', './gradlew ktlintCheck', 'mvn -q verify', 'mvn surefire:test', 'xcodebuild -scheme A test', 'bundle exec rake', 'bundle exec rspec', 'npm test', 'npm run test:e2e', 'npx tsc --noEmit', 'npx tsc -p .', 'pytest -v', 'ruff check .', 'ruff format --check .', 'swiftlint', 'swiftlint lint --strict', 'make -j4 check'])
+  for (const c of ['npx playwright test a.spec.ts', './gradlew :app:testDebugUnitTest --tests X', './gradlew clean build -x lint', './gradlew ktlintCheck', 'mvn -q verify', 'mvn surefire:test', 'xcodebuild -scheme A test', 'bundle exec rake', 'bundle exec rspec', 'npm test', 'npm run test:e2e', 'npx tsc --noEmit', 'npx tsc -p .', 'npx tsc --listFiles', 'npx jest a.test.js', 'pytest -v', 'ruff check .', 'ruff format --check .', 'swiftlint', 'swiftlint lint --strict', 'make -j4 check'])
     assert.deepEqual(acts(done(w, c)), [['test', tip]], c);
 });

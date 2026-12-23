@@ -60,13 +60,14 @@ const TASK = /test|check|lint|detekt|verify|assemble|compile|^(?:build|jar|bundl
 const TAKES_VALUE = new Set(['-p', '-x', '-I', '-b', '-c', '-g', '-f', '-pl', '-P', '-s', '-C', '--project-dir', '--exclude-task', '--tests', '--projects', '--file', '-scheme', '-project', '-workspace', '-destination', '-configuration']);
 const plainArgs = (args) => args.filter((a, i) => !a.startsWith('-') && !TAKES_VALUE.has(args[i - 1]));
 const ALWAYS = new Set(['jest', 'vitest', 'pytest', 'tox', 'mypy', 'phpunit', 'rspec', 'ctest', 'tsc', 'eslint']);
+/** Here `-v` asks for the version; elsewhere it means verbose. */ const VERSION_V = new Set(['tsc', 'jest', 'vitest', 'eslint']);
 /** Options that make a tool list, show or explain something instead of doing its work. */
-const LOOKS = /^(?:-V|--co|--?(?:help|version|init|list\w*|show[A-Z-]\S*|print-?\S*|collect-only|fixtures|markers|clear-?[cC]ache|dry-?run))$/;
+const LOOKS = /^(?:-V|--co|--?(?:help|version|init|list(?!Files$)\w*|show[A-Z-]\S*|print-?\S*|collect-only|fixtures|markers|clear-?[cC]ache|dry-?run))$/;
 /** Does the command build, check or test the code it runs on? A tool that also does other things counts only when asked for that. */
 function verifies(argv) {
   if (argv.slice(1).some((a) => LOOKS.test(a))) return false;
   const [, tool] = /([^/]+)$/.exec(argv[0]) ?? [], args = argv.slice(1), plain = plainArgs(args), asks = (re) => plain.some((a) => re.test(a));
-  if (tool === 'tsc' && has(args, '-v')) return false;
+  if (VERSION_V.has(tool) && has(args, '-v') || tool === 'vitest' && args[0] === 'list') return false;
   if (tool === 'ruff' || tool === 'swiftlint') return (tool === 'swiftlint' && !plain.length) || ['check', 'format', 'lint', 'analyze'].includes(args[0]);
   if (ALWAYS.has(tool)) return true;
   switch (tool) {
