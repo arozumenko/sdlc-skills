@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendLinks, factoryOf, readLinks } from './links.mjs';
+import { appendLinks, factoryOf, linksOn, readLinks } from './links.mjs';
 import { deliveryDir } from './paths.mjs';
 import { ShellRuns } from './shell-runs.mjs';
 
@@ -22,7 +22,7 @@ test('a step is written once, also without evidence, and again only when it has 
   assert.equal(readFileSync(join(deliveryDir(repo), file[0]), 'utf8').trim().split('\n').length, 2);
 });
 test('later lines add to a step; what was proven once is not lost when its folder is gone', (t) => {
-  const repo = tmp(t); appendLinks(repo, rec('a', [commit(sha('1'))]), { now: NOW }); appendLinks(repo, rec('a', [commit(null, 'unclear', 'log gone'), commit(sha('2'))]), { now: NOW + 1 });
+  const repo = tmp(t); appendLinks(repo, rec('a', [commit(sha('1'))]), { now: NOW }); appendLinks(repo, rec('a', [commit(null, 'unclear', 'log gone', { from: NOW, to: NOW }), commit(sha('2'), 'wrote', 'message', { at: NOW + 5000 })]), { now: NOW + 1 });
   assert.deepEqual(kinds(repo), { a: [[sha('1'), 'wrote'], [sha('2'), 'wrote']] });
 });
 test('the factory and version of the first capture stay, also after an update', (t) => {
@@ -70,4 +70,19 @@ test('a hidden failure, an interruption, a missing result and a background call 
   const s = new ShellRuns(); const at = '2026-11-02T10:00:00Z';
   for (const r of [call('1', 'a', at), result('1', '', at, { hiddenRunFailure: 'tests' }), call('2', 'b', at), result('2', '', at, { interrupted: true }), call('3', 'c', at), result('3', '', at, { backgroundTaskId: 'x' }), call('4', 'd', at)]) s.add(r);
   assert.deepEqual(s.runs.map((r) => [r.command, r.ok, r.background, r.end == null]), [['a', false, false, false], ['b', false, false, false], ['c', false, true, false], ['d', false, false, true]]);
+});
+test('a commit without a log goes only when a proven one is of the same command', (t) => {
+  const repo = tmp(t), lost = (from) => commit(null, 'unclear', 'log gone', { from, to: from + 1000 }); appendLinks(repo, rec('a', [commit(sha('1')), lost(NOW), lost(NOW + 60_000)]), { now: NOW });
+  assert.deepEqual(readLinks(repo).steps.get('claude:s:a').evidence.map((e) => e.sha ?? e.from), [sha('1'), NOW + 60_000]);
+});
+test('a write after one that broke off starts on its own line', (t) => {
+  const repo = tmp(t); appendLinks(repo, rec('a', []), { now: NOW }); const file = join(deliveryDir(repo), readdirSync(deliveryDir(repo)).find((f) => f.startsWith('links-'))); appendFileSync(file, '{"v":"link.v1","st');
+  appendLinks(repo, rec('b', []), { now: NOW }); const r = readLinks(repo); assert.deepEqual([[...r.steps.keys()], r.malformed], [['claude:s:a', 'claude:s:b'], 1]);
+});
+test('a profile that cannot be read does not switch links on', (t) => {
+  const repo = tmp(t); assert.equal(linksOn(repo), true); writeFileSync(join(deliveryDir(repo), 'profile.json'), '{"captureBranch": fal'); assert.throws(() => linksOn(repo), /profile\.json/);
+});
+test('a record the collector cannot read is remembered, not thrown', () => {
+  const s = new ShellRuns(), at = '2026-11-02T10:00:00Z'; s.add({ timestamp: at, message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command: 'ls' } }] } });
+  s.add({ timestamp: at, message: { content: [{ type: 'tool_result', tool_use_id: 't', content: [{ text: { toString: null } }] }] } }); assert.equal(s.runs.length, 1); assert.match(s.failed, /./);
 });

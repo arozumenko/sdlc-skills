@@ -38,3 +38,8 @@ test('an argument with a value that is not known is marked', () => {
   const [c] = simpleCommands('git commit -m "$MSG" -q', '/p');
   assert.deepEqual(c.known, [true, true, true, false, true]);
 });
+test('which commands ran for certain when the whole text succeeded', () => {
+  const ran = (text) => simpleCommands(text, '/p').filter((c) => c.argv[0] === 'x').map((c) => c.ran);
+  for (const text of ['x', 'x | head', 'a; x', 'a\nx; b', 'cd /q && x; b', 'V=1 && x | y; b', 'a && x', 'a && b && x | head', 'x || true', 'if x; then a; fi', '(cd q && x); b', "bash -c 'x'"]) assert.deepEqual(ran(text), [true], text);
+  for (const text of ['false && x || true', 'a && x; b', 'a || x', 'if a; then x; fi', 'if a; then b; else x; fi', 'for i in $L; do x; done', 'while a; do x; done', 'exit 0; x', 'f() { x; }; a', "a && bash -c 'x'; b"]) assert.deepEqual(ran(text), [false], text);
+});

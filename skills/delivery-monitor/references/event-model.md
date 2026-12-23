@@ -176,10 +176,10 @@ line per stop that proved something new:
 | `evidence` | a list, empty when the step touched no change |
 
 Evidence is stored, not conclusions. `{t: "commit", sha, kind, how, at, branch}`: a commit the step made (`how`: its `id` or `message`
-is in the command or its output, or only the `time` fits; `log gone`: git no longer has the log, so `sha` is
+is in the command or its output, or only the `time` fits; `log gone` or `not in log`: git no longer has the entry, so `sha` is
 null, and `from`, `to` and a hash of the message's first line, `said`, let the reader look for it among the pull requests' commits).
-`{t: "replaced", from, to}`: a commit an amend, rebase or cherry-pick replaced. `{t: "act", verb, pr | sha}`: a review, diff, merge or
-checkout. The reader settles a commit that two steps claim, treats an agent that the host copied into a resumed session as one step,
+`{t: "replaced", from, to}`: a commit an amend, rebase or cherry-pick replaced. `{t: "act", verb, pr | sha, at}`: a review, diff,
+test, merge or checkout. The reader settles a commit that two steps claim, treats an agent that the host copied into a resumed session as one step,
 and joins commits with pull requests each time it runs. A failure to record leaves the diagnostic `links-failed` and nothing else.
 
 ## Budget events

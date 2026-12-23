@@ -51,13 +51,25 @@ test('backfill --links honours --since and the switch, and refuses to be mixed',
 
 const gh = (p, list) => (cmd, a) => { if (a[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }); if (a[1] === 'list') return JSON.stringify(a.includes('merged') ? list.map(({ commits, ...x }) => x) : []);
   return JSON.stringify({ data: { repository: Object.fromEntries(list.map((x) => [`p${x.number}`, { commits: { totalCount: x.commits.length, nodes: x.commits.map((oid) => ({ commit: { oid, authoredDate: '2026-11-02T10:00:00Z', message: 'm' } })) } }])) } }); };
+test('what a sub-agent did is not the session\'s, though the session\'s transcript shows it', async (t) => {
+  const p = project(t), rows = p.run('git commit -q --allow-empty -m "by the agent"'), sha = p.git('rev-parse', 'HEAD'); p.agent('a', 'js-dev', rows); p.session(rows.map((r) => ({ ...r, isSidechain: true })));
+  await p.cli(['backfill', '--links']); assert.deepEqual(p.steps(), { 'claude:s1:a': ['js-dev', null, 'recovered', [['commit', sha, 'wrote', 'main']]] });
+});
+test('steps with evidence but no change are named, and a pull request older than the backfill is found', async (t) => {
+  const p = project(t), old = (rows) => rows.map((r) => ({ ...r, timestamp: r.timestamp.replace(/^\d{4}/, '2025') })); p.agent('r', 'qa-engineer', old(p.run('true').map((r) => JSON.parse(JSON.stringify(r).replace('"command":"true"', '"command":"gh pr review 7 --approve"')))));
+  p.agent('w', 'js-dev', p.run('git switch -q -c feat/x && git commit -q --allow-empty -m "not in a change"')); p.agent('n', 'ba', p.run('ls')); await p.cli(['backfill', '--links']);
+  const list = [{ number: 7, title: 'Old', headRefName: 'h', baseRefName: 'main', state: 'MERGED', createdAt: '2025-12-24T00:00:00Z', closedAt: '2025-12-25T00:00:00Z', mergedAt: '2025-12-25T00:00:00Z', mergeCommit: { oid: 'e'.repeat(40) }, commits: ['d'.repeat(40)] }], calls = [];
+  const inner = gh(p, list), r = await p.cli(['links', '--list'], (c, a) => { calls.push(a.at(-1)); return inner(c, a); }); assert.equal(r.code, 0, r.err);
+  assert.ok(calls.some((c) => /^merged:2025-/.test(c)), 'the period starts with the oldest evidence'); assert.match(r.out, /took part +qa-engineer .*review #7/); assert.match(r.out, /without-evidence=1/); assert.match(r.out, /\nEvidence without a change:\n  js-dev \(.*\)  claude:s1:w  commit [0-9a-f]{7} by message/);
+  const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.unlinked.map((u) => [u.step, u.role]), [['claude:s1:w', 'js-dev']]);
+});
 test('links --list shows each change with who worked on it, from which factory, and the proof', async (t) => {
   const p = project(t);
   p.agent('w', 'js-dev', p.run('git switch -q -c feat/a && git commit -q --allow-empty -m "add a"')); const sha = p.git('rev-parse', 'HEAD'); p.git('switch', '-q', 'main'); p.agent('r', 'qa-engineer', p.run('gh pr diff 7 || true')); p.session(p.run('git commit -q --allow-empty -m "direct one"')); const direct = p.git('rev-parse', 'HEAD');
   await p.cli(['backfill', '--links']);
   const list = [{ number: 7, title: 'Add a', headRefName: 'feat/a', baseRefName: 'main', state: 'MERGED', createdAt: '2026-11-02T10:00:00Z', closedAt: '2026-11-03T10:00:00Z', mergedAt: '2026-11-03T10:00:00Z', mergeCommit: { oid: 'e'.repeat(40) }, commits: [sha] }];
   const r = await p.cli(['links', '--list'], gh(p, list)); assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /^LINKS changes=\d+ linked=2 steps=3 with-links=3 malformed=0/); assert.match(r.out, /#7 merged {2}Add a\n/);
+  assert.match(r.out, /^LINKS changes=\d+ linked=2 steps=3 with-links=3 unlinked=0 without-evidence=0 malformed=0/); assert.match(r.out, /#7 merged {2}Add a\n/);
   assert.match(r.out, new RegExp(`  wrote +js-dev \\(feature-development, inferred\\) +claude:s1:w +commit ${sha.slice(0, 7)} by message, recovered`)); assert.match(r.out, /  took part +qa-engineer \(.*\) +claude:s1:r +diff #7/);
   assert.match(r.out, new RegExp(`${direct.slice(0, 7)} direct {2}direct one\\n  wrote +main session +claude:s1:main`));
   const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.links.filter((l) => l.change.number === 7).map((l) => [l.step, l.kind]).sort(), [['claude:s1:r', 'took part'], ['claude:s1:w', 'wrote']]);

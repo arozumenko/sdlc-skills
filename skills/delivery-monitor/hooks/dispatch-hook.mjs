@@ -259,17 +259,26 @@ export function bindByBranch(repo, payload, now, slug) {
   } catch { return null; }
 }
 
+/** The host stops a hook after 30 seconds. */
+const LINKS_MS = 10_000;
 /** What the step's own commands prove about commits and pull requests, with or without a plan. A failure leaves a diagnostic and
  * nothing else: the step is already recorded. `onlyWithEvidence`: the main session stops every turn. */
-function recordLinks(repo, { step, role, runs, payload, now, onlyWithEvidence = false }) {
+function recordLinks(repo, { step, role, shell, payload, now, onlyWithEvidence = false }) {
+  const failed = (why) => diagnose(repo, whoAmI(repo).slug, 'links-failed', payload, why, now);
   try {
     if (!linksOn(repo)) return;
-    const evidence = stepEvidence({ repo, runs }); if (onlyWithEvidence && !evidence.length) return;
+    if (shell.failed) failed(`a shell call could not be read: ${shell.failed.slice(0, 200)}`);
+    const deadline = Date.now() + LINKS_MS, evidence = stepEvidence({ repo, runs: shell.runs, outOfTime: () => Date.now() > deadline, onPartial: (n, all) => failed(`out of time after ${n} of ${all} shell calls`) }); if (onlyWithEvidence && !evidence.length) return;
     appendLinks(repo, { step, role, ...factoryOf(repo, 'claude', role), evidence }, { now });
-  } catch (e) { diagnose(repo, whoAmI(repo).slug, 'links-failed', payload, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); }
+  } catch (e) { failed(String(e?.message ?? e).split('\n')[0].slice(0, 300)); }
 }
 
+/** The links come last: what the rest of the monitor records never waits for them. */
 function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
+  let links = null;
+  try { return recordStop(payload, { repo, now, later: (x) => { links = x; } }); } finally { if (links) recordLinks(resolveOwnerRepo(repo), { ...links, payload, now }); }
+}
+function recordStop(payload, { repo, now, later }) {
   repo = resolveOwnerRepo(repo);
   const none = { wrote: [], diagnostic: null };
   if (!payload?.session_id || !payload?.agent_id) return none;
@@ -279,7 +288,7 @@ function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
   const shell = new ShellRuns(), tr = parseTranscript(child.path, { onRecord: (r) => shell.add(r) });
   // Evidence is independent of attribution admission. A failed capture must not suppress legacy observations.
   try { ingestDispatch(repo, snapshotFromTranscript(tr, { session: payload.session_id, agent_id: payload.agent_id, agent_type: meta.agentType || payload.agent_type || null, description: meta.description ?? '', repo, now })); } catch { /* hooks never fail the host */ }
-  recordLinks(repo, { step: `claude:${payload.session_id}:${payload.agent_id}`, role: meta.agentType || payload.agent_type || null, runs: shell.runs, payload, now });
+  later({ step: `claude:${payload.session_id}:${payload.agent_id}`, role: meta.agentType || payload.agent_type || null, shell });
   if (!listRuns(repo).some((r) => r.status === 'open')) return none;
   const { slug } = whoAmI(repo);
   const run = sessionRun(repo, 'claude', payload.session_id) ?? bindByBranch(repo, payload, now, slug);
@@ -375,7 +384,7 @@ export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry }
     repo = resolveOwnerRepo(repo ?? ownerRepo(payload));
     if (!payload.transcript_path) throw new Error('Stop payload has no transcript_path');
     const result = recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
-    recordLinks(repo, { step: result.key, role: null, runs: result.runs, payload, now, onlyWithEvidence: true });
+    recordLinks(repo, { step: result.key, role: null, shell: result.shell, payload, now, onlyWithEvidence: true });
     if (result.skipped > 0) diagnose(repo, whoAmI(repo).slug, 'incomplete-transcript', payload, `${result.skipped} main-session transcript line(s) could not be read`, now);
     return result;
   } catch (e) {

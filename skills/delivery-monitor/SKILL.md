@@ -119,9 +119,9 @@ earliest resolved legacy `dispatched` time, else the store's start. `unknown-sta
 **Links.** When a sub-agent or the main session stops, the hook also records what its own commands proved about commits and pull
 requests, in `links-<user>.jsonl`, with or without a plan, a branch of its own or a worktree. `links --list` joins that with the pull
 requests on GitHub and shows each change with the steps that worked on it: `wrote` (it made a commit of the change), `took part`
-(it reviewed, diffed, merged or checked it out) or `unclear` (evidence, but not enough to say). A branch name alone never links, and
-a change without a recorded step says so. Each step carries the factory and version the installer recorded for its role in
-`.agents/sdlc-skills.lock.json`; name your own teams in `profile.json`: `"factories": [{"name": "…", "version": "…", "roles": ["…"]}]`.
+(it reviewed, diffed, tested, merged or checked it out) or `unclear` (evidence, but it fits more than one). A branch name alone never
+links. A change without a recorded step says so, and steps whose evidence belongs to no change are listed at the end. Each step carries the factory and version the installer recorded for its role in
+`.agents/sdlc-skills.lock.json`; name your own teams in `profile.json`: `"factories": [{"name": "…", "owner": "…", "version": "…", "roles": ["…"]}]` (`version` is optional).
 Limits: Claude Code only; a commit of edits a person left in the folder counts as the agent's. `captureBranch: false` switches
 links off. `backfill --links` reads the transcripts still on disk; it only adds, and git may no longer have the log of old work.
 

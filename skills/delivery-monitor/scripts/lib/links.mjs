@@ -1,15 +1,18 @@
 // STDLIB ONLY. The links file, `links-<user>.jsonl`: what each step proved about commits and pull requests, and which factory its
 // role belonged to when it ran. Append-only and apart from the step file, whose older readers drop records with fields they do not know.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { deliveryDir, nowIso, profilePath, resolveOwnerRepo, whoAmI, withLock } from './paths.mjs';
+import { appendLine, cliError, deliveryDir, nowIso, profilePath, resolveOwnerRepo, whoAmI, withLock } from './paths.mjs';
 
 const VERSION = 'link.v1';
 const isObject = (x) => x != null && typeof x === 'object' && !Array.isArray(x);
 const readJson = (file) => { try { const j = JSON.parse(readFileSync(file, 'utf8')); return isObject(j) ? j : {}; } catch { return {}; } };
 
-/** Links are part of what `captureBranch` allows. */
-export const linksOn = (repo) => readJson(profilePath(repo)).captureBranch !== false;
+/** Links are part of what `captureBranch` allows. A profile that cannot be read may say no, so it is an error. */
+export function linksOn(repo) {
+  const file = profilePath(repo); if (!existsSync(file)) return true;
+  try { return JSON.parse(readFileSync(file, 'utf8'))?.captureBranch !== false; } catch (e) { throw cliError('USAGE', `cannot read profile.json (${e.message})`); }
+}
 
 /** The factory `role` belongs to on `host`: the one the installer recorded, or one the project names in its profile. Null when
  * none or more than one claims it. */
@@ -61,8 +64,8 @@ export function appendLinks(repo, rec, { now = Date.now(), dryRun = false, store
   const had = stored.get(rec.step);
   if (had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); })) return false;
   if (dryRun) return true;
-  const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = `${JSON.stringify(recordOf(rec, now))}\n`;
-  withLock(repo, () => { mkdirSync(deliveryDir(repo), { recursive: true }); appendFileSync(file, line); });
+  const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = JSON.stringify(recordOf(rec, now));
+  withLock(repo, () => { mkdirSync(deliveryDir(repo), { recursive: true }); appendLine(file, line); });
   return true;
 }
 
@@ -93,9 +96,9 @@ export function readLinks(repo) {
   for (const s of steps.values()) {
     let ev = [...s.found.values()]; delete s.found;
     ev = ev.flatMap((e) => { const c = e.t === 'commit' && e.sha && e.kind !== 'unclear' ? settled.get(e.sha) : null; return !c ? [e] : !c.holders.has(s) ? [] : c.alone ? [e] : [{ ...e, kind: 'unclear' }]; });
-    // Without its folder a later stop only knows the branch; a commit an earlier one proved on it says more.
-    const proven = new Set(ev.filter((e) => e.t === 'commit' && e.sha).map((e) => e.branch));
-    s.evidence = ev.filter((e) => e.t !== 'commit' || e.sha || !proven.has(e.branch));
+    // A later stop may find the log gone of a command whose commit an earlier one proved.
+    const proven = ev.filter((e) => e.t === 'commit' && e.sha);
+    s.evidence = ev.filter((e) => e.t !== 'commit' || e.sha || !proven.some((p) => p.at >= e.from && p.at <= e.to));
   }
   return { steps, malformed };
 }

@@ -30,10 +30,10 @@ export function readMainDelta(path, cursor = {}) {
     const c = cursor?.identity === identity && Number.isSafeInteger(cursor.offset) && cursor.offset >= 0 && cursor.offset <= stat.size
       ? { identity, offset: cursor.offset, skipped: cursor.skipped ?? 0, prevTs: cursor.prevTs ?? null, agentLast: cursor.agentLast ?? null }
       : { identity, offset: 0, skipped: 0, prevTs: null, agentLast: null };
-    const out = { messages: {}, firstTs: null, lastTs: null, records: 0, human: [], agent: [], runs: [], bytes: 0, torn: false, last_uuid: null }, skippedBefore = c.skipped;
+    const out = { messages: {}, firstTs: null, lastTs: null, records: 0, human: [], agent: [], bytes: 0, torn: false, last_uuid: null }, skippedBefore = c.skipped;
     let stretch = c.agentLast == null ? null : { a: c.agentLast, b: c.agentLast, fresh: false };
     const close = () => { if (stretch?.fresh) out.agent.push([iso(stretch.a), iso(stretch.b)]); };
-    const shell = new ShellRuns(); out.runs = shell.runs;
+    const shell = new ShellRuns(); out.shell = shell;
     const handle = (bytes, lineAt) => {
       const text = bytes.toString('utf8'); if (!text.trim()) return;
       let r; try { r = JSON.parse(text); } catch { c.skipped++; return; }
@@ -99,5 +99,5 @@ export function recordMainSession(repo, { session, transcriptPath, now = Date.no
   }
   mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(delta.cursor)); renameSync(tmp, file);
-  return { key, wrote, skipped: delta.skipped, runs: delta.runs };
+  return { key, wrote, skipped: delta.skipped, shell: delta.shell };
 }

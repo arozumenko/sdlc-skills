@@ -1,7 +1,7 @@
 // STDLIB ONLY. Git's own local log of a folder: the commits made there and the branch switches, each with its time. It is the
 // evidence for what a command did; what a command printed is not.
 import { existsSync } from 'node:fs';
-import { git } from './git.mjs';
+import { git, gitOrThrow } from './git.mjs';
 
 const MADE = { commit: 'commit', 'commit (initial)': 'commit', 'commit (amend)': 'amend', 'commit (merge)': 'merge', revert: 'commit' };
 
@@ -10,7 +10,7 @@ const MADE = { commit: 'commit', 'commit (initial)': 'commit', 'commit (amend)':
  * `branch` is the one checked out then, null when there was none. Null when there is no log to read. */
 export function folderLog(dir, branch = null) {
   if (!dir || !existsSync(dir)) return null;
-  const text = git(dir, ['reflog', 'show', '--date=unix', '--format=%H%x1f%gd%x1f%gs%x1f%s', branch ? `refs/heads/${branch}` : 'HEAD', '--']);
+  const text = gitOrThrow(dir, ['reflog', 'show', '--date=unix', '--format=%H%x1f%gd%x1f%gs%x1f%s', branch ? `refs/heads/${branch}` : 'HEAD', '--']);
   if (text == null) return null;
   const entries = text.split('\n').filter(Boolean).map((line) => {
     const [sha, when, message = '', subject = ''] = line.split('\x1f'), cut = message.indexOf(': '), action = cut < 0 ? message : message.slice(0, cut);

@@ -7,7 +7,10 @@ export class ShellRuns {
   /** `[{command, cwd, branch, start, end, text, ok, background}]` in call order, times in ms. `ok` only when the host shows that the
    * whole call succeeded; `end` is null without a result. */
   runs = [];
-  add(r) {
+  /** Why a record could not be read, or null. Whoever feeds this class has other work to do, so it never throws. */
+  failed = null;
+  add(r) { try { this.#read(r); } catch (e) { this.failed ??= String(e?.message ?? e); } }
+  #read(r) {
     const blocks = r?.message?.content, at = Date.parse(r?.timestamp ?? ''); if (!Array.isArray(blocks) || !Number.isFinite(at)) return;
     for (const b of blocks) {
       if (b?.type === 'tool_use' && SHELLS.has(b.name) && typeof b.input?.command === 'string') {

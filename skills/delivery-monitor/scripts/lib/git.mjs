@@ -6,6 +6,10 @@ import { join, resolve } from 'node:path';
 export function git(repo, args, { cwd } = {}) {
   try { return execFileSync('git', ['-C', cwd ?? repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 20000 }).trim(); } catch { return null; }
 }
+/** As `git`, but a git that was killed, timed out or said more than fits is an error: "no answer" is not "nothing there". */
+export function gitOrThrow(repo, args) {
+  try { return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 20000 }).trim(); } catch (e) { if (e.status == null) throw new Error(`git ${args[0]} gave no answer (${e.code ?? e.signal})`); return null; }
+}
 export function relPath(repo, file) { const physical = (p) => { try { return realpathSync(p); } catch { return resolve(p); } }; const abs = physical(file), root = physical(repo); return abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : file; }
 export function commitTime(repo, sha) {
   const out = git(repo, ['show', '-s', '--format=%H%x1f%cI', `${sha}^{commit}`]);

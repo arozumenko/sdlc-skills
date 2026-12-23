@@ -43,12 +43,14 @@ test('writing outranks taking part; an unclear commit does not', () => {
   const act = { t: 'act', verb: 'diff', pr: 1, repo: null };
   assert.deepEqual(links(step(act, commit(sha('1'))), [pr(1, [sha('1')])]), [[1, 'wrote']]); assert.deepEqual(links(step(act, commit(sha('1'), 'unclear')), [pr(1, [sha('1')])]), [[1, 'took part']]);
 });
-test('a commit whose log is gone: found by its message and time, else unclear by a branch that lived then', () => {
+test('a commit whose log is gone: found by its message and time, else it stays without a change', () => {
   const lost = (o) => commit(null, 'unclear', { how: 'log gone', branch: 'feat/1', from: T - 1000, to: T + 1000, said: [sha256('c 1').slice(0, 16)], ...o });
   assert.deepEqual(links(step(lost()), [pr(1, [sha('1')])]), [[1, 'wrote']]);
-  assert.deepEqual(links(step(lost({ said: [] })), [pr(1, [sha('1')])]), [[1, 'unclear']]); assert.deepEqual(links(step(lost({ from: T + 5000, to: T + 6000 })), [pr(1, [sha('1')])]), [[1, 'unclear']]);
-  assert.deepEqual(links(step(lost({ said: [], from: T + 3_700_000, to: T + 3_800_000 })), [pr(1, [sha('1')])]), [], 'after the merge');
-  assert.deepEqual(links(step(lost({ said: [], branch: null })), [pr(1, [sha('1')])]), []);
+  assert.deepEqual(links(step(lost({ said: [] })), [pr(1, [sha('1')])]), []); assert.deepEqual(links(step(lost({ from: T + 5000, to: T + 6000 })), [pr(1, [sha('1')])]), []);
+  assert.deepEqual(links(step(lost()), [], [{ sha: sha('1'), at: T, authored: T, subject: 'c 1', shas: [sha('1')] }]), [[sha('1'), 'wrote']]);
+  const twin = { sha: sha('2'), at: T, subject: 'c 1' }; assert.deepEqual(links(step(lost()), [pr(1, [sha('1')]), pr(2, [], { commits: [twin] })]), [[1, 'unclear'], [2, 'unclear']], 'it fits two commits');
+  const two = step(lost()); two.set('claude:s:b', { step: 'claude:s:b', evidence: [lost()] }); assert.deepEqual(links(two, [pr(1, [sha('1')])]), [[1, 'unclear'], [1, 'unclear']], 'two steps fit one commit');
+  two.set('claude:s:b', { step: 'claude:s:b', evidence: [commit(sha('1'))] }); assert.deepEqual(linkSteps(two, { defaultBranch: 'main', repository: 'o/r', prs: [pr(1, [sha('1')])], direct: [] }).map((l) => [l.step, l.kind]), [['claude:s:b', 'wrote']], 'another step proved it is its own');
 });
 test('a commit straight to the default branch is a change of its own', () => assert.deepEqual(links(step(commit(sha('1'))), [], [{ sha: sha('1'), at: T, subject: 'x', shas: [sha('1')] }]), [[sha('1'), 'wrote']]));
 
@@ -79,4 +81,10 @@ test('more pull requests than one list holds are read in slices of time', () => 
   const exec = (cmd, a) => { if (a[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }); if (a[1] !== 'list') return JSON.stringify({ data: { repository: Object.fromEntries([...a.at(-1).matchAll(/p(\d+):/g)].map((m) => [m[0].slice(0, -1), { commits: { totalCount: 0, nodes: [] } }])) } });
     if (!a.includes('merged')) return '[]'; const [, from, to] = /merged:(\S+)\.\.(\S+)/.exec(a.at(-1)), hit = all.filter((p) => p.mergedAt.slice(0, 10) >= from && p.mergedAt.slice(0, 10) <= to).slice(0, 1000); widest = Math.max(widest, hit.length); return JSON.stringify(hit); };
   const r = readPullRequests('/x', { exec, since: iso(0), now: T + 2600 * 3_600_000 }); assert.equal(widest, 1000); assert.deepEqual(r.prs.map((p) => p.number).sort((a, b) => a - b), all.map((p) => p.number));
+});
+test('an act on a commit of two merged pull requests is unclear; one that names its pull request is not; two bases of a chain are not two', () => {
+  const act = { t: 'act', verb: 'test', sha: sha('1') }, both = [pr(1, [sha('1')]), pr(2, [sha('1')])];
+  assert.deepEqual(links(step(act), both), [[1, 'unclear'], [2, 'unclear']]); assert.deepEqual(links(step(act, { t: 'act', verb: 'diff', pr: 1, repo: null }), both), [[1, 'took part'], [2, 'unclear']]);
+  assert.deepEqual(links(step(commit(sha('1'))), [pr(1, [sha('1')], { base: 'release' }), pr(2, [sha('1')], { base: 'release' })]), [[1, 'unclear'], [2, 'unclear']]);
+  assert.deepEqual(links(step(commit(sha('1'))), [pr(1, [sha('1')], { base: 'mission' }), pr(2, [sha('1')])]), [[1, 'wrote'], [2, 'wrote']]);
 });

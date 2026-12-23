@@ -35,10 +35,13 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
   return { repository: about.nameWithOwner, defaultBranch: about.defaultBranchRef.name, prs };
 }
 
-/** `[{sha, at, subject, shas}]`, oldest first: what reached `branch` without a pull request of `prs`. `shas`: the commit, and for a
+/** Where the history of `branch` is read: the copy of the remote's when there is one. Null without the branch. */
+export const branchRef = (repo, branch) => [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`].find((r) => git(repo, ['rev-parse', '-q', '--verify', r]) != null) ?? null;
+
+/** `[{sha, at, authored, subject, shas}]`, oldest first: what reached `branch` without a pull request of `prs`. `shas`: the commit, and for a
  * merge those it brought in. A squash, a merge and every commit of a rebase merge belong to their pull request. */
 export function directCommits(repo, branch, prs, { since = null, until = null } = {}) {
-  const ref = [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`].find((r) => git(repo, ['rev-parse', '-q', '--verify', r]) != null); if (!ref) return [];
+  const ref = branchRef(repo, branch); if (!ref) return [];
   const log = (git(repo, ['log', '--first-parent', '--format=%H%x1f%P%x1f%at%x1f%ct%x1f%s', ref, '--']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, parents, at, ct, subject] = l.split('\x1f'); return { sha, parents: parents.split(' ').filter(Boolean), authored: Number(at) * 1000, at: Number(ct) * 1000, subject }; });
   const place = new Map(log.map((c, i) => [c.sha, i])), taken = new Set();
   for (const p of prs) {
@@ -47,7 +50,7 @@ export function directCommits(repo, branch, prs, { since = null, until = null } 
     const keys = new Set(p.commits.map((c) => `${c.at} ${c.subject}`));
     if (log[i].parents.length === 1) for (let k = i; k < i + p.commits.length && log[k] && keys.has(`${log[k].authored} ${log[k].subject}`); k++) taken.add(log[k].sha);
   }
-  return log.filter((c) => !taken.has(c.sha) && !(since && c.at < ms(since)) && !(until && c.at >= ms(until))).reverse().map(({ sha, parents, at, subject }) => ({ sha, at, subject, shas: parents.length > 1 ? (git(repo, ['rev-list', sha, `^${parents[0]}`]) ?? sha).split('\n') : [sha] }));
+  return log.filter((c) => !taken.has(c.sha) && !(since && c.at < ms(since)) && !(until && c.at >= ms(until))).reverse().map(({ sha, parents, at, authored, subject }) => ({ sha, at, authored, subject, shas: parents.length > 1 ? (git(repo, ['rev-list', sha, `^${parents[0]}`]) ?? sha).split('\n') : [sha] }));
 }
 
 const RANK = { wrote: 3, 'took part': 2, unclear: 1 };
@@ -63,20 +66,28 @@ export function linkSteps(steps, { repository, defaultBranch, prs, direct }) {
   const landed = (c) => c.shas != null || (c.state === 'MERGED' && c.base === defaultBranch);
   const changesOf = (sha) => { const seen = new Set([sha]), out = new Set(); for (const x of seen) { for (const c of holds.get(x) ?? []) out.add(c); for (const y of next.get(x) ?? []) seen.add(y); } return [...out]; };
   const byNumber = new Map(prs.map((p) => [p.number, p])), here = (repo) => repo == null || repo.toLowerCase() === String(repository).toLowerCase();
+  /** Merged into the same branch by another change too: which of the two the work belongs to is not known. */
+  const baseOf = (c) => (c.shas != null ? defaultBranch : c.state === 'MERGED' ? c.base : null), rivals = (c, all) => baseOf(c) != null && all.some((x) => x !== c && baseOf(x) === baseOf(c));
+  const lost = new Map(), claims = new Map(), claim = (sha, step, proven) => claims.set(sha, [...(claims.get(sha) ?? []), { step, proven }]);
+  const every = [...prs.flatMap((p) => p.commits), ...direct.map((d) => ({ sha: d.sha, at: d.authored ?? d.at, subject: d.subject }))].map((c) => ({ ...c, hash: sha256(c.subject).slice(0, 16) }));
+  for (const s of steps.values()) for (const e of s.evidence) if (e.t === 'commit') {
+    if (e.sha) { claim(e.sha, s, true); continue; }
+    const fits = e.from == null || !e.said?.length ? [] : [...new Set(every.filter((c) => c.at >= e.from && c.at <= e.to && e.said.includes(c.hash)).map((c) => c.sha))];
+    lost.set(e, fits); for (const x of fits) claim(x, s, false);
+  }
   const links = [];
   for (const s of steps.values()) {
     const found = new Map(), add = (change, kind, e) => { const l = found.get(change); if (!l) found.set(change, { step: s.step, change, kind, evidence: [e] }); else { l.evidence.push(e); if (RANK[kind] > RANK[l.kind]) l.kind = kind; } };
-    const commit = (sha, kind, e) => { const all = changesOf(sha), unclear = all.filter(landed).length > 1; for (const c of all) add(c, unclear && landed(c) ? 'unclear' : kind, e); };
+    const commit = (sha, kind, e) => { const all = changesOf(sha); for (const c of all) add(c, rivals(c, all) ? 'unclear' : kind, e); };
     for (const e of s.evidence) {
       if (e.t === 'commit' && e.sha) commit(e.sha, e.kind, e);
       else if (e.t === 'commit') {
-        const said = new Set(e.said ?? []), same = e.from == null ? [] : prs.flatMap((p) => p.commits).filter((c) => c.at >= e.from && c.at <= e.to && said.has(sha256(c.subject).slice(0, 16))), one = [...new Set(same.map((c) => c.sha))];
-        if (one.length) { for (const x of one) commit(x, 'wrote', e); continue; }
-        const alive = prs.filter((p) => e.branch && p.head === e.branch && !(ms(p.ended) < (e.from ?? e.at))).sort((a, b) => ms(a.created) - ms(b.created))[0]; if (alive) add(alive, 'unclear', e);
+        // Only its message and time are known. It has to fit one commit, and no other step may have as good a claim to that one.
+        const fits = lost.get(e) ?? []; for (const x of fits) { const others = claims.get(x).filter((c) => c.step !== s); if (!others.some((c) => c.proven)) commit(x, fits.length === 1 && !others.length ? 'wrote' : 'unclear', e); }
       } else if (e.t === 'act' && e.pr != null) {
         const p = here(e.repo) ? byNumber.get(e.pr) : null; if (!p) continue;
         add(p, 'took part', e); if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) for (const c of changesOf(p.mergeSha)) if (c !== p) add(c, 'took part', e);
-      } else if (e.t === 'act' && e.sha) for (const c of changesOf(e.sha)) add(c, 'took part', e);
+      } else if (e.t === 'act' && e.sha) commit(e.sha, 'took part', e);
     }
     const shared = [...found.values()].filter((l) => l.kind === 'wrote' && landed(l.change)).length > 1;
     links.push(...[...found.values()].map((l) => ({ ...l, shared })));
