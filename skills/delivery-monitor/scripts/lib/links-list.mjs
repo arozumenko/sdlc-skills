@@ -24,6 +24,7 @@ export function linkedWork(repo, { since = null, exec, partly = false } = {}) {
     if (oldest < Date.parse(from)) read(out.from = new Date(oldest).toISOString());
   } catch (e) {
     if (!partly || !e.exit) throw e;
+    out.prs = [];
     const branch = localDefaultBranch(repo); if (e.incomplete || !branch) return { ...out, source: { kind: 'no data', reason: `${e.message}${branch ? '' : '; and git does not say which branch is the default one'}` } };
     out.source = { kind: 'commits', reason: e.message }; out.defaultBranch = branch;
   }

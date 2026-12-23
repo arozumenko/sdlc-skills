@@ -108,7 +108,7 @@ test('a project reports work of a tool the library does not know: with a factory
   const link = (...a) => p.cli(['link', ...a]), one = ['--pr', '1', '--role', 'js-dev', '--kind', 'wrote', '--id', 'run-1']; let r = await link(...one); assert.equal(r.code, 0, r.err); assert.match(r.out, /LINKED/);
   r = await link(...one); assert.equal(r.code, 0); assert.match(r.out, /UNCHANGED/); assert.equal((await link('--pr', '2', '--role', 'helper', '--kind', 'took part', '--id', 'run-2')).code, 0); assert.equal(p.lines().length, n + 2);
   const j = await p.trace(); assert.deepEqual([groupOf(j)[1], groupOf(j)[2]], ['factory wrote it', 'another agent']); assert.deepEqual([j.groups['factory wrote it'].declared_links, j.groups['factory wrote it'].only_declared, j.groups['another agent'].declared_links], [1, 1, 1]); assert.equal(j.steps.some((s) => s.step.startsWith('declared:')), false, 'it has no cost, so it is not among the steps with one');
-  assert.match((await p.cli(['report', '--trace'])).out, /#1 .*js-dev.*declared/); assert.match((await p.cli(['links', '--list'])).out, /declared:run-1 +declared/);
+  assert.match((await p.cli(['report', '--trace'])).out, /#1 .*js-dev.*declared/); assert.match((await p.cli(['links', '--list'])).out, /declared:run-1#1 +declared/);
 });
 test('a declared commit or branch is resolved at once; what cannot be resolved, or would name someone else\'s change, is refused', async (t) => {
   const p = project(t), [, sha] = p.commit('feat/x', 'mine'); p.pr(1, [sha]); const rest = ['--role', 'r', '--factory', 'team', '--kind', 'wrote', '--id'];
@@ -176,4 +176,20 @@ test('a declared merge commit is its pull request; an old declared pull request 
 test('an agent stop that left no record is counted in its period only, and a later record settles it', async (t) => {
   const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); gap(p.repo, 'claude:s1:gone'); gap(p.repo, 'claude:s1:old', { now: Date.parse('2025-01-01T00:00:00Z') }); gap(p.repo, 'claude:s1:a', { now: Date.now() - DAY });
   assert.equal((await p.trace('--since', soon(-2))).gaps.stops_without_record, 1); assert.match((await p.cli(['report', '--trace', '--since', soon(-2)])).out, /1 agent stop left no record/);
+});
+
+const diagnose = (p, ...rows) => writeFileSync(join(deliveryDir(p.repo), 'diagnostics-x.jsonl'), rows.map(([kind, at, agent_id = null]) => `${JSON.stringify({ at, kind, session: 's', agent_id, detail: 'x' })}\n`).join(''));
+test('a recording that failed before the first one that worked is counted, and the period starts there', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); diagnose(p, ['stop-hook-failed', '2026-01-20T00:00:00Z']);
+  const j = await p.trace(); assert.deepEqual([j.gaps.captures_failed, j.period.since.slice(0, 10)], [1, '2026-01-20']);
+  const k = await p.trace('--until', '2026-01-10'); assert.deepEqual([k.gaps.captures_failed, k.steps.length, k.period.since], [0, 0, null], 'never a start after the end');
+});
+test('a transcript that was read only in part is said, each once', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); const now = new Date().toISOString(); diagnose(p, ['incomplete-transcript', now, 'a'], ['incomplete-transcript', now, 'a'], ['incomplete-transcript', now]);
+  assert.equal((await p.trace()).gaps.transcripts_read_in_part, 2); assert.match((await p.cli(['report', '--trace'])).out, /2 transcripts were read only in part, so their tokens and cost may be too low/);
+});
+test('one id for two changes keeps the role and factory of each; the same id and change for another role is refused', async (t) => {
+  const p = project(t); p.pr(1, ['1'.repeat(40)]); p.pr(2, ['2'.repeat(40)]); const link = (pr, role, factory) => p.cli(['link', '--pr', pr, '--id', 'job', '--role', role, '--factory', factory, '--kind', 'wrote']);
+  await link('1', 'dev', 'team1'); assert.equal((await link('2', 'rev', 'team2')).code, 0); assert.deepEqual((await p.trace()).factories.map((f) => [f.factory, f.wrote]), [['team1', 1], ['team2', 1]]);
+  const r = await link('1', 'rev', 'team2'); assert.equal(r.code, 2); assert.match(r.err, /already declared by dev \(team1\)/); assert.equal(p.lines().length, 2);
 });

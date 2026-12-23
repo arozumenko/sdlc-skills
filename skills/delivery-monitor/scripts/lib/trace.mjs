@@ -14,6 +14,8 @@ import { coverage } from './transcript-backfill.mjs';
 export const GROUPS = ['factory wrote it', 'factory took part', 'another agent', 'main session only', 'unclear', 'cannot link', 'no link found'];
 export const PLACES = ['merged change', 'open change', 'change closed without a merge', 'another branch', 'unclear', 'no change'];
 const SEES = { claude: 'step and role', codex: 'step without role' };
+/** The diagnostics that say something is missing from the report. */
+const TOLD = new Set(['stop-hook-failed', 'main-session-capture-failed', 'links-failed', 'incomplete-transcript', 'budget-check-unavailable']);
 const isDeclared = (l) => l.evidence.every((e) => e.t === 'declared'), add = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
 const round = (n) => Math.round(n * 1e6) / 1e6;
 
@@ -37,9 +39,9 @@ function workerOf(step, who) {
 /** `since` and `until` choose the changes by when they reached the default branch, and the steps by their start. Without `since`: from the oldest record of any kind. */
 export function traceReport(repo, { since = null, until = null, exec, env = process.env, now = Date.now() } = {}) {
   const asked = checkedPeriod(since, until), hi = asked.until ? Date.parse(asked.until) : Infinity, profile = readProfile(repo), on = linksOn(repo);
-  const measured = periodSteps(repo, asked), began = [...measured.steps.map((s) => Date.parse(s.started_at)), ...[...readLinks(repo).steps.values()].flatMap((s) => [Date.parse(s.at), ...s.evidence.map((e) => e.at)])].reduce((a, b) => (b < a ? b : a), Infinity);
-  const period = { since: asked.since ?? (began < hi ? new Date(began).toISOString() : null), until: asked.until }, work = linkedWork(repo, { since: period.since, exec, partly: true });
-  if (asked.since == null) period.since = work.from; // earlier when a declared change is older than every record
+  const measured = periodSteps(repo, asked), told = readDiagnosticRecords(repo).filter((d) => TOLD.has(d.kind)), began = [...told.map((d) => Date.parse(d.at)), ...measured.steps.map((s) => Date.parse(s.started_at)), ...[...readLinks(repo).steps.values()].flatMap((s) => [Date.parse(s.at), ...s.evidence.map((e) => e.at)])].reduce((a, b) => (b < a && b < hi ? b : a), Infinity);
+  const period = { since: asked.since ?? (began < Infinity ? new Date(began).toISOString() : null), until: asked.until }, work = linkedWork(repo, { since: period.since, exec, partly: true });
+  if (asked.since == null) period.since = Date.parse(work.from) < hi ? work.from : null; // earlier when a declared change is older than every record
   const lo = period.since ? Date.parse(period.since) : 0, known = work.source.kind !== 'no data', listed = !work.source.direct_reason, linksOf = new Map(), byStep = new Map();
   for (const l of work.links) { linksOf.set(l.change, [...(linksOf.get(l.change) ?? []), l]); byStep.set(l.step, [...(byStep.get(l.step) ?? []), l]); }
 
@@ -62,12 +64,12 @@ export function traceReport(repo, { since = null, until = null, exec, env = proc
   });
   let missing = null; try { missing = coverage(repo, { env }).missing_from_store; } catch { /* shown as unknown */ }
   const file = join(resolveOwnerRepo(repo), '.agents', 'sdlc-skills.lock.json'); let hosts = null; try { const lock = JSON.parse(readFileSync(file, 'utf8')); if (lock.v === 1 && Array.isArray(lock.targets)) hosts = lock.targets; } catch { /* no install record */ }
-  const diagnostics = readDiagnosticRecords(repo).filter((d) => { const at = Date.parse(d.at); return at >= lo && at < hi; }), of = (kind) => diagnostics.filter((d) => d.kind === kind).length;
+  const diagnostics = told.filter((d) => { const at = Date.parse(d.at); return at >= lo && at < hi; }), of = (kind) => diagnostics.filter((d) => d.kind === kind).length;
   return { v: 'trace.v1', generated_at: nowIso(now), repository: work.repository, default_branch: work.defaultBranch, period, source: work.source,
     totals: known ? { pull_requests: changes.filter((c) => c.number != null).length, direct_commits: listed ? changes.filter((c) => c.number == null).length : null, housekeeping: changes.filter((c) => c.housekeeping).length } : null,
     groups: known ? groups : null, factories: known ? [...per.values()].sort((a, b) => b.wrote - a.wrote || b.took_part - a.took_part || a.factory.localeCompare(b.factory)) : null, changes: known ? changes : null,
     work: [...rows.values()].sort((a, b) => a.who.localeCompare(b.who) || b.steps - a.steps), places: known ? places : null, steps, time, limits: { ...measured.limits, check_unavailable: of('budget-check-unavailable') },
-    gaps: { people_without_steps: peopleWithoutSteps(repo), hosts: hosts?.map((host) => ({ host, sees: SEES[host] ?? 'nothing' })) ?? null, transcripts_not_recorded: missing, steps_without_start: measured.no_start, ...measured.unread, declared_without_change: known ? [...work.steps.values()].flatMap((s) => s.evidence).filter((e) => e.t === 'declared' && !used.has(e)).length : 0, steps_without_link_record: steps.filter((s) => s.kind !== 'codex' && !s.linked).length, captures_failed: of('stop-hook-failed') + of('main-session-capture-failed'), links_failed: of('links-failed'), malformed_links: work.malformed } };
+    gaps: { people_without_steps: peopleWithoutSteps(repo), hosts: hosts?.map((host) => ({ host, sees: SEES[host] ?? 'nothing' })) ?? null, transcripts_not_recorded: missing, steps_without_start: measured.no_start, ...measured.unread, declared_without_change: known ? [...work.steps.values()].flatMap((s) => s.evidence).filter((e) => e.t === 'declared' && !used.has(e)).length : null, steps_without_link_record: steps.filter((s) => s.kind === 'sub-agent' && !s.linked).length, captures_failed: of('stop-hook-failed') + of('main-session-capture-failed'), transcripts_read_in_part: new Set(diagnostics.filter((d) => d.kind === 'incomplete-transcript').map((d) => `${d.session} ${d.agent_id}`)).size, links_failed: of('links-failed'), malformed_links: work.malformed } };
 }
 
 const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map((h) => (/^(?:Who|Phase|Group|Factory|Place|Limit)$/.test(h) ? '---' : '---:')).join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`), ''];
@@ -104,6 +106,7 @@ export function renderTrace(d) {
     ...(g.transcripts_not_recorded == null ? ['- Whether transcripts on disk are missing from the records is unknown.'] : g.transcripts_not_recorded ? [`- ${count(g.transcripts_not_recorded, 'transcript')} on disk not in the records; \`backfill --transcripts\` adds them.`] : []),
     ...(g.steps_without_link_record ? [`- ${count(g.steps_without_link_record, 'step')} without a link record: from before links were recorded, or the recording failed or was off. \`backfill --links\` recovers what is still on disk.`] : []),
     ...(g.malformed_steps ? [`- ${count(g.malformed_steps, 'line')} of the step files cannot be read, so its cost is missing here.`] : []), ...(g.malformed_events ? [`- ${count(g.malformed_events, 'line')} of the event files cannot be read, so limits and tasks may be wrong.`] : []), ...(g.stops_without_record ? [`- ${count(g.stops_without_record, 'agent stop')} left no record: the host named no transcript, so an agent and its cost may be missing.`] : []),
+    ...(g.transcripts_read_in_part ? [`- ${count(g.transcripts_read_in_part, 'transcript was', 'transcripts were')} read only in part, so their tokens and cost may be too low.`] : []),
     ...(g.captures_failed ? [`- ${count(g.captures_failed, 'recording')} failed (\`doctor\` says why); the steps and their cost may be missing.`] : []), ...(g.declared_without_change ? [`- ${count(g.declared_without_change, 'declared link names', 'declared links name')} a change that was not found, or could not be read.`] : []),
     ...(g.links_failed ? [`- ${count(g.links_failed, 'time')} the links of a step could not be recorded (\`doctor\` says why).`] : []), ...(g.malformed_links ? [`- ${count(g.malformed_links, 'line')} of the links file cannot be read.`] : []), ...(g.steps_without_start ? [`- ${count(g.steps_without_start, 'step')} without a start time, left out.`] : []),
     '- When an agent commits edits that a person left in the folder, or squashes a person\'s branch, the commit counts as the agent\'s.', '- Work of a tool that a project starts itself is seen only when the project declares it (`link`).', '');

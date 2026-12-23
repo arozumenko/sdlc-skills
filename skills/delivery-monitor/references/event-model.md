@@ -169,7 +169,7 @@ line per stop that proved something new:
 | Field | Meaning |
 |---|---|
 | `v` | `link.v1` |
-| `step` | the step's key, as in the step file: `claude:<session>:<agent>`, or `claude:<session>:main.<segment>`, or `declared:<id>` for the `link` command |
+| `step` | the step's key, as in the step file: `claude:<session>:<agent>`, or `claude:<session>:main.<segment>`, or `declared:<id>#<change>` for the `link` command |
 | `role`, `factory`, `factory_version` | the role, and where it came from at that time; null when unknown or claimed by two factories |
 | `capture` | `hook`, `recovered` for `backfill --links`, or `declared` for `link` |
 | `at` | when the line was written |

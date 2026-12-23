@@ -170,7 +170,7 @@ Housekeeping is a title starting with `chore`, `docs` or `ci` (then `:` or `(`);
 its own title types with `housekeepingTypes` in the profile, for example `["board"]`, and its own factories with `factories`.
 "No link found" does not mean that a person did the work: a colleague's steps may be on another machine.
 
-`link` records work the monitor cannot see. The same `--id` and change twice is one record. The report counts it with its role's factory and marks it as
+`link` records work the monitor cannot see. The same `--id` and change twice is one record; for another role or factory it is refused. The report counts it with its role's factory and marks it as
 declared. It takes no cost, because the same run may already be imported. `--branch` records the commit the branch is at now, so call it before the merge.
 Name the factory with `--factory` when the role is not an installed one. `report --assess` is replaced by `--trace`; it still runs, for one release.
 
