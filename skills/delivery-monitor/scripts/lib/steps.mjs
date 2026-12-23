@@ -74,9 +74,9 @@ export function stepOwnership({ runs, resolved, doc, tc }) {
   return { byRun, itemOf, spendKey, tcKey, launches, owner };
 }
 
-/** `{ period, steps, no_start, unread, limits }`. A step: kind, key, role, models, tokens, cost_usd, `traced` (model, tokens and cost are all
+/** `{ period, steps, no_start, only_in_events, unread, limits }`. A step: kind, key, role, models, tokens, cost_usd, `traced` (model, tokens and cost are all
  * recorded), its plan and tasks, the limit it ran under and whether it crossed it. `no_start`: steps left out because no start is
- * recorded. `unread`: lines that cannot be read, and the keys of agent stops of the period that left no record. `limits`: the steps under a plan task's range (the budget guard checks those), and under the profile's defaults, which are
+ * recorded. `only_in_events`: steps that ended in the events and have no record of their own, so not in `steps`. `unread`: lines that cannot be read, and the keys of agent stops of the period that left no record. `limits`: the steps under a plan task's range (the budget guard checks those), and under the profile's defaults, which are
  * only compared here. Throws PRICES-INVALID or ATTRIBUTION-UNAVAILABLE as `taskCosts` does, and USAGE for a limit that is not a positive number. */
 export function periodSteps(repo, { since = null, until = null } = {}) {
   const period = checkedPeriod(since, until), prices = loadPricesChecked(repo).prices;
@@ -114,6 +114,7 @@ export function periodSteps(repo, { since = null, until = null } = {}) {
   const bucket = (kind, usd) => { const xs = steps.filter((s) => s.limit.kind === kind); return { ...(usd != null ? { usd } : {}), steps: xs.length, tokens: xs.reduce((n, s) => n + s.tokens, 0), cost_usd: round(xs.reduce((n, s) => n + s.cost_usd, 0)) }; };
   const closed = new Map(); for (const s of raw.snapshots) closed.set(s.dispatch_key, Math.max(closed.get(s.dispatch_key) ?? -Infinity, Date.parse(s.captured_at)));
   const lost = [...raw.gaps].filter((k) => within(period, raw.gapTimes.get(k)) && !((closed.get(k) ?? -Infinity) > Date.parse(raw.gapTimes.get(k))));
-  return { period, steps, no_start: noStart, unread: { malformed_steps: raw.malformed, malformed_events: resolved.counts.malformed + resolved.counts.unknownVersion, stops_without_record: lost }, limits: { plan_range: bucket('plan-range'), default_dispatch: bucket('default-dispatch', limits.dispatchUsd), default_session: bucket('default-session', limits.sessionUsd),
+  const only = doc.keys.filter((k) => !stored.has(k.dispatch_key) && within(period, k.started_at));
+  return { period, steps, no_start: noStart, only_in_events: { steps: only.length, cost_usd: round(only.reduce((n, k) => n + k.usd, 0)), without_cost: only.filter((k) => k.unpriced).length }, unread: { malformed_steps: raw.malformed, malformed_events: resolved.counts.malformed + resolved.counts.unknownVersion, stops_without_record: lost }, limits: { plan_range: bucket('plan-range'), default_dispatch: bucket('default-dispatch', limits.dispatchUsd), default_session: bucket('default-session', limits.sessionUsd),
     crossed: steps.filter((s) => s.crossed).map((s) => ({ step: s.key, limit: s.limit.kind, limit_usd: s.limit.usd ?? s.limit.items.reduce((n, i) => n + i.high_usd, 0), cost_usd: s.cost_usd })) } };
 }

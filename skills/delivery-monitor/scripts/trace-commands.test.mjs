@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { main } from './delivery.mjs';
 import { appendLinks } from './lib/links.mjs';
 import { gap } from './lib/dispatches.mjs';
+import { appendObservation, makeObservation } from './lib/events.mjs';
 import { deliveryDir } from './lib/paths.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -209,4 +210,18 @@ test('one id declared for a branch and later for its pull request is one link, w
   const p = project(t); p.git('switch', '-q', '-c', 'x'); p.git('commit', '-q', '--allow-empty', '-m', 'some work'); const sha = p.git('rev-parse', 'HEAD'); p.git('switch', '-q', 'main'); p.pr(1, [sha]);
   const link = async (...a) => assert.equal((await p.cli(['link', '--id', 'run', '--role', 'dev', '--factory', 'team', ...a])).code, 0); await link('--branch', 'x', '--kind', 'took part'); await link('--pr', '1', '--kind', 'wrote');
   const j = await p.trace(), c = j.changes.find((x) => x.number === 1); assert.deepEqual([c.links.length, c.links[0].kind, c.links[0].evidence.length, c.group, j.groups['factory wrote it'].declared_links, j.gaps.declared_without_change], [1, 'wrote', 2, 'factory wrote it', 1, 0]);
+});
+test('recording that is switched off in this project is said', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); const lock = (delivery_tracking) => writeFileSync(join(p.repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ v: 1, targets: ['claude'], delivery_tracking }));
+  lock('on'); assert.equal((await p.trace()).gaps.recording_off, false); lock('off'); assert.equal((await p.trace()).gaps.recording_off, true); assert.match((await p.cli(['report', '--trace'])).out, /recording is switched off in this project/i);
+});
+test('a step that only the events know is counted with its cost, in its period', async (t) => {
+  const p = project(t); p.agent('a', 'js-dev', p.run('ls')); await p.collect(); const at = new Date().toISOString(), usage = { m: { input: 2_000_000, output: 0, cache_write: 0, cache_write_1h: 0, cache_read: 0 } };
+  for (const [id, agent] of [['gone', { turns: 1, cost_usd: 2, split: 1, usage, unpriced_models: [] }], ['old', { turns: 1 }]]) for (const event of ['dispatched', 'dispatch_ended']) appendObservation(p.repo, makeObservation({ user: null, host: 'claude', plan: 'p/run-1', item_id: null, ref: null, level: null, basis: 'observed', event, at, source: 'hook', source_record_id: `claude:s9:${id}`, transition_id: `unattributed/${event}/${id}`, agentId: id, meta: { unattributed: true, stage: 'build', ...(event === 'dispatch_ended' ? { agent } : {}) } }));
+  const j = await p.trace(); assert.deepEqual([j.gaps.steps_only_in_events, j.steps.length], [{ steps: 2, cost_usd: 2, without_cost: 1 }, 1]); assert.match((await p.cli(['report', '--trace'])).out, /2 steps are known only from the events and are not in the tables above: \$2\.00, and 1 without a cost/);
+  assert.equal((await p.trace('--since', soon(1))).gaps.steps_only_in_events.steps, 0);
+});
+test('naming the factory settles a declaration that several factories could own', async (t) => {
+  const p = project(t); p.pr(1, ['1'.repeat(40)]); const step = 'declared:job#1', now = Date.now(); appendLinks(p.repo, { step, role: 'dev', factory: null, factory_version: null, disputed: true, capture: 'declared', evidence: [{ t: 'declared', kind: 'wrote', pr: 1, at: now }] }, { now: now - 1000 });
+  assert.equal(groupOf(await p.trace())[1], 'another agent'); const say = () => p.cli(['link', '--pr', '1', '--id', 'job', '--role', 'dev', '--factory', 'team-a', '--kind', 'wrote']); assert.equal((await say()).code, 0); assert.equal(groupOf(await p.trace())[1], 'factory wrote it'); await say(); assert.equal(p.lines().length, 2);
 });
