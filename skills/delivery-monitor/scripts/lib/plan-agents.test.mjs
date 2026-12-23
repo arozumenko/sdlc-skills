@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deliveryDir } from './paths.mjs';
-import { knownFactories, planAgents, planFactories, planParticipants, rosterNews } from './plan-agents.mjs';
+import { installRecordProblem, knownFactories, planAgents, planFactories, planParticipants, rosterNews } from './plan-agents.mjs';
 import { validRoster } from './roster.mjs';
 
 const project = (t) => { const d = realpathSync(mkdtempSync(join(tmpdir(), 'dm-agents-'))); t.after(() => rmSync(d, { recursive: true, force: true })); execFileSync('git', ['init', '-q', '-b', 'main', d]); return d; };
@@ -88,13 +88,13 @@ test('an agent a plan of shipped factories loses to a dispute is named; a disput
 });
 test('news: agents installed since, a factory without an agent, and an install record that cannot be read', (t) => {
   const repo = project(t); profile(repo, [{ name: 'data-team', owner: 'T', roles: ['etl-dev'] }]); agents(repo, ['js-dev']);
-  const run = planParticipants(repo, ['feature-development', 'data-team']), quiet = { missing: [], disputed: [], unread: false, empty: [], damaged: false };
+  assert.equal(installRecordProblem(repo), null);
+  const run = planParticipants(repo, ['feature-development', 'data-team']), quiet = { missing: [], disputed: [], empty: [], damaged: false };
   assert.deepEqual(rosterNews(repo)(run), { ...quiet, empty: ['data-team'] });
   agents(repo, ['etl-dev', 'tech-lead']); assert.deepEqual(rosterNews(repo)(run).missing, ['etl-dev', 'tech-lead']);
   assert.deepEqual(rosterNews(repo)(planParticipants(repo, ['feature-development', 'data-team'])), quiet);
   mkdirSync(join(repo, '.agents'), { recursive: true }); writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), '<<<<');
-  const cut = planParticipants(repo, ['feature-development', 'data-team']); assert.deepEqual(rosterNews(repo)(cut), { ...quiet, unread: true, empty: ['data-team'] });
-  assert.deepEqual(rosterNews(repo)(planParticipants(repo, ['feature-development'])), { ...quiet, unread: true }, 'it may name further agents of a shipped factory');
+  const cut = planParticipants(repo, ['feature-development', 'data-team']); assert.deepEqual(rosterNews(repo)(cut), { ...quiet, empty: ['data-team'] }); assert.match(installRecordProblem(repo), /cannot be read/);
 });
 test('an agent that the roster admits for one factory also counts for the factory that claims it', (t) => {
   const repo = project(t); agents(repo, ['designer', 'js-dev']); lock(repo, { claude: { designer: from('product-management') } });

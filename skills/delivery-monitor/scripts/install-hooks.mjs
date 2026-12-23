@@ -10,7 +10,7 @@ import { currentSession, deliveryDir, sessionPath, sessionsDir, resolveOwnerRepo
 import { peopleWithoutSteps } from './lib/dispatches.mjs';
 import { listRuns } from './lib/plan.mjs';
 import { checkoutOf, git as gitq, gitState } from './lib/git.mjs';
-import { planAgents, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
+import { installRecordProblem, planAgents, rosterNews, rosterNewsText } from './lib/plan-agents.mjs';
 import { UNCONDITIONAL_CAVEATS, budgetCheckText, readDiagnostics } from './lib/report.mjs';
 import { budgetCheckState } from './lib/budget.mjs';
 import { pricesAge, pricesStaleText } from './lib/cost.mjs';
@@ -240,6 +240,8 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   const stalePrices = pricesStaleText(pricesAge(repo, { now }));
   if (stalePrices) add('warning', `prices: stale — ${stalePrices}`);
   const open = runs.filter((r) => r.status === 'open'), newsOf = open.length ? rosterNews(repo, { checkout: ranIn ?? asked }) : null;
+  const recordProblem = open.length ? installRecordProblem(repo, { checkout: ranIn ?? asked }) : null;
+  if (recordProblem) add('warning', `roster: ${recordProblem}`);
   for (const r of open) {
     const news = planAgents(r) ? rosterNewsText(r, newsOf(r)) : null;
     if (news) add('warning', `roster: ${news}`);
