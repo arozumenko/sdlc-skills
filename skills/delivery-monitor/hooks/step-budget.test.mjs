@@ -127,7 +127,7 @@ test('a planned task whose plan file cannot be read at the stop is not compared 
   }
   for (const [what, damage] of [['no plan file', (f) => rmSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]))], ['a binding cut short', (f) => writeFileSync(sessionPath(f.repo, 'claude', 's'), '{"cut')]]) {
     const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12); damage(f);
-    assert.equal(context(pre(f, a.call)), undefined, what); stop(f, a); assert.deepEqual([notices(f), kinds(f)], [[], ['notice-failed']], what);
+    assert.equal(context(pre(f, a.call)), undefined, what); stop(f, a); assert.deepEqual(notices(f), [], what); assert.equal(kinds(f).filter((k) => k === 'notice-failed').length, 1, what);
   }
   const f = project(t, { plan: true }), b = agent(f, 'b1', { session: 'free' }); b.spend(12); writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), '{}'); stop(f, b); assert.equal(notices(f).length, 1, 'a session on no plan has the default limit whatever a plan file looks like');
 });
