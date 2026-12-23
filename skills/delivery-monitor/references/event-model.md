@@ -161,6 +161,27 @@ lines; the `BACKFILL` line carries `retracted=<n>`. A retracted id that is deriv
 With `--since`/`--cutoff` the window is partial, so reconciliation is skipped with a `NOTE`. Likewise when `gh` returns exactly its `--limit` (`PR_LIMIT`, 1000) PRs: the list may be truncated, so nothing is retracted; reconcile from a complete list with `--from-json`.
 
 
+## The links file
+
+`links-<user>.jsonl` is append-only and separate from the event and step files, so an older version of this skill ignores it. One
+line per stop that proved something new:
+
+| Field | Meaning |
+|---|---|
+| `v` | `link.v1` |
+| `step` | the step's key, as in the step file: `claude:<session>:<agent>`, or `claude:<session>:main.<segment>` |
+| `role`, `factory`, `factory_version` | the role, and where it came from at that time; null when unknown or claimed by two factories |
+| `capture` | `hook`, or `recovered` for `backfill --links` |
+| `at` | when the line was written |
+| `evidence` | a list, empty when the step touched no change |
+
+Evidence is stored, not conclusions. `{t: "commit", sha, kind, how, at, branch}`: a commit the step made (`how`: its `id` or `message`
+is in the command or its output, or only the `time` fits; `log gone`: git no longer has the log, so `sha` is
+null, and `from`, `to` and a hash of the message's first line, `said`, let the reader look for it among the pull requests' commits).
+`{t: "replaced", from, to}`: a commit an amend, rebase or cherry-pick replaced. `{t: "act", verb, pr | sha}`: a review, diff, merge or
+checkout. The reader settles a commit that two steps claim, treats an agent that the host copied into a resumed session as one step,
+and joins commits with pull requests each time it runs. A failure to record leaves the diagnostic `links-failed` and nothing else.
+
 ## Budget events
 
 The task budget is a best-effort guard, not a ceiling (its limits: SKILL.md, "Task USD budget guard").

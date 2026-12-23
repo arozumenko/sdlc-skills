@@ -53,6 +53,9 @@ node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --git --plan 
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --pr --plan sec/run-1 [--from-json prs.json] [--since <iso>] [--dry-run]
 #    Recover dispatch usage independently of any plan; this does not add task observations
 node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --transcripts [--since <iso>] [--dry-run]
+#    Which step worked on which pull request, with the proof (needs gh); and the same for steps from before links were recorded
+node .claude/skills/delivery-monitor/scripts/delivery.mjs links --list [--since <iso>] [--json]
+node .claude/skills/delivery-monitor/scripts/delivery.mjs backfill --links [--since <iso>] [--dry-run]
 # 4. Claude Code hooks (init wires them)
 node .claude/skills/delivery-monitor/scripts/install-hooks.mjs            # --remove undoes, --doctor checks
 # 5. Read
@@ -112,6 +115,15 @@ The base spend report still succeeds. Recovered spend is shown in `spend`, and `
 The spend window selects **dispatches started in `[since, until)`** and includes their lifetime usage. Start time is the
 earliest resolved legacy `dispatched` time, else the store's start. `unknown-start` keys are included only without a window.
 `status` adds the same for dispatches started in the last seven days, even on `NO-PLAN` or `NO-EVENTS`.
+
+**Links.** When a sub-agent or the main session stops, the hook also records what its own commands proved about commits and pull
+requests, in `links-<user>.jsonl`, with or without a plan, a branch of its own or a worktree. `links --list` joins that with the pull
+requests on GitHub and shows each change with the steps that worked on it: `wrote` (it made a commit of the change), `took part`
+(it reviewed, diffed, merged or checked it out) or `unclear` (evidence, but not enough to say). A branch name alone never links, and
+a change without a recorded step says so. Each step carries the factory and version the installer recorded for its role in
+`.agents/sdlc-skills.lock.json`; name your own teams in `profile.json`: `"factories": [{"name": "…", "version": "…", "roles": ["…"]}]`.
+Limits: Claude Code only; a commit of edits a person left in the folder counts as the agent's. `captureBranch: false` switches
+links off. `backfill --links` reads the transcripts still on disk; it only adds, and git may no longer have the log of old work.
 
 `backfill --transcripts` scans the main checkout's Claude project transcripts (`$CLAUDE_CONFIG_DIR/projects`, else
 `~/.claude/projects`), children first, then parents for enrichment and coverage. A failed child is isolated and counted as `failed=N`. It captures orphan children when their identity is corroborated by parent results, metadata, or their own records. Uncorroborated files count as unidentified. `--since`
