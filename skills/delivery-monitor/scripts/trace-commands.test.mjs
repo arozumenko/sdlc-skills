@@ -133,7 +133,7 @@ test('the direct commits are "no data", not zero, when the default branch is not
   const p = project(t), [a, sha] = p.commit('a', 'some work'); p.agent('a', 'js-dev', a); p.pr(1, [sha]); await p.collect(); p.git('switch', '-q', 'a'); p.git('branch', '-q', '-D', 'main');
   let j = await p.trace(); assert.deepEqual([j.totals.pull_requests, j.totals.direct_commits, j.groups['no link found'].direct_commits], [1, null, null]); assert.match(j.source.direct_reason, /main is not in this checkout/); assert.match((await p.cli(['links', '--list'])).out, /not known: main is not in this checkout/);
   assert.match((await p.cli(['report', '--trace'])).out, /made straight to the branch: no data/); assert.equal((await p.trace_()).source.kind, 'no data');
-  p.git('switch', '-q', '-c', 'main'); p.git('commit', '-q', '--allow-empty', '-m', 'tip'); writeFileSync(join(p.repo, '.git', 'shallow'), `${p.git('rev-parse', 'HEAD')}\n`);
+  p.git('switch', '-q', '-c', 'main'); execFileSync('git', ['-C', p.repo, 'commit', '-q', '--allow-empty', '-m', 'tip'], { env: { ...ENV, GIT_COMMITTER_DATE: soon() } }); writeFileSync(join(p.repo, '.git', 'shallow'), `${p.git('rev-parse', 'HEAD')}\n`);
   j = await p.trace(); assert.equal(j.totals.direct_commits, null); assert.match(j.source.direct_reason, /shallow/);
 });
 test('a checkout that lacks a merged pull request says how far it knows the direct commits', async (t) => {
