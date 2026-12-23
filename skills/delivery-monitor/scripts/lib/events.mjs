@@ -170,7 +170,7 @@ export function resolveObservations(repo, { detail = false } = {}) {
         observation_id: id,
         revision: top,
         plan: variants[0].plan,
-        variants: variants.map((v) => ({ item_id: v.item_id, transition_id: v.transition_id, basis: v.basis, source: v.source, plan: v.plan })),
+        variants: variants.map((v) => ({ item_id: v.item_id, transition_id: v.transition_id, basis: v.basis, source: v.source, plan: v.plan, event: v.event, at: v.at })),
         paths: entry.paths,
       });
       continue;

@@ -9,6 +9,8 @@ import { main } from './delivery.mjs';
 import { collectSamples } from './lib/calibrate.mjs';
 import { snapshotFromTranscript } from './lib/dispatches.mjs';
 import { makeObservation, resolveObservations } from './lib/events.mjs';
+import { resolvedUnderCurrentIds } from './lib/renames.mjs';
+import { selectOccurrences } from './lib/timeline.mjs';
 import { deliveryDir, runPath } from './lib/paths.mjs';
 
 const NOW = Date.parse('2026-11-18T12:00:00Z'), RUN = 'sec/run-1';
@@ -164,4 +166,12 @@ test('two disagreeing copies of a record made before a rename are settled by a c
   for (const [name, at] of [['one', DONE], ['two', '2026-11-03T09:00:00.000Z']]) record(p, name, { item_id: id('A'), ref: 'A', host: 'cli', source: 'cli', source_record_id: 'd1', event: 'done', at, transition_id: `${id('A')}/done/episode-1` });
   await p.register('B', 'A'); await p.cli(['event', 'B', 'done', '--id', 'd1', '--at', DONE, '--revision', '1']);
   assert.equal(resolveObservations(p.repo).conflicts.length, 0); assert.equal((await p.row('B')).done_at, DONE);
+});
+for (const renamed of [false, true]) test(`done, reopened${renamed ? ', renamed' : ''} and done again, twice: every completion counts`, async (t) => {
+  const p = await project(t), now = renamed ? 'B' : 'A', day = (d, h) => `2026-11-0${d}T${h}:00:00.000Z`; await p.register('A');
+  await p.cli(['event', 'A', 'done', '--id', 'd1', '--at', day(1, '12')]); await p.cli(['event', 'A', 'reopened', '--id', 'r1', '--at', day(1, '13')]); if (renamed) await p.register('B', 'A');
+  await p.cli(['event', now, 'done', '--id', 'd2', '--at', day(4, '10')]); await p.cli(['event', now, 'reopened', '--id', 'r2', '--at', day(4, '11')]);
+  const turns = () => { const c = resolvedUnderCurrentIds(resolveObservations(p.repo), [JSON.parse(readFileSync(runPath(p.repo, RUN), 'utf8'))]); return selectOccurrences(c.active, c.conflicts).occurrences.filter((o) => ['done', 'reopened'].includes(o.event)).map((o) => `${o.event} ${o.at.slice(8, 13)}`); };
+  assert.deepEqual(turns(), ['done 01T12', 'reopened 01T13', 'done 04T10', 'reopened 04T11']); await p.cli(['event', now, 'done', '--id', 'd3', '--at', day(5, '10')]);
+  assert.equal(turns().at(-1), 'done 05T10'); const r = await p.row(now); assert.deepEqual([r.state, r.done_at], ['done', day(1, '12')]);
 });

@@ -17,6 +17,7 @@ import { PR_LIMIT, derivePrObservations, readMergedPrs } from './lib/pr-backfill
 import { makeRoster, unmappedFactories } from './lib/roster.mjs';
 import { assemble, renderMarkdown, renderHtml, renderStatus, renderBudgetCoverage, budgetCheckText, SCHEMA, assessPeriod, parseDeclared, readDiagnosticRecords, renderAssessMarkdown } from './lib/report.mjs';
 import { HOUSEKEEPING_TYPE, assess } from './lib/assess.mjs';
+import { episodeOf } from './lib/timeline.mjs';
 import { effortRollup } from './lib/effort.mjs';
 import { doctorReport, hookRel, skillRootOf } from './install-hooks.mjs';
 import { CALIBRATION_FILE, buildCalibration, collect, fillEstimates, readCalibration } from './lib/calibrate.mjs';
@@ -361,17 +362,12 @@ function buildEvent(repo, run, item, ev, f, token, now) {
  * Equivalent facts recorded twice under different tokens (e.g. two teammates both reporting the
  * same `done` at the same instant) are NOT a disagreement and are allowed to coalesce.
  *
- * M1's `done`/`cancelled`/`reopened` transition_id is always the literal `.../episode-1` — it does
- * NOT vary per reopen episode — so a later episode's `done` legitimately reuses the exact same
- * occurrence key as an earlier episode's `done` (see F11/deferred-episode) without being a
- * disagreement about the SAME fact. `history` (the item's own sorted done/cancelled/reopened
- * history) lets us tell those apart: two records only conflict when they fall in the same episode
- * (no `reopened` between them) — across a reopen they are, by construction, different episodes. */
+ * Two finishes with a reopen between them are not a disagreement, nor two reopens with a finish between them (`episodeOf`);
+ * `history` is the item's own. */
 function conflictingRecord(activeList, rec, history) {
-  const episodeOf = (at) => history.filter((h) => h.event === 'reopened' && h.at <= at).length;
-  const episode = episodeOf(rec.at);
+  const episode = episodeOf(rec, history);
   return activeList.find((o) => o.source === rec.source && o.plan === rec.plan && o.item_id === rec.item_id && o.transition_id === rec.transition_id
-    && o.basis === rec.basis && o.observation_id !== rec.observation_id && episodeOf(o.at) === episode && factKey(o) !== factKey(rec)) ?? null;
+    && o.basis === rec.basis && o.observation_id !== rec.observation_id && episodeOf(o, history) === episode && factKey(o) !== factKey(rec)) ?? null;
 }
 
 function cmdEvent(repo, p, io, now) {

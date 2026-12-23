@@ -12,7 +12,19 @@ export const carriesCrossing = (o) => o.event === 'dispatch_ended' && o.meta?.ag
 export function markCostGap(it, why) { it.cost_incomplete = true; if (!it.cost_gaps.includes(why)) it.cost_gaps.push(why); }
 const TERMINAL = new Set(['done', 'cancelled']);
 const DEFERRED = new Set(['review_requested', 'review_returned', 'review_approved', 'review_history', 'scope_declared', 'gate_observed', 'outcome_observed']);
-const key = (o) => JSON.stringify([o.plan, o.item_id ?? '', o.transition_id, o.basis]);
+const FINISH = new Set(['done', 'cancelled']);
+/** How many reopens came before this finish, or finishes before this reopen, in `history` of the same item. Every finish of an item
+ * has the same transition id, and so has every reopen; two of them are rivals only when this number is the same. */
+export function episodeOf(o, history) {
+  const other = FINISH.has(o.event) ? (x) => x.event === 'reopened' : o.event === 'reopened' ? (x) => FINISH.has(x.event) : null;
+  return other && o.at ? history.filter((x) => other(x) && x.at <= o.at).length : 0;
+}
+/** The occurrence a record is about. */
+function occurrenceKeys(observations) {
+  const turns = new Map(), of = (o) => JSON.stringify([o.plan, o.item_id ?? '']);
+  for (const o of observations) if (o.status === 'active' && (FINISH.has(o.event) || o.event === 'reopened')) { const k = of(o); (turns.get(k) ?? turns.set(k, []).get(k)).push(o); }
+  return (o) => JSON.stringify([o.plan, o.item_id ?? '', o.transition_id, o.basis, episodeOf(o, turns.get(of(o)) ?? [])]);
+}
 // Replay order: by time, then transition id — except that at the same instant a defect_fixed comes after every other event, so
 // a fix recorded with its defect's own clock (a batch without `at`, a date-only export) attaches to it instead of preceding it.
 const replayOrder = (a, b) => a.at.localeCompare(b.at) || (a.event === 'defect_fixed') - (b.event === 'defect_fixed') || a.transition_id.localeCompare(b.transition_id);
@@ -25,7 +37,7 @@ const replayOrder = (a, b) => a.at.localeCompare(b.at) || (a.event === 'defect_f
  * (plan, item_id, transition_id, basis) key here, at its own source rank, so every occurrence any
  * variant disputes is blocked, regardless of position within `variants[]` or entry order. */
 export function selectOccurrences(observations, ledgerConflicts = []) {
-  const groups = new Map();
+  const groups = new Map(), key = occurrenceKeys(observations);
   for (const o of observations) { if (o.status !== 'active') continue; const k = key(o); (groups.get(k) ?? groups.set(k, []).get(k)).push(o); }
 
   const conflictRank = new Map(); // occurrence key -> best (lowest) SOURCE_RANK among all variants disputing it
