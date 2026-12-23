@@ -1000,4 +1000,5 @@ test('plan roster names the agents it takes off the plan, and says why when the 
   writePlan(repo, plan(2, [{ ref: 'TASK-001' }])); const unknown = cli('plan', 'register', '--from', 'plan.md', '--id', 'reg-2', '--at', '2026-09-17T08:00:00Z', '--factories', 'feature-development,data-team');
   assert.notEqual(unknown.status, 0); assert.equal(unknown.stderr.match(UNREAD).length, 1);
   const r = cli('plan', 'roster', '--plan', 'sec/run-1'); assert.equal(r.stdout, 'PLAN sec/run-1 roster=js-dev removed=builder\n'); assert.equal(r.stderr.match(UNREAD).length, 1);
+  cli('plan', 'close', 'sec/run-1'); for (const c of ['status', 'doctor']) assert.equal(cli(c).stdout.match(UNREAD)?.length, 1, `${c} with no open plan`);
 });

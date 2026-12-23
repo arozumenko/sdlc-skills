@@ -240,7 +240,7 @@ export function doctorFindings(repo, rel, { env = process.env, git = gitq, gitEx
   const stalePrices = pricesStaleText(pricesAge(repo, { now }));
   if (stalePrices) add('warning', `prices: stale — ${stalePrices}`);
   const open = runs.filter((r) => r.status === 'open'), newsOf = open.length ? rosterNews(repo, { checkout: ranIn ?? asked }) : null;
-  const recordProblem = open.length ? installRecordProblem(repo, { checkout: ranIn ?? asked }) : null;
+  const recordProblem = installRecordProblem(repo, { checkout: ranIn ?? asked });
   if (recordProblem) add('warning', `roster: ${recordProblem}`);
   for (const r of open) {
     const news = planAgents(r) ? rosterNewsText(r, newsOf(r)) : null;
