@@ -48,7 +48,8 @@ test('a commit whose log is gone: found by its message and time, else it stays w
   assert.deepEqual(links(step(lost()), [pr(1, [sha('1')])]), [[1, 'wrote']]);
   assert.deepEqual(links(step(lost({ said: [] })), [pr(1, [sha('1')])]), []); assert.deepEqual(links(step(lost({ from: T + 5000, to: T + 6000 })), [pr(1, [sha('1')])]), []);
   assert.deepEqual(links(step(lost()), [], [{ sha: sha('1'), at: T, authored: T, subject: 'c 1', shas: [sha('1')] }]), [[sha('1'), 'wrote']]);
-  const twin = { sha: sha('2'), at: T, subject: 'c 1' }; assert.deepEqual(links(step(lost()), [pr(1, [sha('1')]), pr(2, [], { commits: [twin] })]), [[1, 'unclear'], [2, 'unclear']], 'it fits two commits');
+  const twin = { sha: sha('2'), at: T, subject: 'c 1' }; assert.deepEqual(links(step(lost()), [pr(1, [sha('1')]), pr(2, [], { commits: [{ ...twin, at: T + 500 }] })]), [[1, 'unclear'], [2, 'unclear']], 'it fits two commits');
+  assert.deepEqual(links(step(lost()), [pr(1, [], { commits: [twin], base: 'mission' }), pr(2, [sha('1')])]), [[1, 'wrote'], [2, 'wrote']], 'one commit before and after a rebase');
   const two = step(lost()); two.set('claude:s:b', { step: 'claude:s:b', evidence: [lost()] }); assert.deepEqual(links(two, [pr(1, [sha('1')])]), [[1, 'unclear'], [1, 'unclear']], 'two steps fit one commit');
   two.set('claude:s:b', { step: 'claude:s:b', evidence: [commit(sha('1'))] }); assert.deepEqual(linkSteps(two, { defaultBranch: 'main', repository: 'o/r', prs: [pr(1, [sha('1')])], direct: [] }).map((l) => [l.step, l.kind]), [['claude:s:b', 'wrote']], 'another step proved it is its own');
 });
