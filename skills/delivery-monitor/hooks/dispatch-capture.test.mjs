@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleStop } from './dispatch-hook.mjs';
-import { parseTranscript } from '../scripts/lib/transcript.mjs';
+import { parseTranscript } from '../scripts/lib/transcript-reader.mjs';
 import { deliveryDir, sessionsDir, sessionPath } from '../scripts/lib/paths.mjs';
 import { readDispatches } from '../scripts/lib/dispatches.mjs';
 import { saveRun } from '../scripts/lib/plan.mjs';

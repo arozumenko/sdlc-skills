@@ -21,7 +21,7 @@ import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatche
 
 import { budgetedItem, budgetInputs, recordBudget } from '../scripts/lib/budget.mjs';
 import { taskCosts, taskKey } from '../scripts/lib/task-costs.mjs';
-import { parseTranscript } from '../scripts/lib/transcript.mjs';
+import { parseTranscript } from '../scripts/lib/transcript-reader.mjs';
 import { recordMainSession } from '../scripts/lib/main-session.mjs';
 
 export const SUPPORTED_SHAPES = ['claude-projects-subagents-v1'];
