@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New: the factory installs the `delivery-monitor` skill, switched off.
+  `init delivery-tracking on` records the cost and time of each agent run.
 - Fix: three usability gaps found in real runs. The audit guide's step now
   admits ("List the network requests"). The modeler re-checks its own
   corrected model: it edits its unstamped source, or strips `state`,

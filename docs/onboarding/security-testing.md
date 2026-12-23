@@ -107,8 +107,9 @@ npx github:arozumenko/sdlc-skills init --factory security-testing
 
 This installs the 3 agents into `.claude/agents/`, their 5 skills
 (`security-engagement`, `secure-code-review`, `threat-modeling`,
-`security-test-planning`, `risk-register`, plus the reused `memory` and
-`knowledge-curation`), seeds `.agents/security-testing/knowledge/` (the
+`security-test-planning`, `risk-register`, plus the reused `memory`,
+`knowledge-curation` and `delivery-monitor`, which is off by default when this
+factory is installed alone), seeds `.agents/security-testing/knowledge/` (the
 engagement template, the finding schema, the report template), seeds a
 per-role briefing into `.agents/memory/<role>/`, wires the context hooks, and
 splices the team conventions into `AGENTS.md` / `CLAUDE.md` under

@@ -301,6 +301,19 @@ describe("delivery tracking default", { concurrency: true }, () => {
     assert.equal(lock(cwd).delivery_tracking, "on");
   });
 
+  test("security-testing alone brings the monitor switched off; one command switches it on, and an update keeps that", async () => {
+    const cwd = project();
+    await init(cwd, "--factory", "security-testing");
+    assert.ok(existsSync(join(cwd, ".claude", "skills", "delivery-monitor", "SKILL.md")));
+    assertNone(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "n/a");
+    await tracking(cwd, "on");
+    assertWired(cwd);
+    await init(cwd, "--factory", "security-testing", "--update");
+    assertWired(cwd);
+    assert.equal(lock(cwd).delivery_tracking, "on");
+  });
+
   test("test-automation added to a project that tracks leaves tracking on", async () => {
     const cwd = project();
     await init(cwd, "--factory", "feature-development");

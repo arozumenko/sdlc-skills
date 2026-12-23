@@ -53,6 +53,32 @@ npx github:arozumenko/sdlc-skills init --skills security-testing/secure-code-rev
 filled-in starting point — edit the fenced ` ```json engagement ` block, then
 re-run `init`.
 
+## Cost and time of a run (optional)
+
+The factory installs the `delivery-monitor` skill switched off. To record what
+each agent run costs and how long it takes, run this in the project (Claude
+Code only):
+
+```bash
+npx --allow-git=all github:arozumenko/sdlc-skills init delivery-tracking on
+```
+
+The records hold role names, times, token counts, models, branches and
+references such as ticket numbers. The setting `capturePrompts` (off by default)
+adds the short description of each dispatch. They are written to
+`.agents/telemetry/delivery/`; a new install keeps them out of git.
+The monitor also keeps `.pending-*` working files in that folder, which git
+ignores. Those of a running agent hold parts of its transcript, such as its
+prompt, and are normally deleted when it ends; others stay. None of this passes
+the factory's redaction.
+
+While tracking is on, warnings appear when an agent run, a main session or a
+planned task passes its cost limit, unless the project switched them off. In a
+project that also has a factory which tracks by default, such as
+`feature-development`, an install can switch tracking on; the installer then
+says so. `init delivery-tracking off` switches it off, and later installs keep
+that choice.
+
 ## How an assessment runs
 
 Ten phases, one command (or dispatch) each; the result line says it
