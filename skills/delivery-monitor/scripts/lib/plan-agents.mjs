@@ -61,8 +61,8 @@ export function planFactories(run) {
 }
 
 /** `(run) → {missing, disputed, unread, empty, damaged}`: how the plan differs from the project as it is installed now.
- * `missing`: agents a refresh would admit. `disputed`: [role, claims] of agents left out because several factories claim them.
- * `unread`: an install record cannot be read, so agents outside the shipped map are left out. `empty`: factories with no admitted agent. */
+ * `missing`: agents a refresh would admit. `disputed`: [role, claims] of agents it would leave out because several factories claim them.
+ * `unread`: an install record cannot be read, so agents that only it or the profile names are left out. `empty`: factories with no admitted agent. */
 export function rosterNews(repo, { checkout = repo } = {}) {
   const records = factoryRecords(repo, checkout), agents = claudeAgents(records, checkout);
   return (run) => {
@@ -71,7 +71,7 @@ export function rosterNews(repo, { checkout = repo } = {}) {
     return {
       missing: [...now].filter((role) => !admitted.has(role)).sort(),
       disputed: [...agents].filter(([role, { claims }]) => claims.length > 1 && !now.has(role) && claims.some((f) => factories.includes(f))).map(([role, { claims }]) => [role, claims]),
-      unread: records.unread && factories.some((f) => !rolesOf(f).length),
+      unread: records.unread,
       empty: factories.filter((f) => ![...admitted].some((role) => isOf(role, f))),
       damaged: addedOf(run) === null,
     };
@@ -82,7 +82,7 @@ export function rosterNewsText(run, { missing, disputed, unread, damaged }) {
   const said = [];
   if (damaged) said.push('has a damaged `added` field, so only its roster counts');
   if (missing.length) said.push(`does not admit ${missing.join(', ')}: no work of these agents is recorded on it`);
-  if (disputed.length) said.push(`leaves out ${disputed.map(([role, claims]) => `${role} (claimed by ${claims.join(', ')})`).join(', ')}: name one factory for it in the profile or the install record first`);
-  if (unread) said.push('leaves out agents, because an install record (.agents/sdlc-skills.lock.json) cannot be read: repair it first');
+  if (disputed.length) said.push(`cannot admit ${disputed.map(([role, claims]) => `${role} (claimed by ${claims.join(', ')})`).join(', ')} at a refresh: name one factory for it in the profile or the install record first`);
+  if (unread) said.push('may miss agents at a refresh, because an install record (.agents/sdlc-skills.lock.json) cannot be read: repair it first');
   return said.length ? `${run.run} ${said.join('; ')}. Run \`plan roster --plan ${run.run}\`` : null;
 }

@@ -128,6 +128,12 @@ function requireAgents(plan, expected) {
   const asked = [...new Set(String(expected).split(',').map((s) => s.trim()).filter(Boolean))].sort(), now = [...planAgents(plan)].sort();
   if (asked.join() !== now.join()) throw cliError('USAGE', `roster must equal installed participating-factory union: ${now.join(',') || 'none'}`);
 }
+/** Says how the plan just saved still differs from the installation; returns the news. */
+function warnRoster(repo, run, io) {
+  const news = rosterNews(repo, { checkout: checkoutOf(repo) })(run), text = rosterNewsText(run, news);
+  if (text) io.stderr.write(`WARN ROSTER: ${text}\n`);
+  return news;
+}
 function cmdPlanRegister(repo, f, io, now) {
   const file = requireValue(f, 'from') ? resolve(repo, f.from) : null, token = f.id;
   if (!file || !token) throw cliError('USAGE', 'plan register needs --from <file> --id <token>');
@@ -261,8 +267,7 @@ function cmdPlanRegister(repo, f, io, now) {
   if (calib || fill.kept) out(io, `CALIBRATED filled=${fill.filled} kept=${fill.kept} planner=${fill.planner} no-cell=${fill.no_cell} samples=${calib?.cal.samples ?? 0} (${calib ? `${CALIBRATION_FILE} ${calib.sha256.slice(0, 12)}` : 'no calibration table'})`);
   if (conflicts) throw cliError('ID-CONFLICT', `${conflicts} registration observation(s) conflict with existing records`);
   // The hooks skip an agent that no plan admits, and stay silent about it.
-  const news = rosterNews(repo, { checkout })(rec), differs = rosterNewsText(rec, news);
-  if (differs) io.stderr.write(`WARN ROSTER: ${differs}\n`);
+  const news = warnRoster(repo, rec, io);
   if (news.empty.length) io.stderr.write(`WARN ROSTER-EMPTY: the plan admits no agent of ${news.empty.join(', ')}. It is registered; the dispatch hook records ${planAgents(rec).size ? 'none of its dispatches' : 'no dispatch'} and the budget guard checks none until one is installed and \`plan roster\` is run again.\n`);
   bindCaller(repo, runId, f, io, now, 'register');
   return 0;
@@ -481,9 +486,10 @@ function cmdPlan(repo, p, io, now) {
   if (p.sub === 'close') { run.status = 'closed'; run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'close', now)); out(io, `PLAN ${run.run} status=closed`); return 0; }
   if (p.sub === 'roster') {
     // Last writer wins.
-    const participants = planParticipants(repo, planFactories(run), { checkout: checkoutOf(repo) });
+    const before = planAgents(run) ?? new Set(), participants = planParticipants(repo, planFactories(run), { checkout: checkoutOf(repo) });
     requireAgents(participants, f.agents); delete run.added; Object.assign(run, participants);
-    run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'roster', now)); out(io, `PLAN ${run.run} roster=${[...planAgents(run)].sort().join(',')}`); return 0;
+    const admitted = planAgents(run), removed = [...before].filter((a) => !admitted.has(a)).sort();
+    run.updated_at = nowIso(now); saveRun(repo, run, hist(io, 'roster', now)); out(io, `PLAN ${run.run} roster=${[...admitted].sort().join(',')}${removed.length ? ` removed=${removed.join(',')}` : ''}`); warnRoster(repo, run, io); return 0;
   }
   throw cliError('USAGE', `plan ${p.sub ?? ''}: expected register|list|show|close|roster`);
 }
