@@ -3,31 +3,44 @@
 All notable changes to this repository are listed here, newest first.
 Each line is one merged pull request.
 
-The version in `package.json` and the plugin manifests is `0.3.10`, tagged `v0.3.10`.
+The version in `package.json` and the plugin manifests is `0.3.11`, tagged `v0.3.11`.
 Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
-## Unreleased
+## 0.3.11 - 2026-12-23
+
+Install it with `npx --allow-git=all github:arozumenko/sdlc-skills#v0.3.11 init …`.
+
+### Changes that need attention when you update
+
+- `delivery-monitor`: it no longer commits, pushes or sets up a telemetry repository. A project that relied on the automatic push
+  commits the files itself. On a new install git ignores the step and diagnostic files; `install-hooks.mjs --records shared`
+  makes them committable. In existing installs they stay committable. This holds on every host, and with tracking off.
+- `delivery-monitor`: `report --trace` replaces `report --assess`. For one release `--assess` takes its old flags and prints the new
+  report. A script that reads the old rows has to change.
+- After the update, run `delivery.mjs backfill --links` once. It links older work from the transcripts and git logs that are still on
+  disk. Both expire, and what is gone cannot be linked later.
 
 ### Added
 
 - `delivery-monitor`: each step records which commits and pull requests it worked on, with the proof, its role and its factory, also
   without a plan. `links --list` shows them by change; `backfill --links` does the same for transcripts still on disk.
-- Installer: `.agents/sdlc-skills.lock.json` names the factory and version of each role it writes, per host. A role file a run
-  leaves alone keeps what was recorded before, so an older install is complete after `init --update`.
-
 - `delivery-monitor`: `report --trace` shows which factory wrote or took part in each merged change, what all steps cost by factory and phase,
   and what the records cannot show. It gives facts and no verdict. `link` lets a project's own script record work the monitor cannot see.
+- `delivery-monitor`: price of `gpt-6.3-astra`.
+- Installer: `.agents/sdlc-skills.lock.json` names the factory and version of each role it writes, per host. A role file a run
+  leaves alone keeps what was recorded before, so an older install is complete after `init --update`.
+- Installer: an install with scout ends with "Next: ask the scout agent to map this project" until `.agents/profile.md` exists. `--all`
+  names the external skills it does not fetch and prints the command that adds them.
 
 ### Changed
 
-- `delivery-monitor`: `report --trace` replaces `report --assess`. For one release `--assess` takes its old flags and prints the new report.
-- `delivery-monitor`: it no longer commits, pushes or sets up a telemetry repository. A project that relied on the automatic push
-  commits the files itself. On a new install git ignores the step and diagnostic files; `install-hooks.mjs --records shared`
-  makes them committable. In existing installs they stay committable. This holds on every host, and with tracking off.
 - Installer: `init delivery-tracking on|off` changes delivery tracking and installs nothing. Hooks removed by hand stay removed,
   an unrelated install does not touch them, and the installer no longer runs the project's copy of the hook installer. A factory can
   set `deliveryTracking: false`; `test-automation` does, so installed alone it does not track.
 - `feature-development`: the project manager and tech lead use the monitor only when delivery tracking is on.
+- `feature-development`: developer roles follow the project's own docs on stack, libraries and build commands. These never lift the
+  role's device or simulator rules.
+- Scout creates a tracker entry only after a yes. Mapping a project again keeps the answers already recorded.
 
 ### Fixed
 
@@ -35,6 +48,9 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 - `delivery-monitor`: a task that is reopened and finished again counts as finished, with its first and last completion. It fell back
   to planned.
 - `delivery-monitor`: a session set to run outside any plan is no longer bound to a plan by its branch.
+- Scout: its guide is installed on every host, and it recognises Copilot and Codex teams, whose agents are single files.
+- Installer: `init fix-copilot` runs as documented and keeps the user's own files. Each Copilot agent names its own persona file.
+- The four Appium skills follow their new folders upstream.
 
 ## 0.3.10 - 2026-12-19
 
