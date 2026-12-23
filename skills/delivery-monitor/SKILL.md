@@ -120,7 +120,8 @@ earliest resolved legacy `dispatched` time, else the store's start. `unknown-sta
 requests, in `links-<user>.jsonl`, with or without a plan, a branch of its own or a worktree. `links --list` joins that with the pull
 requests on GitHub and shows each change with the steps that worked on it: `wrote` (it made a commit of the change), `took part`
 (it reviewed, diffed, tested, merged or checked it out) or `unclear` (evidence, but it fits more than one). A branch name alone never
-links. A change without a recorded step says so, and steps whose evidence belongs to no change are listed at the end. Each step carries the factory and version the installer recorded for its role in
+links. A change without a recorded step says so, and evidence that belongs to no change is listed at
+the end, with how many steps have none; `--json` names each. Each step carries the factory and version the installer recorded for its role in
 `.agents/sdlc-skills.lock.json`; name your own teams in `profile.json`: `"factories": [{"name": "…", "owner": "…", "version": "…", "roles": ["…"]}]` (`version` is optional).
 Limits: Claude Code only; a commit of edits a person left in the folder counts as the agent's. `captureBranch: false` switches
 links off. `backfill --links` reads the transcripts still on disk; it only adds, and git may no longer have the log of old work.

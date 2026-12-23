@@ -45,6 +45,7 @@ export function directCommits(repo, branch, prs, { since = null, until = null } 
   const log = (git(repo, ['log', '--first-parent', '--format=%H%x1f%P%x1f%at%x1f%ct%x1f%s', ref, '--']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, parents, at, ct, subject] = l.split('\x1f'); return { sha, parents: parents.split(' ').filter(Boolean), authored: Number(at) * 1000, at: Number(ct) * 1000, subject }; });
   const place = new Map(log.map((c, i) => [c.sha, i])), taken = new Set();
   for (const p of prs) {
+    if (p.state !== 'MERGED' || p.base !== branch) continue; // it brought nothing here
     const i = place.get(p.mergeSha); for (const c of p.commits) if (place.has(c.sha)) taken.add(c.sha); if (i == null) continue; taken.add(p.mergeSha);
     // A rebase merge puts new copies of the commits in a row, the last one being the merge commit.
     const keys = new Set(p.commits.map((c) => `${c.at} ${c.subject}`));
@@ -76,7 +77,7 @@ export function linkSteps(steps, { repository, host = null, defaultBranch, prs, 
     const landing = merged.filter(landed), first = merged.filter((c) => at(c) === min(merged)), end = landing.length ? landing : all.filter((c) => c.state === 'OPEN');
     const leads = (c) => c.mergeSha != null && reached(c.mergeSha).some((x) => end.includes(x));
     return all.flatMap((c) => {
-      if (merged.includes(c)) { const own = landing.includes(c) || first.includes(c) || leads(c); return own || !landing.length ? [{ change: c, sure: own && !tied(c) }] : []; }
+      if (merged.includes(c)) { const own = landing.includes(c) || leads(c) || (!landing.length && first.includes(c)); return own || first.includes(c) || !landing.length ? [{ change: c, sure: own && !tied(c) }] : []; }
       if (done(c)) return [];
       if (landing.length && !(c.state === 'CLOSED' && Date.parse(c.created) <= min(landing))) return [];
       return [{ change: c, sure: c.state === 'CLOSED' || !all.some((x) => x !== c && x.state === 'OPEN' && x.base === c.base) }];
@@ -86,9 +87,8 @@ export function linkSteps(steps, { repository, host = null, defaultBranch, prs, 
   const every = [...prs.flatMap((p) => p.commits), ...direct.map((d) => ({ sha: d.sha, at: d.authored ?? d.at, subject: d.subject }))].map((c) => ({ ...c, hash: sha256(c.subject).slice(0, 16) }));
   for (const s of steps.values()) for (const e of s.evidence) if (e.t === 'commit') {
     if (e.sha) { claim(e.sha, s, true); continue; }
-    const fits = e.from == null || !e.said?.length ? [] : every.filter((c) => c.at >= e.from && c.at <= e.to && e.said.includes(c.hash)), shas = [...new Set(fits.map((c) => c.sha))];
-    // A rebase keeps the time and the message: two such commits are one.
-    lost.set(e, { shas, one: new Set(fits.map((c) => `${c.at} ${c.hash}`)).size === 1 }); for (const x of shas) claim(x, s, false);
+    const fits = e.from == null || !e.said?.length ? [] : [...new Set(every.filter((c) => c.at >= e.from && c.at <= e.to && e.said.includes(c.hash)).map((c) => c.sha))];
+    lost.set(e, fits); for (const x of fits) claim(x, s, false);
   }
   const links = [];
   for (const s of steps.values()) {
@@ -98,7 +98,7 @@ export function linkSteps(steps, { repository, host = null, defaultBranch, prs, 
       if (e.t === 'commit' && e.sha) commit(e.sha, e.kind, e);
       else if (e.t === 'commit') {
         // Only its message and time are known. It has to fit one commit, and no other step may have as good a claim to that one.
-        const { shas, one } = lost.get(e); for (const x of shas) { const others = claims.get(x).filter((c) => c.step !== s); if (!others.some((c) => c.proven)) commit(x, one && !others.length ? 'wrote' : 'unclear', e); }
+        const fits = lost.get(e) ?? []; for (const x of fits) { const others = claims.get(x).filter((c) => c.step !== s); if (!others.some((c) => c.proven)) commit(x, fits.length === 1 && !others.length ? 'wrote' : 'unclear', e); }
       } else if (e.t === 'act' && e.pr != null) {
         const p = here(e.repo) ? byNumber.get(e.pr) : null; if (!p) continue;
         add(p, 'took part', e); if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) commit(p.mergeSha, 'took part', e);

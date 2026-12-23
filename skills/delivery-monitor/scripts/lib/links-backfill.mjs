@@ -25,7 +25,7 @@ export function backfillLinks(repo, { since = null, dryRun = false, env = proces
     for (const s of steps) {
       if (from != null && !(s.last >= from)) continue;
       try {
-        let evidence = stepEvidence({ repo: owner, runs: s.runs, worktrees, cache, now });
+        let evidence = stepEvidence({ repo: owner, runs: s.runs, worktrees, cache, now, onPartial: () => { counts.failed++; } });
         if (s.role == null && s.step.includes(':main.')) { evidence = evidence.filter((e) => !ofMain.some((m) => m.step !== s.step && m.evidence.some((x) => sameEvidence(x, e)))); if (!evidence.length) continue; }
         counts.steps++; counts.commits += evidence.filter((e) => e.t === 'commit' && e.sha).length;
         if (appendLinks(owner, { step: s.step, role: s.role, capture: 'recovered', evidence }, { now, dryRun, stored })) counts.added++;

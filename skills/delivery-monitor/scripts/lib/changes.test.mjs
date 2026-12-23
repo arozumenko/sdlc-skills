@@ -48,8 +48,7 @@ test('a commit whose log is gone: found by its message and time, else it stays w
   assert.deepEqual(links(step(lost()), [pr(1, [sha('1')])]), [[1, 'wrote']]);
   assert.deepEqual(links(step(lost({ said: [] })), [pr(1, [sha('1')])]), []); assert.deepEqual(links(step(lost({ from: T + 5000, to: T + 6000 })), [pr(1, [sha('1')])]), []);
   assert.deepEqual(links(step(lost()), [], [{ sha: sha('1'), at: T, authored: T, subject: 'c 1', shas: [sha('1')] }]), [[sha('1'), 'wrote']]);
-  const twin = { sha: sha('2'), at: T, subject: 'c 1' }; assert.deepEqual(links(step(lost()), [pr(1, [sha('1')]), pr(2, [], { commits: [{ ...twin, at: T + 500 }] })]), [[1, 'unclear'], [2, 'unclear']], 'it fits two commits');
-  assert.deepEqual(links(step(lost()), [pr(1, [], { commits: [twin], base: 'mission' }), pr(2, [sha('1')])]), [[1, 'wrote'], [2, 'wrote']], 'one commit before and after a rebase');
+  const twin = { sha: sha('2'), at: T, subject: 'c 1' }; assert.deepEqual(links(step(lost()), [pr(1, [sha('1')]), pr(2, [], { commits: [twin] })]), [[1, 'unclear'], [2, 'unclear']], 'it fits two commits');
   const two = step(lost()); two.set('claude:s:b', { step: 'claude:s:b', evidence: [lost()] }); assert.deepEqual(links(two, [pr(1, [sha('1')])]), [[1, 'unclear'], [1, 'unclear']], 'two steps fit one commit');
   two.set('claude:s:b', { step: 'claude:s:b', evidence: [commit(sha('1'))] }); assert.deepEqual(linkSteps(two, { defaultBranch: 'main', repository: 'o/r', prs: [pr(1, [sha('1')])], direct: [] }).map((l) => [l.step, l.kind]), [['claude:s:b', 'wrote']], 'another step proved it is its own');
 });
@@ -87,7 +86,7 @@ test('an act on a commit of two merged pull requests is unclear; one that names 
   const act = { t: 'act', verb: 'test', sha: sha('1') }, both = [pr(1, [sha('1')]), pr(2, [sha('1')])];
   assert.deepEqual(links(step(act), both), [[1, 'unclear'], [2, 'unclear']]); assert.deepEqual(links(step(act, { t: 'act', verb: 'diff', pr: 1, repo: null }), both), [[1, 'took part'], [2, 'unclear']]);
   assert.deepEqual(links(step(commit(sha('1'))), [pr(1, [sha('1')], { base: 'release' }), pr(2, [sha('1')], { base: 'release' })]), [[1, 'unclear'], [2, 'unclear']]);
-  assert.deepEqual(links(step(commit(sha('1'))), [pr(1, [sha('1')], { base: 'mission' }), pr(2, [sha('1')])]), [[1, 'wrote'], [2, 'wrote']]);
+  assert.deepEqual(links(step(commit(sha('1'))), [pr(1, [sha('1')], { base: 'mission', mergeSha: sha('9') }), pr(2, [sha('1'), sha('9')])]), [[1, 'wrote'], [2, 'wrote']]);
 });
 
 test('the change that brought a commit to the default branch first has it; one that only carried it along later does not', () => {
@@ -108,4 +107,17 @@ test('a review of a change that two others took on is unclear for both', () => {
 test('a number on another host is not this repository\'s', () => {
   const act = (repo) => links(step({ t: 'act', verb: 'diff', pr: 1, repo }), [pr(1, [sha('1')])]); assert.deepEqual(act('git.example.com/o/r'), []);
   assert.deepEqual(linkSteps(step({ t: 'act', verb: 'diff', pr: 1, repo: 'git.example.com/o/r' }), { defaultBranch: 'main', repository: 'o/r', host: 'git.example.com', prs: [pr(1, [])], direct: [] }).length, 1);
+});
+test('once landed, a merge into a branch that led nowhere is not certain', () => {
+  const dead = pr(1, [sha('1')], { base: 'experimental', mergeSha: sha('7'), ended: iso(5) }), way = pr(2, [sha('1')], { base: 'release', mergeSha: sha('9'), ended: iso(10) });
+  assert.deepEqual(links(step(commit(sha('1'))), [dead, way, pr(3, [sha('9')], { ended: iso(20) })]), [[1, 'unclear'], [2, 'wrote'], [3, 'wrote']]);
+});
+test('a direct commit that a pull request into another branch, or an open one, also lists stays a direct commit', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dm-ch-')); t.after(() => rmSync(dir, { recursive: true, force: true })); const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=a', '-c', 'user.email=a@x', ...a], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'direct'); const a = git('rev-parse', 'HEAD');
+  for (const o of [{ base: 'other' }, { state: 'OPEN', ended: null }]) assert.deepEqual(directCommits(dir, 'main', [pr(1, [a], o)]).map((d) => d.sha), [a]); assert.deepEqual(directCommits(dir, 'main', [pr(1, [a])]), []);
+});
+test('a repository named with its host is that one only', () => {
+  const at = (host, repo) => linkSteps(step({ t: 'act', verb: 'diff', pr: 1, repo }), { defaultBranch: 'main', repository: 'o/r', host, prs: [pr(1, [])], direct: [] }).length;
+  assert.deepEqual([at('git.example.com', 'github.com/o/r'), at('github.com', 'github.com/o/r'), at('github.com', 'o/r')], [0, 1, 1]);
 });

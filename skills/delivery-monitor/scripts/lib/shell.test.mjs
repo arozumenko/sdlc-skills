@@ -50,3 +50,9 @@ test('what a command that may not have run set is unknown afterwards', () => {
   assert.deepEqual(last('n=7; (n=8); x "$n"'), ['/p', '7', true]); assert.deepEqual(last('a && n=8 && x "$n"'), ['/p', '8', true]); assert.deepEqual(last('cd /w && n=8; x "$n"'), ['/w', '8', true]);
   assert.equal(last('if a; then cd /w; fi; x 1')[0], null); assert.equal(last('a && cd /w; x 1')[0], null); assert.equal(last('if a; then cd /w && x 1; fi')[0], '/w'); assert.equal(last('if a; then cd /w; else x 1; fi')[0], null);
 });
+test('an exit that may have ended the text with success, and a case: nothing after or in them is certain', () => {
+  const ran = (text) => simpleCommands(text, '/p').find((c) => c.argv[0] === 'x').ran;
+  for (const text of ['if a; then exit 0; fi; x', 'a && exit; x', 'case v in y) x;; esac', 'case v in\n  y) x ;;\nesac']) assert.equal(ran(text), false, text);
+  for (const text of ['cd /q || exit 1; x', 'if a; then exit 2; fi; x']) assert.equal(ran(text), true, text);
+});
+test('several assignments on one line all count', () => assert.deepEqual(simpleCommands('n=7\nn=8 other=yes\nx "$n" "$other"', '/p')[0].argv, ['x', '8', 'yes']));

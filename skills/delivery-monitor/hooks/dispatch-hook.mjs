@@ -268,7 +268,7 @@ function recordLinks(repo, { step, role, shell, payload, now, onlyWithEvidence =
   try {
     if (!linksOn(repo)) return;
     if (shell.failed) failed(`a shell call could not be read: ${shell.failed.slice(0, 200)}`);
-    const evidence = within(LINKS_MS, () => stepEvidence({ repo, runs: shell.runs, onPartial: (n, all) => failed(`out of time after ${n} of ${all} shell calls`) }));
+    const evidence = within(LINKS_MS, () => stepEvidence({ repo, runs: shell.runs, onPartial: (n, all, why) => failed(`${why}: ${n} of ${all} shell calls read`) }));
     if (onlyWithEvidence && !evidence.length) return;
     appendLinks(repo, { step, role, ...factoryOf(repo, 'claude', role), evidence }, { now });
   } catch (e) { failed(String(e?.message ?? e).split('\n')[0].slice(0, 300)); }

@@ -60,8 +60,8 @@ const TEST = [/^(?:npm|pnpm|yarn|bun) (?:run )?(?:test|build|check|lint|typechec
 
 /** The options of `gh pr` that take a value. */
 const VALUED = new Set(['-b', '--body', '-F', '--body-file', '-t', '--subject', '--color', '-e', '--exclude', '--match-head-commit', '-A', '--author-email', '--branch']);
-/** `o/r`, with its host in front unless that is github.com. */
-const repoName = (host, name) => (!host || host.toLowerCase() === 'github.com' ? name : `${host}/${name}`);
+/** `o/r`, with the host in front when the command names one. */
+const repoName = (host, name) => (host ? `${host}/${name}` : name);
 /** `gh pr <verb> …` or a writing `gh api` call on one pull request → `{verb, pr, repo, branch}`; null for anything else. */
 function ghAct(c) {
   if (c.argv[0] !== 'gh') return null;
@@ -94,11 +94,11 @@ function ghAct(c) {
  * - `{t: 'act', verb, pr, repo, at}` or `{t: 'act', verb, sha, at}`: the step acted on that pull request, or on the branch that had this
  *   tip at that time.
  * `cache`: an object to pass again for other steps of the same project, while nothing changes there; it keeps what git said.
- * When the time `within` gives runs out, `onPartial(read, all)` is told and what was found so far is returned. */
-export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Date.now(), onPartial = () => {} }) {
+ * When git fails, or the time `within` gives runs out, `onPartial(read, all, why)` is told and what the other calls proved is returned. */
+export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Date.now(), onPartial = (n, all, why) => { throw new Error(why); } }) {
   const owner = (cache.owner ??= resolveOwnerRepo(repo)), kept = (name) => (cache[name] ??= new Map()), out = [], logs = kept('logs'), read = new Set(), mine = new Map(), named = [...worktrees, ...worktreesOf(runs)];
   const stepEnd = Math.max(0, ...runs.map((r) => r.end ?? r.start));
-  const ours = kept('ours'), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--git-dir']) != null && resolveOwnerRepo(dir) === owner; } catch (e) { if (e instanceof OutOfTime) throw e; o = false; } ours.set(dir, o); } return ours.get(dir); };
+  const ours = kept('ours'), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--git-dir']) != null && resolveOwnerRepo(dir, git) === owner; } catch (e) { if (e instanceof OutOfTime) throw e; o = false; } ours.set(dir, o); } return ours.get(dir); };
   const logOf = (dir) => { read.add(dir); if (!logs.has(dir)) logs.set(dir, folderLog(dir) ?? []); return logs.get(dir); };
   const branchLogs = kept('branchLogs'), logOfBranch = (b) => { if (!branchLogs.has(b)) branchLogs.set(b, folderLog(owner, b)); return branchLogs.get(b); };
   /** Every commit git still has, on a branch or only in a log. */ const everyCommit = () => (cache.all ??= (gitOrThrow(owner, ['log', '--all', '--reflog', '--no-merges', '--format=%H%x1f%ct%x1f%s']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, ct, subject] = l.split('\x1f'); return { sha, at: Number(ct) * 1000, subject }; }));
@@ -122,11 +122,11 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
   /** The commit and branch a folder had checked out at a time, from its log. */
   const headAt = (dir, at) => { const log = logOf(dir), i = log.findLastIndex((e) => e.at <= at); return i < 0 ? null : log[i]; };
 
-  let done = 0;
-  try {
-    for (const run of runs) { timeLeft(); evidenceOf(run); done++; }
-    replacements();
-  } catch (e) { if (!(e instanceof OutOfTime)) throw e; onPartial(done, runs.length); }
+  let done = 0, why = null;
+  for (const part of [...runs.map((run) => () => { evidenceOf(run); done++; }), replacements]) {
+    try { timeLeft(); part(); } catch (e) { why ??= String(e?.message ?? e); if (e instanceof OutOfTime) break; }
+  }
+  if (why) onPartial(done, runs.length, why);
   return out.map((x) => x.e);
 
   function evidenceOf(run) {
@@ -183,9 +183,9 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     if (!dir || !own(dir)) return;
     /** The branch the folder had when this command ran, not known when the text switches before and after it. */
     const checkedOut = () => {
-      const before = headAt(dir, from - 1), after = headAt(dir, to); if (!before || before.branch === after?.branch) return after;
-      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout'].includes(m.verb)) || (ghAct(x)?.verb === 'checkout' && x.dir === dir) ? [i] : []; });
-      return !moves.length ? null : moves.every((i) => i < at) ? after : moves.every((i) => i > at) ? before : null;
+      const before = headAt(dir, from - 1), after = headAt(dir, to); if (!before) return after;
+      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout'].includes(m.verb) && !has(m.args, '--')) || (ghAct(x)?.verb === 'checkout' && x.dir === dir) ? [i] : []; });
+      return !moves.length ? (before.branch === after?.branch ? after : null) : moves.every((i) => i < at) ? after : moves.every((i) => i > at) ? before : null;
     };
     const here = () => { const h = checkedOut(); return h?.branch && h.branch !== mainBranch() ? ownWork(h.sha, to) : null; };
     if (gh) { act(gh.verb, gh.branch ? tip(gh.branch, to) : here()); return; }

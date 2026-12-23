@@ -85,6 +85,13 @@ test('a step with one commit in a change and one in none shows both; a step with
   const p = project(t); p.agent('w', 'js-dev', p.run('git switch -q -c feat/a && git commit -q --allow-empty -m "in"'), p.run('git commit -q --allow-empty -m "left out"')); const out = p.git('rev-parse', 'HEAD'), sha = p.git('rev-parse', 'HEAD~1'); p.agent('n', 'ba', p.run('ls')); await p.cli(['backfill', '--links']);
   appendLinks(p.repo, { step: 'claude:s2:d', role: 'js-dev', disputed: true, evidence: [{ t: 'commit', sha, kind: 'took part', how: 'time', at: 1, branch: 'x' }] });
   const list = [{ number: 7, title: 'A', headRefName: 'feat/a', baseRefName: 'main', state: 'MERGED', createdAt: '2026-11-02T10:00:00Z', closedAt: '2026-11-03T10:00:00Z', mergedAt: '2026-11-03T10:00:00Z', mergeCommit: { oid: 'e'.repeat(40) }, commits: [sha] }];
-  const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.unlinked.map((u) => [u.step, u.evidence.map((e) => e.sha)]), [['claude:s1:w', [out]]]); assert.deepEqual(j.no_evidence, ['claude:s1:n']);
+  const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.unlinked.map((u) => [u.step, u.evidence.map((e) => e.sha)]), [['claude:s1:w', [out]]]); assert.deepEqual(j.no_evidence.map((s) => [s.step, s.role]), [['claude:s1:n', 'ba']]);
   assert.match((await p.cli(['links', '--list'], gh(p, list))).out, /js-dev \(factory disputed\) +claude:s2:d/);
+});
+test('--since limits what is shown, not who a commit belongs to; steps without evidence are counted by role', async (t) => {
+  const p = project(t); p.agent('w', 'js-dev', p.run('git switch -q -c feat/a && git commit -q --allow-empty -m "in"')); const sha = p.git('rev-parse', 'HEAD'); p.agent('n', 'ba', p.run('ls')); await p.cli(['backfill', '--links']);
+  const pr = (number, days, base = 'main') => { const at = new Date(Date.now() + days * 86_400_000).toISOString(); return { number, title: `T${number}`, headRefName: 'h', baseRefName: base, state: 'MERGED', createdAt: at, closedAt: at, mergedAt: at, mergeCommit: { oid: String(number).padStart(40, 'e') }, commits: [sha] }; };
+  const list = [pr(10, 1), pr(20, 30)], from = (d) => new Date(Date.now() + d * 86_400_000).toISOString().slice(0, 10), inner = gh(p, list);
+  const exec = (c, a) => { if (a[1] !== 'list' || !a.includes('merged')) return inner(c, a); const since = /merged:(\S+?)\.\./.exec(a.at(-1))[1]; return JSON.stringify(list.filter((x) => x.mergedAt.slice(0, 10) >= since).map(({ commits, ...x }) => x)); };
+  const r = await p.cli(['links', '--list', '--since', from(20)], exec); assert.equal(r.code, 0, r.err); assert.doesNotMatch(r.out, /#10/); assert.match(r.out, /#20 merged {2}T20\n {2}no recorded step/); assert.doesNotMatch(r.out, /Evidence without a change/); assert.match(r.out, /\nSteps without evidence:\n +1 {2}ba \(/);
 });

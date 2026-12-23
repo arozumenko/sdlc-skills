@@ -20,12 +20,13 @@ const HARMLESS = new Set(['echo', 'printf', 'true', ':', 'set']);
 /** `[{argv, known, dir, loop, ran, input}]` in the order of the text. `known[i]` is false when argument i holds a value the text does not
  * give. `dir` is null when the folder is not known; a variable or folder set by a command that may not have run is not. `loop`: the command stands in a loop, so it may have run many times.
  * `ran`: when the whole text succeeded, this command ran for certain: nothing before it in its `&&` list could have stopped it, or the
- * list is the last one and has no `||`. False in a branch of an `if`, in a loop or a function.
+ * list is the last one and has no `||`. False in a branch of an `if`, in a loop, and anywhere in a text with
+ * a function or a `case`.
  * `input()`: the here-document the command reads, or null. */
 export function simpleCommands(text, cwd = null) {
   let vars = new Map();
-  const out = [], hasFunction = /(?:^|[\n;&|])\s*(?:function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*(?:\(\s*\)\s*)?\{/.test(text);
-  let ended = false, last = null; // after a plain `exit`; the list with the last command
+  const out = [], opaque = /(?:^|[\n;&|])\s*(?:function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*(?:\(\s*\)\s*)?\{/.test(text) || /(?:^|[\n;&|]|\b(?:then|do|else)\s)\s*case\s[^\n]*\sin\b/.test(text); // holds a function or a `case`
+  let ended = false, last = null; // after an `exit` that may have ended the text with success; the list with the last command
   let i = 0, heredocs = [], opened = null;
 
   /** Reads the bodies of the here-documents opened on the line that ends at `i` (just after its newline). */
@@ -97,9 +98,9 @@ export function simpleCommands(text, cwd = null) {
       if (op === '&&') sure &&= easy; else if (op === '||') { and.or = true; sure = false; } else if (op !== '|') { and = { or: false }; sure = true; forget(doubt); }
       easy = op === '|' ? false : true;
     };
-    const did = () => { const list = and, certain = sure && !ended, blocked = nested > 0 || hasFunction || ended; return () => !blocked && outer.sure && (certain || (outer.top === true && list === last && !list.or)); };
+    const did = () => { const list = and, certain = sure && !ended, blocked = nested > 0 || opaque || ended; return () => !blocked && outer.sure && (certain || (outer.top === true && list === last && !list.or)); };
     const flush = () => {
-      let w = words; words = []; const doc = opened; opened = null; if (w.length) last = and;
+      let w = words; words = []; const doc = opened; opened = null; if (w.length) last = and; const sets = [];
       while (w.length) {
         if (w[0].text === 'for' || w[0].text === 'select' || w[0].text === 'case') { if (w[0].text !== 'case') loops++; if (w[0].text !== 'case') vars.delete(w[1]?.text); return; }
         if (w[0].text === 'while' || w[0].text === 'until') loops++;
@@ -108,11 +109,12 @@ export function simpleCommands(text, cwd = null) {
         if (w[0].text === 'done') loops = Math.max(own, loops - 1);
         if (KEYWORDS.has(w[0].text)) { w = w.slice(1); continue; }
         const set = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(w[0].text);
-        if (set) { if (w.length === 1) { if (w[0].known) vars.set(set[1], set[2]); else vars.delete(set[1]); touched(set[1]); } w = w.slice(1); continue; }
+        if (set) { sets.push([set[1], w[0].known ? set[2] : null]); w = w.slice(1); continue; }
         if (w[0].text === 'export' && w.length > 1) { w = w.slice(1); continue; }
         break;
       }
-      if (!w.length) return;
+      // In front of a command they are that command's only.
+      if (!w.length) { for (const [name, value] of sets) { if (value == null) vars.delete(name); else vars.set(name, value); touched(name); } return; }
       if (w[0].text === 'cd' || w[0].text === 'pushd') {
         const to = w.slice(1).find((x) => x.text !== '--' && x.text !== '-P' && x.text !== '-L');
         dir = !to || !to.known || to.text === '-' || to.text.startsWith('~') ? null : isAbsolute(to.text) ? resolve(to.text) : dir == null ? null : resolve(dir, to.text);
@@ -120,7 +122,7 @@ export function simpleCommands(text, cwd = null) {
       }
       if (w[0].text === 'popd') { dir = null; return; }
       w = unwrapped(w); if (!w.length) return;
-      const ran = did(); easy &&= HARMLESS.has(w[0].text); if (w[0].text === 'exit' && ran()) ended = true;
+      const ran = did(); easy &&= HARMLESS.has(w[0].text); if (/^(?:exit|return)$/.test(w[0].text) && !/^[1-9]\d*$/.test(w[1]?.text ?? '')) ended = true;
       if (/^(?:ba|z|da)?sh$/.test(w[0].text)) {
         const k = w.findIndex((x) => /^-\w*c$/.test(x.text)), script = k > 0 ? w[k + 1] : null;
         if (script) { out.push(...simpleCommands(script.text, dir).map((c) => ({ ...c, loop: c.loop || loops > 0, inner: c.ran, outer: ran }))); return; }

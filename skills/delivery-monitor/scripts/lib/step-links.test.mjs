@@ -140,7 +140,7 @@ test('a pull request number typed in another repository is not this project\'s; 
 });
 test('an act names the repository when the command does', (t) => {
   const w = world(t);
-  assert.deepEqual(done(w, 'gh pr diff 12 -R o/other').map((e) => e.repo), ['o/other']); assert.deepEqual(done(w, 'gh pr diff https://github.com/o/r/pull/3').map((e) => e.repo), ['o/r']); assert.deepEqual(done(w, 'gh pr diff 3').map((e) => e.repo), [null]);
+  assert.deepEqual(done(w, 'gh pr diff 12 -R o/other').map((e) => e.repo), ['o/other']); assert.deepEqual(done(w, 'gh pr diff https://github.com/o/r/pull/3').map((e) => e.repo), ['github.com/o/r']); assert.deepEqual(done(w, 'gh pr diff 3').map((e) => e.repo), [null]);
 });
 test('reading a branch\'s diff, checking it out or testing it took part, held by its commit and not its name', (t) => {
   const w = world(t), tip = other(w);
@@ -205,7 +205,7 @@ test('options before the number of a pull request, and a target that is not know
 });
 test('the host of a named repository is kept, and a git folder given by option is not this one', (t) => {
   const w = world(t), repo = (c) => done(w, c).map((e) => [e.pr, e.repo]);
-  assert.deepEqual(repo('gh pr diff 7 -R git.example.com/o/r'), [[7, 'git.example.com/o/r']]); assert.deepEqual(repo('gh pr diff https://git.example.com/o/r/pull/7'), [[7, 'git.example.com/o/r']]); assert.deepEqual(repo('gh pr diff 7 -R github.com/o/r'), [[7, 'o/r']]);
+  assert.deepEqual(repo('gh pr diff 7 -R git.example.com/o/r'), [[7, 'git.example.com/o/r']]); assert.deepEqual(repo('gh pr diff https://git.example.com/o/r/pull/7'), [[7, 'git.example.com/o/r']]); assert.deepEqual(repo('gh pr diff 7 -R github.com/o/r'), [[7, 'github.com/o/r']]);
   const r = w.run('true', { during: () => w.git('commit', '-q', '--allow-empty', '-m', 'Fix') }); assert.deepEqual(w.of({ ...r, command: 'git --git-dir=/other/.git commit -qm Fix' }), []);
 });
 test('a test belongs to the branch that was checked out when it ran', (t) => {
@@ -219,8 +219,16 @@ test('a branch tested before it was merged is still known after', (t) => {
 const fakeGit = (w, body, work) => { const bin = join(w.root, `bin${Math.random()}`); mkdirSync(bin); const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), path = process.env.PATH; writeFileSync(join(bin, 'git'), `#!/bin/sh\n${body}\nexec '${real}' "$@"\n`, { mode: 0o755 }); process.env.PATH = `${bin}:${path}`; try { return work(); } finally { process.env.PATH = path; } };
 test('a slow git is cut off at the time limit, and the caller is told', (t) => {
   const w = world(t), r = w.run('git commit -q --allow-empty -m "one"'); let told = null; const began = Date.now();
-  fakeGit(w, 'case "$*" in *reflog*) exec sleep 20;; esac', () => within(1500, () => assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r], onPartial: (...x) => { told = x; } }), []))); assert.deepEqual(told, [0, 1]); assert.ok(Date.now() - began < 6000);
+  fakeGit(w, 'case "$*" in *reflog*) exec sleep 20;; esac', () => within(1500, () => assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r], onPartial: (...x) => { told = x; } }), []))); assert.deepEqual(told, [0, 1, 'out of time']); assert.ok(Date.now() - began < 6000);
 });
 test('git says it cannot read the log: an error', (t) => {
   const w = world(t), r = w.run('git commit -q --allow-empty -m "one"'); fakeGit(w, 'case "$*" in *reflog*) echo "fatal: unable to read log" >&2; exit 128;; esac', () => assert.throws(() => w.of(r), /git reflog.*unable to read log/));
+});
+test('a test between two switches is not one of the branch it started and ended on', (t) => {
+  const w = world(t); other(w); w.git('switch', '-q', '-c', 'feat/q'); w.git('commit', '-q', '--allow-empty', '-m', 'q'); w.run('true');
+  const r = w.run('git switch -q feat/p && true && git switch -q -'); assert.deepEqual(acts(w.of({ ...r, command: 'git switch -q feat/p && npm test && git switch -q -' })).filter((a) => a[0] === 'test'), []);
+});
+test('one folder git cannot read: what the other calls proved is kept, and the caller is told', (t) => {
+  const w = world(t), bad = join(w.root, 'bad'); w.git('worktree', 'add', '-q', '-b', 'feat/bad', bad); const a = w.run('git commit -q --allow-empty -m "one"'), b = w.run('git commit -q --allow-empty -m "two"', { cwd: bad }), c = w.run('git commit -q --allow-empty -m "three"'); let told = null;
+  fakeGit(w, `case "$*" in *"${bad} reflog"*) echo "fatal: unable to read log" >&2; exit 128;; esac`, () => assert.equal(commits(stepEvidence({ repo: w.dir, runs: [a, b, c], onPartial: (...x) => { told = x; } })).length, 2)); assert.deepEqual(told.slice(0, 2), [2, 3]); assert.match(told[2], /unable to read log/);
 });
