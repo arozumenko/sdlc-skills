@@ -33,6 +33,13 @@ test('a commit two steps claim: the one whose message or id shows it has it; oth
   const repo = tmp(t); appendLinks(repo, rec('a', [commit(sha('1')), commit(sha('2'), 'wrote', 'time')]), { now: NOW }); appendLinks(repo, rec('b', [commit(sha('1'), 'wrote', 'time'), commit(sha('2'), 'wrote', 'time')]), { now: NOW });
   assert.deepEqual(kinds(repo), { a: [[sha('1'), 'wrote'], [sha('2'), 'unclear']], b: [[sha('2'), 'unclear']] });
 });
+test('an agent the host copied into a resumed session is one step, not two that claim the same commit', (t) => {
+  const repo = tmp(t), act = { t: 'act', verb: 'diff', pr: 7, repo: null }; appendLinks(repo, rec('a1', [commit(sha('1')), act]), { now: NOW });
+  appendLinks(repo, rec('a1', [commit(sha('1')), act, commit(sha('2'))], { step: 'claude:later:a1' }), { now: NOW + 1 }); appendLinks(repo, rec('a1', [commit(sha('3'))], { step: 'claude:other:a1' }), { now: NOW + 2 });
+  const { steps } = readLinks(repo), of = (k) => steps.get(k).evidence.map((e) => [e.sha ?? e.pr, e.kind ?? e.t]);
+  assert.deepEqual(of('claude:s:a1'), [[sha('1'), 'wrote'], [7, 'act'], [sha('2'), 'wrote']]); assert.deepEqual([of('claude:later:a1'), steps.get('claude:later:a1').copy_of], [[], 'claude:s:a1']);
+  assert.deepEqual([of('claude:other:a1'), steps.get('claude:other:a1').copy_of], [[[sha('3'), 'wrote']], undefined], 'the same id with nothing in common is another agent');
+});
 test('a line that is torn, or of a later version, is counted and passed', (t) => {
   const repo = tmp(t); appendLinks(repo, rec('a', []), { now: NOW });
   appendFileSync(join(deliveryDir(repo), 'links-x.jsonl'), '{"v":"link.v9","step":"claude:s:b"}\n{"v":\n'); const r = readLinks(repo);

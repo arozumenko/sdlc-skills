@@ -1,7 +1,7 @@
 // STDLIB ONLY. Links for steps that ran before links were recorded, from the transcripts still on disk.
 import { statSync } from 'node:fs';
 import { eachRecord } from './transcripts.mjs';
-import { appendLinks, linksOn, readLinks, sameEvidence } from './links.mjs';
+import { appendLinks, linksOn, readLinks, sameEvidence, storedLinks } from './links.mjs';
 import { cliError } from './paths.mjs';
 import { ShellRuns } from './shell-runs.mjs';
 import { stepEvidence, worktreesOf } from './step-links.mjs';
@@ -11,7 +11,7 @@ import { transcriptFiles } from './transcript-backfill.mjs';
  * to the others. The factory of an old step is not guessed here: today's install record does not say what was installed then. */
 export function backfillLinks(repo, { since = null, dryRun = false, env = process.env, now = Date.now() } = {}) {
   if (!linksOn(repo)) throw cliError('USAGE', 'links are switched off in this project (captureBranch is false in profile.json)');
-  const { owner, sessions, unidentified, unreadable } = transcriptFiles(repo, env), counts = { steps: 0, added: 0, commits: 0, unidentified, unreadable, failed: 0 }, recorded = readLinks(owner).steps;
+  const { owner, sessions, unidentified, unreadable } = transcriptFiles(repo, env), counts = { steps: 0, added: 0, commits: 0, unidentified, unreadable, failed: 0 }, recorded = readLinks(owner).steps, stored = storedLinks(owner);
   const from = since == null ? null : Date.parse(since);
   for (const { session, main, children } of sessions) {
     if (from != null && [main, ...children.map((c) => c.path)].every((p) => !p || statSync(p).mtimeMs < from)) continue;
@@ -28,7 +28,7 @@ export function backfillLinks(repo, { since = null, dryRun = false, env = proces
         let evidence = stepEvidence({ repo: owner, runs: s.runs, worktrees });
         if (s.role == null && s.step.includes(':main.')) { evidence = evidence.filter((e) => !ofMain.some((m) => m.step !== s.step && m.evidence.some((x) => sameEvidence(x, e)))); if (!evidence.length) continue; }
         counts.steps++; counts.commits += evidence.filter((e) => e.t === 'commit' && e.sha).length;
-        if (appendLinks(owner, { step: s.step, role: s.role, capture: 'recovered', evidence }, { now, dryRun })) counts.added++;
+        if (appendLinks(owner, { step: s.step, role: s.role, capture: 'recovered', evidence }, { now, dryRun, stored })) counts.added++;
       } catch { counts.failed++; }
     }
   }

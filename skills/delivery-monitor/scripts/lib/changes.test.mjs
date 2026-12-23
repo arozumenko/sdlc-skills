@@ -74,3 +74,9 @@ test('pull requests come from gh, with every commit; a list that may be cut shor
   assert.throws(() => readPullRequests('/x', { exec: (c, a) => (a[1] === 'list' ? JSON.stringify(Array(1000).fill(list[0])) : exec(c, a)), since: null }), /may be incomplete/);
   assert.throws(() => readPullRequests('/x', { exec: () => { throw new Error('no gh'); } }), /gh/);
 });
+test('more pull requests than one list holds are read in slices of time', () => {
+  const all = Array.from({ length: 2500 }, (_, i) => ({ number: i + 1, title: 't', headRefName: 'h', baseRefName: 'main', state: 'MERGED', createdAt: iso(0), closedAt: iso(0), mergedAt: new Date(T + i * 3_600_000).toISOString(), mergeCommit: { oid: sha('9') } })); let widest = 0;
+  const exec = (cmd, a) => { if (a[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }); if (a[1] !== 'list') return JSON.stringify({ data: { repository: Object.fromEntries([...a.at(-1).matchAll(/p(\d+):/g)].map((m) => [m[0].slice(0, -1), { commits: { totalCount: 0, nodes: [] } }])) } });
+    if (!a.includes('merged')) return '[]'; const [, from, to] = /merged:(\S+)\.\.(\S+)/.exec(a.at(-1)), hit = all.filter((p) => p.mergedAt.slice(0, 10) >= from && p.mergedAt.slice(0, 10) <= to).slice(0, 1000); widest = Math.max(widest, hit.length); return JSON.stringify(hit); };
+  const r = readPullRequests('/x', { exec, since: iso(0), now: T + 2600 * 3_600_000 }); assert.equal(widest, 1000); assert.deepEqual(r.prs.map((p) => p.number).sort((a, b) => a - b), all.map((p) => p.number));
+});

@@ -53,9 +53,12 @@ function together(lines) {
 }
 const recordOf = ({ step, role = null, factory = null, factory_version = null, capture = 'hook', evidence }, now) => ({ v: VERSION, step, role, factory, factory_version, capture, at: nowIso(now), evidence });
 
+/** What the file says about each step now, for a caller that appends many. */
+export const storedLinks = (repo) => together(readLines(repo).lines);
+
 /** Appends what a stop of `rec.step` proved. Returns false, and writes nothing, when the file already says all of it. */
-export function appendLinks(repo, rec, { now = Date.now(), dryRun = false } = {}) {
-  const had = together(readLines(repo).lines.filter((l) => l.step === rec.step)).get(rec.step);
+export function appendLinks(repo, rec, { now = Date.now(), dryRun = false, stored = storedLinks(repo) } = {}) {
+  const had = stored.get(rec.step);
   if (had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); })) return false;
   if (dryRun) return true;
   const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = `${JSON.stringify(recordOf(rec, now))}\n`;
@@ -63,11 +66,26 @@ export function appendLinks(repo, rec, { now = Date.now(), dryRun = false } = {}
   return true;
 }
 
+/** A session resumed as a new one takes its agents along: the same agent id and the same evidence under a second step. The first
+ * step keeps everything, and the copy says whose it is (`copy_of`). */
+function withoutCopies(steps) {
+  const byAgent = new Map(), hook = (s) => (s.capture === 'recovered' ? 1 : 0);
+  for (const s of steps.values()) { const agent = s.step.split(':').pop(); if (!agent.startsWith('main.')) byAgent.set(agent, [...(byAgent.get(agent) ?? []), s]); }
+  for (const same of byAgent.values()) if (same.length > 1) {
+    same.sort((a, b) => hook(a) - hook(b) || String(a.at).localeCompare(String(b.at)) || a.step.localeCompare(b.step));
+    for (const [i, s] of same.entries()) {
+      const first = same.slice(0, i).find((x) => !x.copy_of && [...s.found.keys()].some((k) => x.found.has(k))); if (!first) continue;
+      for (const [k, e] of s.found) if (!first.found.has(k)) first.found.set(k, e);
+      s.found = new Map(); s.copy_of = first.step;
+    }
+  }
+}
+
 /** `{steps: Map(step key → {step, role, factory, factory_version, capture, at, evidence}), malformed}`. A commit that several steps
  * claim belongs to the one whose command shows its message or id; when that is not exactly one, it is unclear for those who
  * claim it equally well, and nobody else's. */
 export function readLinks(repo) {
-  const { lines, malformed } = readLines(repo), steps = together(lines), claims = new Map();
+  const { lines, malformed } = readLines(repo), steps = together(lines), claims = new Map(); withoutCopies(steps);
   const shows = (e) => e.how === 'id' || e.how === 'message';
   for (const s of steps.values()) for (const e of s.found.values()) if (e.t === 'commit' && e.sha && e.kind !== 'unclear') claims.set(e.sha, [...(claims.get(e.sha) ?? []), { s, e }]);
   const settled = new Map();

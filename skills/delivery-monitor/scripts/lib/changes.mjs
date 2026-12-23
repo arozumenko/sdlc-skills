@@ -9,14 +9,20 @@ const ghExec = (cmd, args, repo) => execFileSync(cmd, args, { cwd: repo, encodin
 const ms = (x) => (x ? Date.parse(x) : NaN);
 
 /** `{repository, defaultBranch, prs}` from gh: pull requests merged or closed since `since`, and all open ones, each with every
- * commit. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
-export function readPullRequests(repo, { exec = ghExec, since = null } = {}) {
+ * commit. A full list is read again in slices of days. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
+export function readPullRequests(repo, { exec = ghExec, since = null, now = Date.now() } = {}) {
   const gh = (...args) => { try { return JSON.parse(exec('gh', args, repo)); } catch (e) { throw cliError('USAGE', `gh ${args.slice(0, 2).join(' ')} failed (${String(e.stderr || e.message).trim().split('\n')[0]})`); } };
-  const about = gh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'), [owner, name] = about.nameWithOwner.split('/'), day = since && new Date(ms(since)).toISOString().slice(0, 10);
-  const found = [['merged', 'merged'], ['closed', 'closed'], ['open', null]].flatMap(([state, field]) => {
-    const list = gh('pr', 'list', '--state', state, '--limit', String(LIMIT), '--json', 'number,title,headRefName,baseRefName,state,createdAt,closedAt,mergedAt,mergeCommit', ...(day && field ? ['--search', `${field}:>=${day}`] : []));
-    if (list.length >= LIMIT) throw cliError('USAGE', `the list of ${state} pull requests may be incomplete (${LIMIT}); use a later --since`); return list;
-  });
+  const about = gh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'), [owner, name] = about.nameWithOwner.split('/'), DAY = 86_400_000, day = (at) => new Date(at).toISOString().slice(0, 10);
+  const read = (state, from, to) => {
+    const list = gh('pr', 'list', '--state', state, '--limit', String(LIMIT), '--json', 'number,title,headRefName,baseRefName,state,createdAt,closedAt,mergedAt,mergeCommit', ...(from == null ? [] : ['--search', `${state}:${day(from)}..${day(to)}`]));
+    if (list.length < LIMIT) return list;
+    // A list that is full may be cut short: read each half of its days.
+    const half = from == null ? null : from + Math.floor((to - from) / DAY / 2) * DAY;
+    if (half == null || day(from) === day(to)) throw cliError('USAGE', `the list of ${state} pull requests may be incomplete (${LIMIT}${from == null ? '' : ` on ${day(from)}`})`);
+    return [...read(state, from, half), ...read(state, half + DAY, to)];
+  };
+  const from = Date.parse(day(since ? ms(since) : Date.UTC(2008, 0))), to = Date.parse(day(now)) + DAY;
+  const found = [...read('merged', from, to), ...read('closed', from, to), ...read('open', null)];
   const prs = [...new Map(found.map((p) => [p.number, { number: p.number, title: p.title, head: p.headRefName, base: p.baseRefName, state: p.state, created: p.createdAt, ended: p.mergedAt ?? p.closedAt ?? null, mergeSha: p.mergeCommit?.oid ?? null, commits: [] }])).values()];
   const fields = (after) => `commits(first:100${after ? `,after:"${after}"` : ''}){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid authoredDate message}}}`;
   const ask = (body) => gh('api', 'graphql', '-f', `query=query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${body}}}`).data.repository;
