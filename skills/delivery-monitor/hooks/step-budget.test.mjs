@@ -15,7 +15,7 @@ const at = (n) => fileURLToPath(new URL(n, import.meta.url)), R = 'c/r';
 const put = (p, x) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, typeof x === 'string' ? x : JSON.stringify(x)); };
 /** A project with a price for the model `test` (USD 1 per million output tokens); `plan`: session `s` is on a plan with task T, up to USD 3. */
 function project(t, { plan = false, profile = {} } = {}) {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'dm-step-budget-'))), d = deliveryDir(repo); t.after(() => { try { chmodSync(d, 0o755); } catch { /* not made */ } rmSync(repo, { recursive: true, force: true }); });
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), 'dm-step-budget-'))), d = deliveryDir(repo); t.after(() => { for (const x of [d, join(d, 'sessions')]) try { chmodSync(x, 0o755); } catch { /* not made */ } rmSync(repo, { recursive: true, force: true }); });
   put(join(repo, '.claude/agents/js-dev/AGENT.md'), 'role'); put(join(d, 'profile.json'), profile); put(join(d, 'prices.json'), { models: { test: { input: 0, output: 1, cache_write: 0, cache_read: 0 } } });
   const f = { repo, d };
   if (plan) { f.onPlan = (run, session = 's') => { saveRun(repo, { run, campaign_id: run.split('/')[0], run_id: run.split('/')[1], status: 'open', version: 1, observation_start: '2026-11-01T00:00:00Z', roster: makeRoster(repo, ['feature-development']),
@@ -125,7 +125,8 @@ test('a planned task whose plan file cannot be read at the stop is not compared 
     const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12);
     writeFileSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]), damage); assert.equal(context(pre(f, a.call)), undefined, damage); stop(f, a); assert.deepEqual(notices(f), [], damage);
   }
-  for (const [what, damage] of [['no plan file', (f) => rmSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]))], ['a binding cut short', (f) => writeFileSync(sessionPath(f.repo, 'claude', 's'), '{"cut')]]) {
+  for (const [what, damage] of [['no plan file', (f) => rmSync(join(f.d, 'plans', readdirSync(join(f.d, 'plans'))[0]))], ['a binding cut short', (f) => writeFileSync(sessionPath(f.repo, 'claude', 's'), '{"cut')],
+    ['a folder of bindings that cannot be opened', (f) => { const d = dirname(sessionPath(f.repo, 'claude', 's')); chmodSync(d, 0); }]]) {
     const f = project(t, { plan: true }), a = agent(f, 'a1', { text: 'Build T' }); a.spend(12); damage(f);
     assert.equal(context(pre(f, a.call)), undefined, what); stop(f, a); assert.deepEqual(notices(f), [], what); assert.equal(kinds(f).filter((k) => k === 'notice-failed').length, 1, what);
   }
