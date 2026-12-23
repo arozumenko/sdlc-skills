@@ -82,11 +82,11 @@ test('a plan of only a project factory is valid here; an empty roster without on
 test('news: agents installed since, and a project factory an older monitor dropped; not one left out on purpose', (t) => {
   const repo = project(t); profile(repo, [{ name: 'data-team', owner: 'T', roles: ['etl-dev'] }]); agents(repo, ['js-dev']);
   const v1 = planParticipants(repo, ['feature-development', 'data-team']), e1 = versionFactories(v1, []); assert.deepEqual(e1, { added_factories: ['data-team'] });
-  const run = { ...v1, versions: [e1] }; assert.deepEqual(rosterNews(repo)(run), { agents: [], factories: [], disputed: [], damaged: false });
+  const run = { ...v1, versions: [e1] }; assert.deepEqual(rosterNews(repo)(run), { agents: [], factories: [], disputed: [], without: ['data-team'], damaged: false });
   agents(repo, ['etl-dev', 'tech-lead']); assert.deepEqual(rosterNews(repo)(run).agents, ['etl-dev', 'tech-lead']);
   // 0.3.11 registers the next version, with manual-qa in place of feature-development.
   agents(repo, ['qa-auditor']); const old = { roster: planParticipants(repo, ['manual-qa']).roster, versions: [e1, {}] };
-  assert.deepEqual(rosterNews(repo)(old), { agents: ['etl-dev'], factories: ['data-team'], disputed: [], damaged: false });
+  assert.deepEqual(rosterNews(repo)(old), { agents: ['etl-dev'], factories: ['data-team'], disputed: [], without: [], damaged: false });
   assert.deepEqual(planFactories(old, { recover: true }), ['data-team', 'manual-qa']);
   const left = planParticipants(repo, ['feature-development']), e3 = versionFactories(left, run.versions); assert.deepEqual(e3, { added_factories: [] });
   assert.deepEqual(rosterNews(repo)({ ...left, versions: [e1, e3] }).factories, []);
@@ -105,4 +105,10 @@ test('a plan of only a project factory whose `added` is lost or damaged is repai
   const run = planParticipants(repo, ['data-team']), versions = [versionFactories(run, [])];
   for (const added of [undefined, 'x']) { const broken = { roster: run.roster, added, versions }; assert.equal(planAgents(broken), null); assert.deepEqual(planFactories(broken, { recover: true }), ['data-team']); }
   const turned = Object.fromEntries(Object.entries(run.roster).reverse()); assert.ok(planAgents({ ...run, roster: turned }), 'the order of the fields does not matter');
+});
+test('an unreadable install record is said to be the trouble, not a missing agent', (t) => {
+  const repo = project(t); agents(repo, ['security-lead', 'js-dev']); mkdirSync(join(repo, '.agents')); writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), '<<<<');
+  const news = (...f) => rosterNews(repo)(planParticipants(repo, f));
+  assert.deepEqual([news('security-testing').disputed, news('security-testing').without], [[{ role: 'security-lead', claims: [] }], []]);
+  assert.deepEqual([news('feature-development').disputed, news('manual-qa').without], [[], ['manual-qa']]);
 });

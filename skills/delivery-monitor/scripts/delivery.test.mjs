@@ -977,15 +977,16 @@ test('plan register: a disputed agent is called disputed, not missing', () => {
   const repo = initRepo(); installAgent(repo, 'builder'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
   mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['builder'] }, { name: 'ops', owner: 'T', roles: ['builder'] }] }));
   const r = spawnSync('node', [CLI, 'plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z'], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' } });
-  assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, 'WARN ROSTER-DISPUTED: builder (claimed by data-team, ops) is left out of the plan: its work is not recorded on it. Give it to one factory in the install record or the profile, then run `plan roster --plan sec/run-1`.\n');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, 'WARN ROSTER-DISPUTED: builder (claimed by data-team, ops) is left out of the plan: its work is not recorded on it. Repair the install record, or give it to one factory in it or in the profile, then run `plan roster --plan sec/run-1`.\n');
 });
 test('both doctor commands see an install that only the worktree has', () => {
   const repo = initRepo(); git(repo, 'commit', '-q', '--allow-empty', '-m', 'x'); const p = plan(1, [{ ref: 'TASK-001' }]); p.factory = 'data-team'; writePlan(repo, p);
   mkdirSync(deliveryDir(repo), { recursive: true }); writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'data-team', owner: 'T', roles: ['etl-dev'] }] }));
   assert.equal(run(repo, ['plan', 'register', '--from', 'plan.md', '--id', 'reg-1', '--created-at', '2026-09-16T08:00:00Z']).code, 0);
   const tree = join(repo, 'wt'); git(repo, 'worktree', 'add', '-q', tree); installAgent(tree, 'etl-dev');
+  const shipped = plan(1, [{ ref: 'TASK-009' }]); shipped.run_id = 'run-2'; writePlan(repo, shipped); assert.equal(run(repo, ['plan', 'register', '--from', 'plan.md', '--id', 'reg-2', '--created-at', '2026-09-16T08:00:00Z']).code, 0); installAgent(tree, 'js-dev');
   const env = { ...process.env, CLAUDE_PROJECT_DIR: '' }; delete env.CLAUDE_PROJECT_DIR;
-  for (const [file, args] of [['delivery.mjs', ['doctor']], ['install-hooks.mjs', ['--doctor']]]) assert.match(execFileSync('node', [join(CLI, '..', file), ...args], { cwd: tree, encoding: 'utf8', env }), /^roster: sec\/run-1 does not admit etl-dev/m, file);
+  for (const [file, args] of [['delivery.mjs', ['doctor']], ['install-hooks.mjs', ['--doctor']]]) assert.match(execFileSync('node', [join(CLI, '..', file), ...args], { cwd: tree, encoding: 'utf8', env }), /^roster: sec\/run-1 does not admit etl-dev[^]*^roster: sec\/run-2 does not admit js-dev/m, file);
 });
 test('profile set takes a project factory, as the documentation says', () => {
   const repo = mkdtempSync(join(tmpdir(), 'dm-profile-')); execFileSync('git', ['init', '-q', repo]);

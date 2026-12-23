@@ -37,15 +37,16 @@ function claudeAgents(repo, checkout) {
   for (const role of sorted([...installedAgents(repo, ['.claude']), ...installedAgents(checkout, ['.claude'])])) {
     const { claims, unread } = claimsOf(repo, 'claude', role, checkout), names = claims.map((c) => c.factory).sort();
     const disputed = unread || names.length > 1, shipped = Object.keys(UNMAPPED_ROLES).filter((f) => UNMAPPED_ROLES[f].includes(role));
-    found.set(role, { factories: disputed ? [] : names.length ? names : shipped, disputed, claims: names, unread });
+    found.set(role, { factories: disputed ? [] : names.length ? names : shipped, disputed, claims: names, unread, shipped });
   }
   return found;
 }
 
-function participants(repo, factories, { agents, known }) {
+/** `checkout` finds the agents of that worktree and of the checkout that owns it. */
+function participants(checkout, factories, { agents, known }) {
   const names = sorted(factories);
   if (!names.length || names.some((f) => !known.includes(f))) throw cliError('USAGE', 'unknown participating factory');
-  const shipped = names.filter((f) => FACTORIES.includes(f)), roster = shipped.length ? makeRoster(repo, shipped) : emptyRoster();
+  const shipped = names.filter((f) => FACTORIES.includes(f)), roster = shipped.length ? makeRoster(checkout, shipped) : emptyRoster();
   const roles = {};
   for (const [role, from] of agents) {
     if (roster.agents.includes(role)) continue;
@@ -58,7 +59,7 @@ function participants(repo, factories, { agents, known }) {
 /** `{roster, added?}` of a plan of these factories, as the project is installed now. `checkout`: the worktree it is registered
  * from. `keep`: names accepted although nothing installed names them now, because the plan already has them. */
 export function planParticipants(repo, factories, { checkout = repo, keep = [] } = {}) {
-  return participants(repo, factories, { agents: claudeAgents(repo, checkout), known: [...knownFactories(repo, { checkout }), ...keep] });
+  return participants(checkout, factories, { agents: claudeAgents(repo, checkout), known: [...knownFactories(repo, { checkout }), ...keep] });
 }
 
 const NONE = { factories: [], roles: {} };
@@ -91,7 +92,7 @@ export function planFactories(run, { recover = false } = {}) {
   return sorted([...saved, ...(addedOf(run) ?? NONE).factories, ...(recover ? droppedFactories(run) : [])]);
 }
 /** The factories of a plan that have no agent in it. */
-export function factoriesWithoutAgents(run) {
+function factoriesWithoutAgents(run) {
   const admitted = planAgents(run) ?? new Set(), added = Object.values((addedOf(run) ?? NONE).roles);
   return planFactories(run).filter((f) => !added.includes(f) && !rolesOf(f).some((role) => admitted.has(role)));
 }
@@ -101,18 +102,21 @@ export function versionFactories(plan, earlier) {
   return names.length || earlier.some((v) => v?.added_factories?.length) ? { added_factories: names } : {};
 }
 
-/** `(run) → {agents, factories, disputed, damaged}`: what a refresh of the plan would add, and what needs a person. `disputed`:
- * agents that a factory of the plan claims, or may claim, and that a refresh leaves out. */
+/** `(run) → {agents, factories, disputed, without, damaged}`: what a refresh of the plan would add, and what needs a person.
+ * `disputed`: agents that a factory of the plan claims, or may claim, and that a refresh leaves out. `without`: factories of the
+ * plan that have no agent in it, and no disputed one that could explain it. */
 export function rosterNews(repo, { checkout = repo } = {}) {
   const agents = claudeAgents(repo, checkout), known = knownFactories(repo, { checkout });
   return (run) => {
     const admitted = planAgents(run) ?? new Set(), factories = planFactories(run, { recover: true });
-    const now = planAgents(participants(repo, factories, { agents, known: [...known, ...factories] })) ?? new Set();
+    const now = planAgents(participants(checkout, factories, { agents, known: [...known, ...factories] })) ?? new Set();
+    const mayBe = (a) => [...a.claims, ...(a.unread ? [...a.shipped, ...ownNames(factories)] : [])].filter((f) => factories.includes(f));
+    const disputed = [...agents].filter(([role, a]) => a.disputed && !now.has(role) && (mayBe(a).length || admitted.has(role)));
+    const explained = disputed.flatMap(([, a]) => mayBe(a));
     return {
       agents: [...now].filter((a) => !admitted.has(a)).sort(), factories: droppedFactories(run),
-      disputed: [...agents].filter(([role, a]) => a.disputed && !now.has(role) && (a.claims.some((f) => factories.includes(f)) || (a.unread && (admitted.has(role) || ownNames(factories).length > 0))))
-        .map(([role, { claims }]) => ({ role, claims })),
-      damaged: addedOf(run) === null,
+      disputed: disputed.map(([role, { claims }]) => ({ role, claims })),
+      without: factoriesWithoutAgents(run).filter((f) => !explained.includes(f)), damaged: addedOf(run) === null,
     };
   };
 }
