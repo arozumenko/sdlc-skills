@@ -64,13 +64,16 @@ npx --allow-git=all github:arozumenko/sdlc-skills init delivery-tracking on
 ```
 
 The records hold role names, times, token counts, models, branches and
-references such as ticket numbers. They hold no prompts or findings; only the
-setting `capturePrompts` (off by default) adds the short description of each
-dispatch, which does not pass this factory's redaction. The records are written
-to `.agents/telemetry/delivery/`; a new install keeps them out of git.
+references such as ticket numbers. The setting `capturePrompts` (off by default)
+adds the short description of each dispatch. They are written to
+`.agents/telemetry/delivery/`; a new install keeps them out of git.
+In the same folder, temporary `.pending-*` files hold parts of an agent's
+transcript, such as its prompt, while it runs. Git ignores them, and they are
+normally deleted when the agent ends. None of this passes the factory's
+redaction.
 
-While tracking is on, a warning appears when an agent run passes its cost limit,
-unless the project switched those warnings off. In a project that also has a
+While tracking is on, warnings appear when an agent run, a main session or a
+planned task passes its cost limit, unless the project switched them off. In a project that also has a
 factory which tracks by default, such as `feature-development`, an install can
 switch tracking on; the installer then says so. `init delivery-tracking off`
 switches it off, and later installs keep that choice.
