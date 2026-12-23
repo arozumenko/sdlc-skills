@@ -43,3 +43,10 @@ test('which commands ran for certain when the whole text succeeded', () => {
   for (const text of ['x', 'x | head', 'a; x', 'a\nx; b', 'cd /q && x; b', 'V=1 && x | y; b', 'a && x', 'a && b && x | head', 'x || true', 'if x; then a; fi', '(cd q && x); b', "bash -c 'x'"]) assert.deepEqual(ran(text), [true], text);
   for (const text of ['false && x || true', 'a && x; b', 'a || x', 'if a; then x; fi', 'if a; then b; else x; fi', 'for i in $L; do x; done', 'while a; do x; done', 'exit 0; x', 'f() { x; }; a', "a && bash -c 'x'; b"]) assert.deepEqual(ran(text), [false], text);
 });
+
+test('what a command that may not have run set is unknown afterwards', () => {
+  const last = (text) => { const c = simpleCommands(text, '/p').at(-1); return [c.dir, c.argv[1], c.known[1]]; };
+  for (const text of ['n=7\nif false; then n=8; fi\nx "$n"', 'n=7; false && n=8; x "$n"', 'n=7; true || n=8; x "$n"', 'n=7; for i in 1; do n=8; done; x "$n"']) assert.equal(last(text)[2], false, text);
+  assert.deepEqual(last('n=7; (n=8); x "$n"'), ['/p', '7', true]); assert.deepEqual(last('a && n=8 && x "$n"'), ['/p', '8', true]); assert.deepEqual(last('cd /w && n=8; x "$n"'), ['/w', '8', true]);
+  assert.equal(last('if a; then cd /w; fi; x 1')[0], null); assert.equal(last('a && cd /w; x 1')[0], null); assert.equal(last('if a; then cd /w && x 1; fi')[0], '/w'); assert.equal(last('if a; then cd /w; else x 1; fi')[0], null);
+});

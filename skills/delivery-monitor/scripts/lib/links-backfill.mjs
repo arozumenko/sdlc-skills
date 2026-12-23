@@ -19,8 +19,8 @@ export function backfillLinks(repo, { since = null, dryRun = false, env = proces
     const steps = [];
     for (const c of children) { try { steps.push({ step: c.key, role: c.role, ...read(c.path) }); } catch { counts.failed++; } }
     const ofMain = [...recorded.values()].filter((s) => s.step.startsWith(`claude:${session}:main.`));
-    // The plan a session worked on is not known now; what its hook recorded under one stays there.
-    if (main) try { steps.push({ step: ofMain.length === 1 ? ofMain[0].step : `claude:${session}:main.unbound`, role: null, ...read(main, (r) => r.isSidechain !== true) }); } catch { counts.failed++; }
+    // The plan a session worked on is not known now: only what its hook recorded under one is there.
+    if (main) try { steps.push({ step: `claude:${session}:main.unbound`, role: null, ...read(main, (r) => r.isSidechain !== true) }); } catch { counts.failed++; }
     const worktrees = steps.flatMap((s) => worktreesOf(s.runs)).sort((a, b) => a.at - b.at);
     for (const s of steps) {
       if (from != null && !(s.last >= from)) continue;

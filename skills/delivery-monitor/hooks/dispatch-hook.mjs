@@ -15,7 +15,7 @@ import { deliberatelyUnlinked } from '../scripts/lib/plan-link.mjs';
 import { appendLinks, factoryOf, linksOn } from '../scripts/lib/links.mjs';
 import { ShellRuns } from '../scripts/lib/shell-runs.mjs';
 import { stepEvidence } from '../scripts/lib/step-links.mjs';
-import { git } from '../scripts/lib/git.mjs';
+import { git, within } from '../scripts/lib/git.mjs';
 import { validRoster } from '../scripts/lib/roster.mjs';
 import { ingestDispatch, snapshotFromTranscript } from '../scripts/lib/dispatches.mjs';
 
@@ -268,17 +268,14 @@ function recordLinks(repo, { step, role, shell, payload, now, onlyWithEvidence =
   try {
     if (!linksOn(repo)) return;
     if (shell.failed) failed(`a shell call could not be read: ${shell.failed.slice(0, 200)}`);
-    const deadline = Date.now() + LINKS_MS, evidence = stepEvidence({ repo, runs: shell.runs, outOfTime: () => Date.now() > deadline, onPartial: (n, all) => failed(`out of time after ${n} of ${all} shell calls`) }); if (onlyWithEvidence && !evidence.length) return;
+    const evidence = within(LINKS_MS, () => stepEvidence({ repo, runs: shell.runs, onPartial: (n, all) => failed(`out of time after ${n} of ${all} shell calls`) }));
+    if (onlyWithEvidence && !evidence.length) return;
     appendLinks(repo, { step, role, ...factoryOf(repo, 'claude', role), evidence }, { now });
   } catch (e) { failed(String(e?.message ?? e).split('\n')[0].slice(0, 300)); }
 }
 
-/** The links come last: what the rest of the monitor records never waits for them. */
-function handleStopUnsafe(payload, { repo, now = Date.now() } = {}) {
-  let links = null;
-  try { return recordStop(payload, { repo, now, later: (x) => { links = x; } }); } finally { if (links) recordLinks(resolveOwnerRepo(repo), { ...links, payload, now }); }
-}
-function recordStop(payload, { repo, now, later }) {
+/** `later({step, role, shell})`: what the links need, for the caller to record when everything else is done. */
+function handleStopUnsafe(payload, { repo, now = Date.now(), later } = {}) {
   repo = resolveOwnerRepo(repo);
   const none = { wrote: [], diagnostic: null };
   if (!payload?.session_id || !payload?.agent_id) return none;
@@ -342,8 +339,8 @@ function recordStop(payload, { repo, now, later }) {
 }
 
 export function handleStop(payload, options = {}) {
-  let result;
-  try { result = handleStopUnsafe(payload, options); } catch (e) {
+  let result, links = null;
+  try { result = handleStopUnsafe(payload, { ...options, later: (x) => { links = x; } }); } catch (e) {
     // The result is the same as before, but the failure leaves one line: without it a lost capture looks like no spend.
     result = { wrote: [], diagnostic: null };
     try {
@@ -374,6 +371,8 @@ export function handleStop(payload, options = {}) {
     // The PreToolUse cursor is per agent and has no use once the agent has stopped.
     try { rmSync(join(deliveryDir(repo), `.pending-budget-${sha256(`claude:${payload.session_id}:${payload.agent_id}`)}.json`), { force: true }); } catch { /* best effort */ }
   }
+  // The links come last: nothing else the monitor records waits for them.
+  if (links) recordLinks(resolveOwnerRepo(options.repo ?? ownerRepo(payload)), { ...links, payload, now: options.now ?? Date.now() });
   return result;
 }
 
@@ -384,8 +383,8 @@ export function handleSessionStop(payload, { repo, now = Date.now(), lockRetry }
     repo = resolveOwnerRepo(repo ?? ownerRepo(payload));
     if (!payload.transcript_path) throw new Error('Stop payload has no transcript_path');
     const result = recordMainSession(repo, { session: payload.session_id, transcriptPath: payload.transcript_path, now, lockRetry });
-    recordLinks(repo, { step: result.key, role: null, shell: result.shell, payload, now, onlyWithEvidence: true });
     if (result.skipped > 0) diagnose(repo, whoAmI(repo).slug, 'incomplete-transcript', payload, `${result.skipped} main-session transcript line(s) could not be read`, now);
+    recordLinks(repo, { step: result.key, role: null, shell: result.shell, payload, now, onlyWithEvidence: true });
     return result;
   } catch (e) {
     try { const r = resolveOwnerRepo(repo ?? ownerRepo(payload ?? {})); diagnose(r, whoAmI(r).slug, 'main-session-capture-failed', payload ?? {}, String(e?.message ?? e).split('\n')[0].slice(0, 300), now); } catch { /* diagnostics are best effort */ }

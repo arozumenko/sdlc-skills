@@ -75,3 +75,16 @@ test('links --list shows each change with who worked on it, from which factory, 
   const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.links.filter((l) => l.change.number === 7).map((l) => [l.step, l.kind]).sort(), [['claude:s1:r', 'took part'], ['claude:s1:w', 'wrote']]);
   const bad = await p.cli(['links', '--list'], () => { throw new Error('not logged in'); }); assert.equal(bad.code, 2); assert.match(bad.err, /gh repo view failed \(not logged in\)/);
 });
+
+test('a session whose hook recorded a plan later: its older work is not put under that plan', async (t) => {
+  const p = project(t), a = p.run('git commit -q --allow-empty -m "before"'), before = p.git('rev-parse', 'HEAD'), b = p.run('git commit -q --allow-empty -m "under the plan"'), sha = p.git('rev-parse', 'HEAD'); p.session(a, b);
+  appendLinks(p.repo, { step: 'claude:s1:main.plan-b', evidence: [{ t: 'commit', sha, kind: 'wrote', how: 'message', at: 1, branch: 'main' }] }); await p.cli(['backfill', '--links']);
+  assert.deepEqual(p.steps(), { 'claude:s1:main.plan-b': [null, null, 'hook', [['commit', sha, 'wrote', 'main']]], 'claude:s1:main.unbound': [null, null, 'recovered', [['commit', before, 'wrote', 'main']]] });
+});
+test('a step with one commit in a change and one in none shows both; a step without evidence is named; a disputed factory is not guessed', async (t) => {
+  const p = project(t); p.agent('w', 'js-dev', p.run('git switch -q -c feat/a && git commit -q --allow-empty -m "in"'), p.run('git commit -q --allow-empty -m "left out"')); const out = p.git('rev-parse', 'HEAD'), sha = p.git('rev-parse', 'HEAD~1'); p.agent('n', 'ba', p.run('ls')); await p.cli(['backfill', '--links']);
+  appendLinks(p.repo, { step: 'claude:s2:d', role: 'js-dev', disputed: true, evidence: [{ t: 'commit', sha, kind: 'took part', how: 'time', at: 1, branch: 'x' }] });
+  const list = [{ number: 7, title: 'A', headRefName: 'feat/a', baseRefName: 'main', state: 'MERGED', createdAt: '2026-11-02T10:00:00Z', closedAt: '2026-11-03T10:00:00Z', mergedAt: '2026-11-03T10:00:00Z', mergeCommit: { oid: 'e'.repeat(40) }, commits: [sha] }];
+  const j = JSON.parse((await p.cli(['links', '--list', '--json'], gh(p, list))).out); assert.deepEqual(j.unlinked.map((u) => [u.step, u.evidence.map((e) => e.sha)]), [['claude:s1:w', [out]]]); assert.deepEqual(j.no_evidence, ['claude:s1:n']);
+  assert.match((await p.cli(['links', '--list'], gh(p, list))).out, /js-dev \(factory disputed\) +claude:s2:d/);
+});

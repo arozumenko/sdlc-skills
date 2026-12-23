@@ -15,16 +15,16 @@ export function linksOn(repo) {
 }
 
 /** The factory `role` belongs to on `host`: the one the installer recorded, or one the project names in its profile. Null when
- * none or more than one claims it. */
+ * none claims it, and also `disputed` when more than one does. */
 export function factoryOf(repo, host, role) {
   const owner = resolveOwnerRepo(repo), claims = [];
   if (role) {
-    const roles = readJson(join(owner, '.agents', 'sdlc-skills.lock.json')).roles, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
+    const lock = readJson(join(owner, '.agents', 'sdlc-skills.lock.json')), roles = lock.v === 1 ? lock.roles : null, installed = isObject(roles?.[host]) && Object.hasOwn(roles[host], role) ? roles[host][role] : null;
     if (typeof installed?.factory === 'string') claims.push({ factory: installed.factory, factory_version: installed.version ?? null });
     const own = readJson(profilePath(owner)).factories;
     for (const f of Array.isArray(own) ? own : []) if (typeof f?.name === 'string' && Array.isArray(f.roles) && f.roles.includes(role)) claims.push({ factory: f.name, factory_version: f.version ?? null });
   }
-  return claims.length === 1 ? claims[0] : { factory: null, factory_version: null };
+  return claims.length === 1 ? claims[0] : { factory: null, factory_version: null, ...(claims.length ? { disputed: true } : {}) };
 }
 
 const keyOf = (e) => JSON.stringify([e.t, e.sha ?? null, e.sha == null ? e.branch ?? null : null, e.from ?? null, e.to ?? null, e.verb ?? null, e.pr ?? null, e.repo ?? null]);
@@ -48,25 +48,24 @@ function together(lines) {
   const steps = new Map();
   for (const r of [...lines].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     const s = steps.get(r.step) ?? { step: r.step, role: null, factory: null, factory_version: null, capture: r.capture, at: r.at, found: new Map() };
+    if (r.disputed) s.disputed = true;
     s.role ??= r.role ?? null; if (s.factory == null && r.factory != null) { s.factory = r.factory; s.factory_version = r.factory_version ?? null; }
     for (const x of r.evidence) { const e = r.capture === 'recovered' ? { ...x, recovered: true } : x, k = keyOf(e), had = s.found.get(k); if (!had || (RANK[e.kind] ?? 0) > (RANK[had.kind] ?? 0)) s.found.set(k, e); }
     steps.set(r.step, s);
   }
   return steps;
 }
-const recordOf = ({ step, role = null, factory = null, factory_version = null, capture = 'hook', evidence }, now) => ({ v: VERSION, step, role, factory, factory_version, capture, at: nowIso(now), evidence });
+const recordOf = ({ step, role = null, factory = null, factory_version = null, disputed = false, capture = 'hook', evidence }, now) => ({ v: VERSION, step, role, factory, factory_version, ...(disputed ? { disputed } : {}), capture, at: nowIso(now), evidence });
 
 /** What the file says about each step now, for a caller that appends many. */
 export const storedLinks = (repo) => together(readLines(repo).lines);
 
 /** Appends what a stop of `rec.step` proved. Returns false, and writes nothing, when the file already says all of it. */
-export function appendLinks(repo, rec, { now = Date.now(), dryRun = false, stored = storedLinks(repo) } = {}) {
-  const had = stored.get(rec.step);
-  if (had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); })) return false;
-  if (dryRun) return true;
+export function appendLinks(repo, rec, { now = Date.now(), dryRun = false, stored = null } = {}) {
+  const says = (had) => had && !(had.factory == null && rec.factory != null) && rec.evidence.every((e) => { const h = had.found.get(keyOf(e)); return h && (RANK[h.kind] ?? 0) >= (RANK[e.kind] ?? 0); });
+  if (dryRun || stored) { if (says((stored ?? storedLinks(repo)).get(rec.step))) return false; if (dryRun) return true; }
   const file = join(deliveryDir(repo), `links-${whoAmI(repo).slug}.jsonl`), line = JSON.stringify(recordOf(rec, now));
-  withLock(repo, () => { mkdirSync(deliveryDir(repo), { recursive: true }); appendLine(file, line); });
-  return true;
+  return withLock(repo, () => { if (!stored && says(storedLinks(repo).get(rec.step))) return false; mkdirSync(deliveryDir(repo), { recursive: true }); appendLine(file, line); return true; });
 }
 
 /** A session resumed as a new one takes its agents along: the same agent id and the same evidence under a second step. The first

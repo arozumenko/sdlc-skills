@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256 } from './paths.mjs';
+import { within } from './git.mjs';
 import { stepEvidence, worktreesOf } from './step-links.mjs';
 
 const BASE = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x', GIT_EDITOR: 'true' };
@@ -181,10 +182,6 @@ test('steps read one after another share what git said, not each other\'s eviden
   const of = (r, o) => stepEvidence({ repo: w.dir, runs: [r], ...o }), alone = [of(a), of(b)]; assert.deepEqual([of(a, { cache }), of(b, { cache }), of(a, { cache })], [...alone, alone[0]]); assert.equal(of(b, { cache }).length, 1);
   const git = process.env.PATH; process.env.PATH = '/nowhere'; try { assert.deepEqual(of(b, { cache }), alone[1]); } finally { process.env.PATH = git; }
 });
-test('out of time: what was found is kept, and the caller is told', (t) => {
-  const w = world(t), a = w.run('git commit -q --allow-empty -m "one"'), b = w.run('git commit -q --allow-empty -m "two"'); let told = null, n = 0;
-  const ev = stepEvidence({ repo: w.dir, runs: [a, b], outOfTime: () => n++ > 0, onPartial: (done, all) => { told = [done, all]; } }); assert.deepEqual(told, [1, 2]); assert.equal(commits(ev).length, 1);
-});
 test('git answers but its log cannot be read: an error, not "no commits"', (t) => {
   const w = world(t), r = w.run('git commit -q --allow-empty -m "one"'), bin = join(w.root, 'bin'); mkdirSync(bin); const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
   writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *reflog*) kill -9 $$;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 }); const path = process.env.PATH; process.env.PATH = `${bin}:${path}`;
@@ -193,4 +190,37 @@ test('git answers but its log cannot be read: an error, not "no commits"', (t) =
 test('git dropped the old entries of the folder\'s log: the commit is kept by its message, without a branch', (t) => {
   const w = world(t), r = w.run('git commit -q --allow-empty -m "long ago"'); w.git('reflog', 'expire', '--expire=now', '--all'); const at = (days) => stepEvidence({ repo: w.dir, runs: [r], now: r.start + days * 86_400_000 }).map((e) => [e.sha, e.kind, e.how, e.branch, e.said]);
   assert.deepEqual(at(1), []); assert.deepEqual(at(40), [[null, 'unclear', 'not in log', null, [sha256('long ago').slice(0, 16)]]]);
+});
+
+test('one command, two commits with its message: neither is certain; an id in the output is', (t) => {
+  const w = world(t), twin = (o) => w.run(`git commit ${o} --allow-empty -m "Fix"`, { during: () => w.git('commit', '-q', '--allow-empty', '-m', 'Fix') });
+  assert.deepEqual(commits(w.of(twin('-q'))).map((c) => c[1]), ['unclear', 'unclear']); assert.deepEqual(commits(w.of(twin(''))).map((c) => c[1]), ['wrote', 'unclear']);
+});
+test('a folder that could not be entered: what came after it did not run', (t) => {
+  const w = world(t); assert.deepEqual(w.of({ ...w.run('cd /nowhere-at-all && gh pr diff 7; true') }), []); assert.deepEqual(w.of(w.run('mkdir / 2>/dev/null && gh pr diff 7; true')), []);
+});
+test('options before the number of a pull request, and a target that is not known', (t) => {
+  const w = world(t); other(w); w.git('switch', '-q', 'feat/p'); assert.deepEqual(acts(done(w, 'gh pr diff --color never 7')), [['diff', 7]]); assert.deepEqual(acts(done(w, 'gh pr review --approve -b "looks 3" 7')), [['review', 7]]);
+  assert.deepEqual(acts(done(w, 'gh pr diff --color never "$N"')), []); assert.deepEqual(acts(done(w, 'gh pr review --approve -b "good"')), [['review', w.head()]]);
+});
+test('the host of a named repository is kept, and a git folder given by option is not this one', (t) => {
+  const w = world(t), repo = (c) => done(w, c).map((e) => [e.pr, e.repo]);
+  assert.deepEqual(repo('gh pr diff 7 -R git.example.com/o/r'), [[7, 'git.example.com/o/r']]); assert.deepEqual(repo('gh pr diff https://git.example.com/o/r/pull/7'), [[7, 'git.example.com/o/r']]); assert.deepEqual(repo('gh pr diff 7 -R github.com/o/r'), [[7, 'o/r']]);
+  const r = w.run('true', { during: () => w.git('commit', '-q', '--allow-empty', '-m', 'Fix') }); assert.deepEqual(w.of({ ...r, command: 'git --git-dir=/other/.git commit -qm Fix' }), []);
+});
+test('a test belongs to the branch that was checked out when it ran', (t) => {
+  const w = world(t), tip = other(w); w.git('switch', '-q', '-c', 'feat/q'); w.git('commit', '-q', '--allow-empty', '-m', 'q'); const q = w.head(), at = (c) => { w.run('true'); w.git('switch', '-q', 'feat/q'); const r = w.run(c.replace('npm test', 'true')); return acts(w.of({ ...r, command: c })).filter((a) => a[0] === 'test'); };
+  assert.deepEqual(at('npm test && git switch -q feat/p'), [['test', q]]); assert.deepEqual(at('git switch -q feat/p && npm test'), [['test', tip]]); assert.deepEqual(at('git switch -q main && npm test && git switch -q feat/p'), []);
+});
+test('a branch tested before it was merged is still known after', (t) => {
+  const w = world(t); w.git('switch', '-q', '-c', 'feat/m'); w.git('commit', '-q', '--allow-empty', '-m', 'work'); const tip = w.head(), r = { ...w.run('true'), command: 'npm test' }; w.run('true'); w.git('switch', '-q', 'main'); w.git('merge', '-q', 'feat/m');
+  assert.deepEqual(acts(w.of(r)), [['test', tip]]);
+});
+const fakeGit = (w, body, work) => { const bin = join(w.root, `bin${Math.random()}`); mkdirSync(bin); const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), path = process.env.PATH; writeFileSync(join(bin, 'git'), `#!/bin/sh\n${body}\nexec '${real}' "$@"\n`, { mode: 0o755 }); process.env.PATH = `${bin}:${path}`; try { return work(); } finally { process.env.PATH = path; } };
+test('a slow git is cut off at the time limit, and the caller is told', (t) => {
+  const w = world(t), r = w.run('git commit -q --allow-empty -m "one"'); let told = null; const began = Date.now();
+  fakeGit(w, 'case "$*" in *reflog*) exec sleep 20;; esac', () => within(1500, () => assert.deepEqual(stepEvidence({ repo: w.dir, runs: [r], onPartial: (...x) => { told = x; } }), []))); assert.deepEqual(told, [0, 1]); assert.ok(Date.now() - began < 6000);
+});
+test('git says it cannot read the log: an error', (t) => {
+  const w = world(t), r = w.run('git commit -q --allow-empty -m "one"'); fakeGit(w, 'case "$*" in *reflog*) echo "fatal: unable to read log" >&2; exit 128;; esac', () => assert.throws(() => w.of(r), /git reflog.*unable to read log/));
 });

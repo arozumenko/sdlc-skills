@@ -12,7 +12,8 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 
 - `delivery-monitor`: each step records which commits and pull requests it worked on, with the proof, its role and its factory, also
   without a plan. `links --list` shows them by change; `backfill --links` does the same for transcripts still on disk.
-- Installer: `.agents/sdlc-skills.lock.json` names the factory and version of every installed role, per host.
+- Installer: `.agents/sdlc-skills.lock.json` names the factory and version of each role it writes, per host. A role file a run
+  leaves alone keeps what was recorded before, so an older install is complete after `init --update`.
 
 ### Changed
 

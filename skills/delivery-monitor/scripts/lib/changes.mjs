@@ -8,11 +8,11 @@ const LIMIT = 1000, BATCH = 25;
 const ghExec = (cmd, args, repo) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
 const ms = (x) => (x ? Date.parse(x) : NaN);
 
-/** `{repository, defaultBranch, prs}` from gh: pull requests merged or closed since `since`, and all open ones, each with every
+/** `{repository, host, defaultBranch, prs}` from gh: pull requests merged or closed since `since`, and all open ones, each with every
  * commit. A full list is read again in slices of days. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
 export function readPullRequests(repo, { exec = ghExec, since = null, now = Date.now() } = {}) {
   const gh = (...args) => { try { return JSON.parse(exec('gh', args, repo)); } catch (e) { throw cliError('USAGE', `gh ${args.slice(0, 2).join(' ')} failed (${String(e.stderr || e.message).trim().split('\n')[0]})`); } };
-  const about = gh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'), [owner, name] = about.nameWithOwner.split('/'), DAY = 86_400_000, day = (at) => new Date(at).toISOString().slice(0, 10);
+  const about = gh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef,url'), [owner, name] = about.nameWithOwner.split('/'), DAY = 86_400_000, day = (at) => new Date(at).toISOString().slice(0, 10);
   const read = (state, from, to) => {
     const list = gh('pr', 'list', '--state', state, '--limit', String(LIMIT), '--json', 'number,title,headRefName,baseRefName,state,createdAt,closedAt,mergedAt,mergeCommit', ...(from == null ? [] : ['--search', `${state}:${day(from)}..${day(to)}`]));
     if (list.length < LIMIT) return list;
@@ -32,7 +32,7 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
       p.commits.push(...page.nodes.map(({ commit: c }) => ({ sha: c.oid, at: ms(c.authoredDate), subject: c.message.split('\n')[0] })));
     }
   }
-  return { repository: about.nameWithOwner, defaultBranch: about.defaultBranchRef.name, prs };
+  return { repository: about.nameWithOwner, host: about.url ? new URL(about.url).host : null, defaultBranch: about.defaultBranchRef.name, prs };
 }
 
 /** Where the history of `branch` is read: the copy of the remote's when there is one. Null without the branch. */
@@ -57,17 +57,31 @@ const RANK = { wrote: 3, 'took part': 2, unclear: 1 };
 /** `[{step, change, kind, shared, evidence}]`: the strongest kind for each step and change, with what proves it. `change` is a pull
  * request or a direct commit of `changes` (`{repository, defaultBranch, prs, direct}`). `shared`: the step wrote more than one
  * change that reached the default branch, so its cost is not one change's. */
-export function linkSteps(steps, { repository, defaultBranch, prs, direct }) {
+export function linkSteps(steps, { repository, host = null, defaultBranch, prs, direct }) {
   const next = new Map(), push = (m, k, v) => { if (m.has(k)) m.get(k).add(v); else m.set(k, new Set([v])); };
   for (const s of steps.values()) for (const e of s.evidence) if (e.t === 'replaced') push(next, e.from, e.to);
   // What a pull request into another branch became there is how its commits go on.
   for (const p of prs) if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) for (const c of p.commits) push(next, c.sha, p.mergeSha);
   const holds = new Map(); for (const p of prs) for (const c of p.commits) push(holds, c.sha, p); for (const d of direct) for (const x of d.shas) push(holds, x, d);
   const landed = (c) => c.shas != null || (c.state === 'MERGED' && c.base === defaultBranch);
-  const changesOf = (sha) => { const seen = new Set([sha]), out = new Set(); for (const x of seen) { for (const c of holds.get(x) ?? []) out.add(c); for (const y of next.get(x) ?? []) seen.add(y); } return [...out]; };
-  const byNumber = new Map(prs.map((p) => [p.number, p])), here = (repo) => repo == null || repo.toLowerCase() === String(repository).toLowerCase();
-  /** Merged into the same branch by another change too: which of the two the work belongs to is not known. */
-  const baseOf = (c) => (c.shas != null ? defaultBranch : c.state === 'MERGED' ? c.base : null), rivals = (c, all) => baseOf(c) != null && all.some((x) => x !== c && baseOf(x) === baseOf(c));
+  const reached = (sha) => { const seen = new Set([sha]), out = new Set(); for (const x of seen) { for (const c of holds.get(x) ?? []) out.add(c); for (const y of next.get(x) ?? []) seen.add(y); } return [...out]; };
+  const byNumber = new Map(prs.map((p) => [p.number, p])), here = (repo) => repo == null || [repository, `${host}/${repository}`].some((r) => String(r).toLowerCase() === repo.toLowerCase());
+  const known = new Map(), changesOf = (sha) => { if (!known.has(sha)) known.set(sha, holdersOf(sha)); return known.get(sha); };
+  /** `[{change, sure}]`: the changes a commit belongs to: the first that brought it to the default branch, and those on its way there.
+   * A later one only carries it along (a branch brought up to date with the default one lists all its commits). Not sure: two did so at
+   * the same time, or it has not landed and more than one branch took it. */
+  function holdersOf(sha) {
+    const all = reached(sha), done = (c) => c.shas != null || c.state === 'MERGED', base = (c) => (c.shas != null ? defaultBranch : c.base), at = (c) => Date.parse(c.ended) || c.at || 0, min = (list) => Math.min(...list.map(at));
+    const merged = all.filter((c) => done(c) && !all.some((x) => done(x) && base(x) === base(c) && at(x) < at(c))), tied = (c) => merged.some((x) => x !== c && base(x) === base(c));
+    const landing = merged.filter(landed), first = merged.filter((c) => at(c) === min(merged)), end = landing.length ? landing : all.filter((c) => c.state === 'OPEN');
+    const leads = (c) => c.mergeSha != null && reached(c.mergeSha).some((x) => end.includes(x));
+    return all.flatMap((c) => {
+      if (merged.includes(c)) { const own = landing.includes(c) || first.includes(c) || leads(c); return own || !landing.length ? [{ change: c, sure: own && !tied(c) }] : []; }
+      if (done(c)) return [];
+      if (landing.length && !(c.state === 'CLOSED' && Date.parse(c.created) <= min(landing))) return [];
+      return [{ change: c, sure: c.state === 'CLOSED' || !all.some((x) => x !== c && x.state === 'OPEN' && x.base === c.base) }];
+    });
+  }
   const lost = new Map(), claims = new Map(), claim = (sha, step, proven) => claims.set(sha, [...(claims.get(sha) ?? []), { step, proven }]);
   const every = [...prs.flatMap((p) => p.commits), ...direct.map((d) => ({ sha: d.sha, at: d.authored ?? d.at, subject: d.subject }))].map((c) => ({ ...c, hash: sha256(c.subject).slice(0, 16) }));
   for (const s of steps.values()) for (const e of s.evidence) if (e.t === 'commit') {
@@ -78,7 +92,7 @@ export function linkSteps(steps, { repository, defaultBranch, prs, direct }) {
   const links = [];
   for (const s of steps.values()) {
     const found = new Map(), add = (change, kind, e) => { const l = found.get(change); if (!l) found.set(change, { step: s.step, change, kind, evidence: [e] }); else { l.evidence.push(e); if (RANK[kind] > RANK[l.kind]) l.kind = kind; } };
-    const commit = (sha, kind, e) => { const all = changesOf(sha); for (const c of all) add(c, rivals(c, all) ? 'unclear' : kind, e); };
+    const commit = (sha, kind, e) => { for (const { change, sure } of changesOf(sha)) add(change, sure ? kind : 'unclear', e); };
     for (const e of s.evidence) {
       if (e.t === 'commit' && e.sha) commit(e.sha, e.kind, e);
       else if (e.t === 'commit') {
@@ -86,7 +100,7 @@ export function linkSteps(steps, { repository, defaultBranch, prs, direct }) {
         const fits = lost.get(e) ?? []; for (const x of fits) { const others = claims.get(x).filter((c) => c.step !== s); if (!others.some((c) => c.proven)) commit(x, fits.length === 1 && !others.length ? 'wrote' : 'unclear', e); }
       } else if (e.t === 'act' && e.pr != null) {
         const p = here(e.repo) ? byNumber.get(e.pr) : null; if (!p) continue;
-        add(p, 'took part', e); if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) for (const c of changesOf(p.mergeSha)) if (c !== p) add(c, 'took part', e);
+        add(p, 'took part', e); if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) commit(p.mergeSha, 'took part', e);
       } else if (e.t === 'act' && e.sha) commit(e.sha, 'took part', e);
     }
     const shared = [...found.values()].filter((l) => l.kind === 'wrote' && landed(l.change)).length > 1;

@@ -4,7 +4,7 @@
 // (changes.mjs), when pull requests are known.
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { git, gitOrThrow, isAncestor } from './git.mjs';
+import { git, gitOrThrow, isAncestor, OutOfTime, timeLeft } from './git.mjs';
 import { folderLog, replacedCommits } from './git-log.mjs';
 import { resolveOwnerRepo, sha256 } from './paths.mjs';
 import { simpleCommands } from './shell.mjs';
@@ -19,6 +19,7 @@ function gitCall(c) {
   for (; i < c.argv.length && c.argv[i].startsWith('-'); i++) {
     if (c.argv[i] === '-C') { i++; dir = c.known[i] && (dir != null || c.argv[i]?.startsWith('/')) ? resolve(dir ?? '/', c.argv[i]) : null; }
     else if (['-c', '--git-dir', '--work-tree', '--namespace'].includes(c.argv[i])) { if (c.argv[i] !== '-c') dir = null; i++; }
+    else if (/^--(?:git-dir|work-tree|namespace)=/.test(c.argv[i])) dir = null;
   }
   return { verb: c.argv[i], args: c.argv.slice(i + 1), known: c.known.slice(i + 1), dir, loop: c.loop, input: c.input };
 }
@@ -57,6 +58,10 @@ export function defaultBranch(repo) {
 const TEST = [/^(?:npm|pnpm|yarn|bun) (?:run )?(?:test|build|check|lint|typecheck|e2e|ci)\b/, /^(?:npx|pnpm exec|bunx) (?:jest|vitest|playwright|tsc|eslint)\b/, /^(?:jest|vitest|pytest|tox|ruff|mypy|phpunit|rspec|ctest|tsc|swiftlint)\b/, /^node (?:\S+ )*--test\b/, /^python3? -m (?:pytest|unittest)\b/, /^(?:uv|poetry|pipenv) run (?:\S+ )*?(?:pytest|ruff|mypy|python3? -m pytest)\b/,
   /^(?:\S*\/)?(?:gradlew?|mvnw?)\b/, /^(?:cargo|go|swift|dotnet|bazel) (?:test|build|check|vet)\b/, /^make (?:\S+ )*(?:test|check|build|lint|all)\S*/, /^xcodebuild\b/, /^bundle exec (?:rspec|rake)\b/];
 
+/** The options of `gh pr` that take a value. */
+const VALUED = new Set(['-b', '--body', '-F', '--body-file', '-t', '--subject', '--color', '-e', '--exclude', '--match-head-commit', '-A', '--author-email', '--branch']);
+/** `o/r`, with its host in front unless that is github.com. */
+const repoName = (host, name) => (!host || host.toLowerCase() === 'github.com' ? name : `${host}/${name}`);
 /** `gh pr <verb> …` or a writing `gh api` call on one pull request → `{verb, pr, repo, branch}`; null for anything else. */
 function ghAct(c) {
   if (c.argv[0] !== 'gh') return null;
@@ -67,17 +72,17 @@ function ghAct(c) {
   }
   const flag = (...names) => { const i = args.findIndex((a) => names.includes(a)); return i < 0 ? null : args[i + 1] ?? null; };
   if (args[0] === 'pr' && ['diff', 'checkout', 'comment', 'review', 'merge'].includes(args[1])) {
-    const target = args[2] && !args[2].startsWith('-') ? args[2] : null, url = /github[^/]*\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(target ?? '');
-    if (target && !known[2]) return null;
-    const repo = url?.[1] ?? (named && named.split('/').slice(-2).join('/'));
-    if (url || /^#?\d+$/.test(target ?? '')) return { verb: args[1], pr: Number(url?.[2] ?? target.replace('#', '')), repo };
+    const i = args.findIndex((a, k) => k > 1 && !a.startsWith('-') && !(VALUED.has(args[k - 1]) || (args[1] === 'checkout' && args[k - 1] === '-b'))), target = i < 0 ? null : args[i], url = /^https?:\/\/([^/]+)\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(target ?? '');
+    if (target && !known[i]) return null;
+    const parts = named?.replace(/^https?:\/\//, '').split('/') ?? [], repo = url ? repoName(url[1], url[2]) : named && repoName(parts.at(-3), parts.slice(-2).join('/'));
+    if (url || /^#?\d+$/.test(target ?? '')) return { verb: args[1], pr: Number(url?.[3] ?? target.replace('#', '')), repo };
     return repo ? null : { verb: args[1], branch: target };
   }
   if (args[0] === 'api') {
     const path = args.find((a) => /(?:pulls|issues)\/\d+\//.test(a)), m = /^\/?repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(reviews|comments|merge|files)\b/.exec(path ?? ''); if (!m) return null;
     const writes = (flag('-X', '--method') ?? (args.some((a) => /^(?:-f|-F|--field|--raw-field|--input)$/.test(a)) ? 'POST' : 'GET')).toUpperCase() !== 'GET';
     if (m[4] === 'files' ? writes || m[2] !== 'pulls' : !writes) return null;
-    return { verb: { reviews: 'review', comments: 'comment', merge: 'merge', files: 'diff' }[m[4]], pr: Number(m[3]), repo: /[{}]/.test(m[1]) ? null : m[1] };
+    return { verb: { reviews: 'review', comments: 'comment', merge: 'merge', files: 'diff' }[m[4]], pr: Number(m[3]), repo: /[{}]/.test(m[1]) ? null : repoName(flag('--hostname'), m[1]) };
   }
   return null;
 }
@@ -89,11 +94,11 @@ function ghAct(c) {
  * - `{t: 'act', verb, pr, repo, at}` or `{t: 'act', verb, sha, at}`: the step acted on that pull request, or on the branch that had this
  *   tip at that time.
  * `cache`: an object to pass again for other steps of the same project, while nothing changes there; it keeps what git said.
- * `outOfTime()` is asked before each call; when it says yes, `onPartial(read, all)` is told and what was found so far is returned. */
-export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Date.now(), outOfTime = () => false, onPartial = () => {} }) {
+ * When the time `within` gives runs out, `onPartial(read, all)` is told and what was found so far is returned. */
+export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Date.now(), onPartial = () => {} }) {
   const owner = (cache.owner ??= resolveOwnerRepo(repo)), kept = (name) => (cache[name] ??= new Map()), out = [], logs = kept('logs'), read = new Set(), mine = new Map(), named = [...worktrees, ...worktreesOf(runs)];
   const stepEnd = Math.max(0, ...runs.map((r) => r.end ?? r.start));
-  const ours = kept('ours'), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--git-dir']) != null && resolveOwnerRepo(dir) === owner; } catch { o = false; } ours.set(dir, o); } return ours.get(dir); };
+  const ours = kept('ours'), own = (dir) => { if (!ours.has(dir)) { let o = null; try { o = existsSync(dir) && git(dir, ['rev-parse', '--git-dir']) != null && resolveOwnerRepo(dir) === owner; } catch (e) { if (e instanceof OutOfTime) throw e; o = false; } ours.set(dir, o); } return ours.get(dir); };
   const logOf = (dir) => { read.add(dir); if (!logs.has(dir)) logs.set(dir, folderLog(dir) ?? []); return logs.get(dir); };
   const branchLogs = kept('branchLogs'), logOfBranch = (b) => { if (!branchLogs.has(b)) branchLogs.set(b, folderLog(owner, b)); return branchLogs.get(b); };
   /** Every commit git still has, on a branch or only in a log. */ const everyCommit = () => (cache.all ??= (gitOrThrow(owner, ['log', '--all', '--reflog', '--no-merges', '--format=%H%x1f%ct%x1f%s']) ?? '').split('\n').filter(Boolean).map((l) => { const [sha, ct, subject] = l.split('\x1f'); return { sha, at: Number(ct) * 1000, subject }; }));
@@ -103,20 +108,28 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
   /** The commit a branch pointed to at a time, by its own log, when the branch held work of its own. */
   const tip = (name, at) => {
     if (!name || name.startsWith('-') || name.replace(/^origin\//, '') === mainBranch()) return null;
-    for (const ref of [`refs/heads/${name}`, `refs/remotes/${name}`, `refs/remotes/origin/${name}`]) { const e = refLog(ref).find((x) => x.at <= at); if (e) return ownWork(e.sha); }
+    for (const ref of [`refs/heads/${name}`, `refs/remotes/${name}`, `refs/remotes/origin/${name}`]) { const e = refLog(ref).find((x) => x.at <= at); if (e) return ownWork(e.sha, at); }
     return null;
   };
   const works = kept('works');
-  const ownWork = (sha) => {
+  /** `sha` when it was not on the default branch at that time: then it is somebody's work, and not just where a branch started. */
+  const ownWork = (sha, at) => {
     if (!sha || !mainBranch()) return null;
     const bases = (cache.bases ??= ['refs/remotes/origin/', 'refs/heads/'].map((p) => p + mainBranch()).filter((r) => git(owner, ['rev-parse', '-q', '--verify', r]) != null));
-    if (!works.has(sha)) works.set(sha, bases.length > 0 && bases.every((b) => isAncestor(owner, sha, b) === false)); return works.get(sha) ? sha : null;
+    const apart = (b) => { const log = refLog(b), then = (log.find((x) => x.at <= at) ?? log.at(-1))?.sha ?? b, key = `${sha} ${then}`; if (!works.has(key)) works.set(key, isAncestor(owner, sha, then) === false); return works.get(key); };
+    return bases.length > 0 && bases.every(apart) ? sha : null;
   };
   /** The commit and branch a folder had checked out at a time, from its log. */
   const headAt = (dir, at) => { const log = logOf(dir), i = log.findLastIndex((e) => e.at <= at); return i < 0 ? null : log[i]; };
 
-  for (const [n, run] of runs.entries()) {
-    if (outOfTime()) { onPartial(n, runs.length); break; }
+  let done = 0;
+  try {
+    for (const run of runs) { timeLeft(); evidenceOf(run); done++; }
+    replacements();
+  } catch (e) { if (!(e instanceof OutOfTime)) throw e; onPartial(done, runs.length); }
+  return out.map((x) => x.e);
+
+  function evidenceOf(run) {
     const from = Math.floor(run.start / 1000) * 1000, to = run.background || run.end == null ? stepEnd : run.end;
     const calls = simpleCommands(run.command, run.cwd), makers = new Map();
     for (const c of calls) {
@@ -125,7 +138,8 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
       if (g && ['commit', 'merge', 'pull', 'revert'].includes(g.verb) && g.dir && !has(g.args, '--dry-run', '--abort', '--no-commit')) makers.set(g.dir, [...(makers.get(g.dir) ?? []), g]);
     }
     for (const [dir, made] of makers) commitsOf(run, dir, made, from, to);
-    if (run.ok) for (const c of calls) if (c.ran) actOf(run, c, to);
+    // The commands after a folder that could not be entered did not run in it, if they ran at all.
+    if (run.ok && !/\bcd: .*(?:no such|not a dir|denied)/i.test(run.text ?? '')) for (const c of calls) if (c.ran) actOf(run, c, calls, from, to);
   }
 
   function commitsOf(run, dir, made, from, to) {
@@ -145,11 +159,13 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     for (const [kind, fits] of [['commit', (g) => (g.verb === 'commit' && !has(g.args, '--amend')) || g.verb === 'revert'], ['amend', (g) => g.verb === 'commit' && has(g.args, '--amend')], ['merge', (g) => g.verb !== 'revert']]) {
       const cmds = made.filter(fits), found = entries.filter((e) => e.made === kind); if (!cmds.length || !found.length) continue;
       const shown = (e) => (new RegExp(`\\[[^\\]\\n]*\\b${e.sha.slice(0, 7)}[0-9a-f]*\\]`).test(run.text ?? '') ? 'id' : typed(cmds, run.command, e.subject) ? 'message' : null);
+      // One command makes one commit: of several with its message, only the one whose id it printed is certain.
+      const twin = (e) => shown(e) === 'message' && !cmds.some((g) => g.loop) && found.filter((x) => x.subject === e.subject).length > cmds.filter((g) => typed([g], run.command, e.subject)).length;
       const sure = found.filter(shown), rest = found.filter((e) => !shown(e));
       // Commands whose message the text does not give; a commit with some other message can only be theirs.
       const silent = cmds.filter((g) => g.verb !== 'commit' || !showsMessage(g));
       const unique = silent.length > 0 && !silent.some((g) => g.loop) && rest.length <= silent.length && run.ok && !run.background;
-      for (const e of sure) credit(e, shown(e));
+      for (const e of sure) credit(e, shown(e), twin(e) ? 'unclear' : null);
       for (const e of rest) if (unique) credit(e, 'time'); else if (silent.length || (run.ok && !sure.length && rest.length <= cmds.length)) credit(e, 'time', 'unclear');
     }
   }
@@ -157,7 +173,7 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     kind ??= e.made === 'merge' || (e.made === 'amend' && mine.get(e.before) !== 'wrote') ? 'took part' : 'wrote';
     mine.set(e.sha, kind); add({ t: 'commit', sha: e.sha, kind, how, at: e.at, branch: e.branch });
   }
-  function actOf(run, c, to) {
+  function actOf(run, c, calls, from, to) {
     if (out.length > MAX_ACTS + mine.size) return;
     const act = (verb, sha) => { if (sha) add({ t: 'act', verb, sha, at: run.start }); };
     const gh = ghAct(c); if (gh && !gh.repo && /\bGH_(?:REPO|HOST)\b/.test(run.command)) return;
@@ -165,7 +181,13 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     // Without a repository in the command, the number is one of the folder's repository.
     if (gh?.pr) { if (gh.repo || (dir && (own(dir) || (!existsSync(dir) && (dir.startsWith(`${owner}/`) || named.some((w) => dir === w.path)))))) add({ t: 'act', verb: gh.verb, pr: gh.pr, repo: gh.repo, at: run.start }); return; }
     if (!dir || !own(dir)) return;
-    const here = () => { const h = headAt(dir, to); return h?.branch && h.branch !== mainBranch() ? ownWork(h.sha) : null; };
+    /** The branch the folder had when this command ran, not known when the text switches before and after it. */
+    const checkedOut = () => {
+      const before = headAt(dir, from - 1), after = headAt(dir, to); if (!before || before.branch === after?.branch) return after;
+      const at = calls.indexOf(c), moves = calls.flatMap((x, i) => { const m = gitCall(x); return (m && m.dir === dir && ['switch', 'checkout'].includes(m.verb)) || (ghAct(x)?.verb === 'checkout' && x.dir === dir) ? [i] : []; });
+      return !moves.length ? null : moves.every((i) => i < at) ? after : moves.every((i) => i > at) ? before : null;
+    };
+    const here = () => { const h = checkedOut(); return h?.branch && h.branch !== mainBranch() ? ownWork(h.sha, to) : null; };
     if (gh) { act(gh.verb, gh.branch ? tip(gh.branch, to) : here()); return; }
     if (g) {
       const plain = g.args.filter((a, i) => !a.startsWith('-') && g.known[i]);
@@ -180,11 +202,12 @@ export function stepEvidence({ repo, runs, worktrees = [], cache = {}, now = Dat
     const text = c.argv.join(' '); if (TEST.some((re) => re.test(text)) && !/^\S*(?:gradlew?|mvnw?) (?:--stop|--version|-v|tasks|clean)$/.test(text)) act('test', here());
   }
 
-  const started = Math.min(...runs.map((r) => r.start));
-  for (const dir of read) {
-    const log = logs.get(dir);
-    const i = log.findIndex((e) => e.at >= started - 1000); if (i < 0) continue;
-    for (const [a, b] of replacedCommits(dir, log.slice(Math.max(0, i - 1)), [...mine.keys()])) add({ t: 'replaced', from: a, to: b });
+  function replacements() {
+    const started = Math.min(...runs.map((r) => r.start));
+    for (const dir of read) {
+      const log = logs.get(dir);
+      const i = log.findIndex((e) => e.at >= started - 1000); if (i < 0) continue;
+      for (const [a, b] of replacedCommits(dir, log.slice(Math.max(0, i - 1)), [...mine.keys()])) add({ t: 'replaced', from: a, to: b });
+    }
   }
-  return out.map((x) => x.e);
 }

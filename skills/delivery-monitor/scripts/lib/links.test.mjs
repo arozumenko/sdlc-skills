@@ -46,7 +46,7 @@ test('a line that is torn, or of a later version, is counted and passed', (t) =>
   assert.deepEqual([[...r.steps.keys()], r.malformed], [['claude:s:a'], 2]);
 });
 
-const lock = (repo, roles) => writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ roles })), profile = (repo, factories) => writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories }));
+const lock = (repo, roles) => writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ v: 1, roles })), profile = (repo, factories) => writeFileSync(join(deliveryDir(repo), 'profile.json'), JSON.stringify({ factories }));
 test('a role belongs to the factory the installer recorded for that host, or to the project\'s own', (t) => {
   const repo = tmp(t); lock(repo, { claude: { 'js-dev': { factory: 'feature-development', version: '1.2' } } }); profile(repo, [{ name: 'data-team', owner: 'Data', roles: ['etl-dev'] }]);
   assert.deepEqual(factoryOf(repo, 'claude', 'js-dev'), { factory: 'feature-development', factory_version: '1.2' });

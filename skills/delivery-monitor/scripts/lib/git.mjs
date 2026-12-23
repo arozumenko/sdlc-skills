@@ -1,14 +1,27 @@
-// STDLIB ONLY. Thin git helpers; every failure → null (never a guess).
+// STDLIB ONLY. Thin git helpers; every failure → null (never a guess), except running out of the time `within` gives.
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+export class OutOfTime extends Error {}
+let limit = Infinity;
+/** Runs `work` with at most `ms` for all its git calls together; after that each of them throws OutOfTime. */
+export function within(ms, work) { const outer = limit; limit = Math.min(outer, Date.now() + ms); try { return work(); } finally { limit = outer; } }
+/** What the next git call may take. */
+export function timeLeft() { const left = limit - Date.now(); if (left <= 0) throw new OutOfTime('out of time'); return Math.min(20000, left); }
+const call = (dir, args, stderr = 'ignore') => { const timeout = timeLeft(); try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', stderr], maxBuffer: 64 * 1024 * 1024, timeout, ...(stderr === 'pipe' ? { env: { ...process.env, LC_ALL: 'C' } } : {}) }).trim(); } catch (e) { timeLeft(); throw e; } };
+
 export function git(repo, args, { cwd } = {}) {
-  try { return execFileSync('git', ['-C', cwd ?? repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 20000 }).trim(); } catch { return null; }
+  try { return call(cwd ?? repo, args); } catch (e) { if (e instanceof OutOfTime) throw e; return null; }
 }
-/** As `git`, but a git that was killed, timed out or said more than fits is an error: "no answer" is not "nothing there". */
+/** As `git`, but null only when what was asked for does not exist: "no answer" and "cannot read" are errors. */
 export function gitOrThrow(repo, args) {
-  try { return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, timeout: 20000 }).trim(); } catch (e) { if (e.status == null) throw new Error(`git ${args[0]} gave no answer (${e.code ?? e.signal})`); return null; }
+  try { return call(repo, args, 'pipe'); } catch (e) {
+    if (e instanceof OutOfTime) throw e;
+    if (e.status == null) throw new Error(`git ${args[0]} gave no answer (${e.code ?? e.signal})`);
+    const said = String(e.stderr ?? '').trim().split('\n')[0]; if (/unknown revision|ambiguous argument|bad revision|does not have any commits/.test(said)) return null;
+    throw new Error(`git ${args[0]} failed (${said.slice(0, 200)})`);
+  }
 }
 export function relPath(repo, file) { const physical = (p) => { try { return realpathSync(p); } catch { return resolve(p); } }; const abs = physical(file), root = physical(repo); return abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : file; }
 export function commitTime(repo, sha) {
@@ -25,7 +38,7 @@ export function firstCommitContaining(repo, head, rel, ref) {
   return null;
 }
 export function isAncestor(repo, a, b) {
-  try { execFileSync('git', ['-C', repo, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore' }); return true; } catch (e) { return e.status === 1 ? false : null; }
+  try { call(repo, ['merge-base', '--is-ancestor', a, b]); return true; } catch (e) { if (e instanceof OutOfTime) throw e; return e.status === 1 ? false : null; }
 }
 export function gitState(dir, run = git) {
   const gitDir = run(dir, ['rev-parse', '--git-dir']);

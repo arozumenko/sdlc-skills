@@ -15,7 +15,7 @@ function project(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dm-lh-'))), repo = join(root, 'p'); t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...a) => execFileSync('git', ['-C', repo, ...a], { env: ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   execFileSync('git', ['init', '-q', '-b', 'main', repo], { env: ENV }); git('commit', '-q', '--allow-empty', '-m', 'first');
-  mkdirSync(join(repo, '.agents'), { recursive: true }); writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ roles: { claude: { 'js-dev': { factory: 'some-team', version: '3.1' } } } }));
+  mkdirSync(join(repo, '.agents'), { recursive: true }); writeFileSync(join(repo, '.agents', 'sdlc-skills.lock.json'), JSON.stringify({ v: 1, roles: { claude: { 'js-dev': { factory: 'some-team', version: '3.1' } } } }));
   /** Runs `commands` for real and returns the transcript rows of an agent that ran them. */
   const rows = (...commands) => [{ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'go' } }, ...commands.flatMap((command, i) => {
     const at = new Date().toISOString(), r = spawnSync('bash', ['-c', command], { cwd: repo, env: ENV, encoding: 'utf8' });
@@ -48,4 +48,9 @@ test('captureBranch false switches links off; the step itself is still recorded'
 test('links that cannot be written leave one diagnostic, and the step is still recorded', (t) => {
   const p = project(t); mkdirSync(join(deliveryDir(p.repo), 'links-a.jsonl'), { recursive: true });
   p.agent('a1', 'js-dev', p.rows('ls')); assert.ok(readdirSync(deliveryDir(p.repo)).some((f) => f.startsWith('dispatches-'))); assert.deepEqual(p.diagnostics(), ['links-failed']);
+});
+
+test('two factories claim a role: the link says so, and no factory is chosen', (t) => {
+  const p = project(t); mkdirSync(deliveryDir(p.repo), { recursive: true }); writeFileSync(join(deliveryDir(p.repo), 'profile.json'), JSON.stringify({ factories: [{ name: 'own-team', owner: 'us', roles: ['js-dev'] }] }));
+  p.agent('a1', 'js-dev', p.rows('ls')); const s = readLinks(p.repo).steps.get('claude:s1:a1'); assert.deepEqual([s.factory, s.disputed], [null, true]);
 });
