@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { parseTranscript } from './transcript.mjs';
+import { parseTranscript } from './transcript-reader.mjs';
 import { cliError, resolveOwnerRepo } from './paths.mjs';
 import { eachRecord } from './transcripts.mjs';
 import { dispatchIndex, ingestDispatch, readDispatches, snapshotFromTranscript } from './dispatches.mjs';

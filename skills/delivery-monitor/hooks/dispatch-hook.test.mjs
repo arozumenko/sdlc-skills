@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifyStage, crossedTasks, resolveRefs, handleStop, ownerRepo, findChildTranscript } from './dispatch-hook.mjs';
-import { parseTranscript } from '../scripts/lib/transcript.mjs';
+import { parseTranscript } from '../scripts/lib/transcript-reader.mjs';
 import { loadRun, saveRun } from '../scripts/lib/plan.mjs';
 import { makeRoster } from '../scripts/lib/roster.mjs';
 import { resolveObservations } from '../scripts/lib/events.mjs';
