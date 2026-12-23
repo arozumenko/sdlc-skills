@@ -12,7 +12,7 @@ import { selectOccurrences } from './timeline.mjs';
 export const BUDGET_EVENTS = ['budget_exceeded', 'budget_stopped'];
 export const BUDGET_DEFAULTS = { budgetSoftMultiplier: 1, budgetHardMultiplier: 3 };
 export const DEFAULT_CAPS = { budgetDefaultUsd: 10, budgetSessionUsd: 250 };
-/** Profile limits for steps with no plan range (a sub-agent or Codex run; a main-session segment). `report --assess` checks them;
+/** Profile limits for steps with no plan range (a sub-agent or Codex run; a main-session segment). `report --trace` compares them;
  * nothing at runtime does. */
 export function stepLimits(profile = {}) {
   const v = { ...DEFAULT_CAPS };

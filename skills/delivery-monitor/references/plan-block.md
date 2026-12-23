@@ -249,7 +249,7 @@ subjects. A GitHub `Merge pull request #N from <owner>/<branch>` commit whose br
 **Set `branch_prefix` when refs are short** (`M8`, `T1.2`). The title step needs the campaign, but a campaign named as a
 stray word still matches; the prefix scopes the whole run.
 
-**One plan per PR.** `backfill --pr` and `report --assess` ask every registered plan whose time covers the merge
+**One plan per PR.** `backfill --pr` asks every registered plan whose time covers the merge
 (`resolvePr`). An alias or `branch_map` match outranks a title match; matches in more than one plan at the same strength
 link nothing. `backfill --pr --plan <run>` writes a done event only when `<run>` is that plan, and a full rerun retracts
 its earlier inferred events that no longer resolve to it.

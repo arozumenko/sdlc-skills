@@ -140,10 +140,6 @@ test('resolvePr: the time window: from is inclusive, until and a close at the me
   assert.equal(at({ status: 'closed', updated_at: AT }), null);
   assert.equal(at({ status: 'closed', updated_at: '2026-10-05T00:00:01Z' }), 'alpha/run-1');
 });
-test('resolvePr: the integration branch replaces every plan\'s integration_ref', () => {
-  const p = pr(38, 'feat/alpha-m1', 'trunk', AT);
-  assert.equal(resolvePr([alpha], p).run, null); assert.equal(resolvePr([alpha], p, 'trunk').item.ref, 'M1');
-});
 test('derivePrObservations with every plan: nothing for an ambiguous or anchorless PR, nothing for a PR another plan takes', () => {
   const prs = [pr(40, 'feat/x', 'main', AT, { title: 'alpha and beta: T1.5' }), pr(41, 'feat/x', 'main', AT, { title: 'T1.5 tidy' }), pr(42, 'feat/beta-m1', 'main', AT, { title: 'alpha M1 notes' }), pr(43, 'feat/alpha-m1', 'main', AT)];
   const { records, notes } = derivePrObservations({ run: alpha, runs: [alpha, beta], prs, now: NOW, cutoff: '2026-12-31T00:00:00Z' });

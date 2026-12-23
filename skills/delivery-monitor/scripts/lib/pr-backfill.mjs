@@ -45,14 +45,13 @@ export const ofItsTime = (run, p) => {
   return !(at < from) && !(at >= until) && !(at >= closed);
 };
 const EXPLICIT = new Set(['alias', 'branch_map']);
-/** The one plan that takes a PR, shared by `report --assess` and `backfill --pr`. Every plan of the PR's time is asked (acceptPr); an
+/** The one plan that takes a PR, for `backfill --pr`. Every plan of the PR's time is asked (acceptPr); an
  * explicit association (alias, branch_map) outranks a title one; associations in more than one plan at the same strength link
- * nothing (`cause: 'ambiguous'`). Completion is not checked. `integration` replaces every plan's integration_ref (assess passes
- * the default branch). Returns `{run, item, landing, stacked, how}` or `{run: null, cause, note}` with cause `ambiguous` (plus
+ * nothing (`cause: 'ambiguous'`). Completion is not checked. Returns `{run, item, landing, stacked, how}` or `{run: null, cause, note}` with cause `ambiguous` (plus
  * `plans` when several plans match), `no-campaign` or `no-item`; `results` holds every plan's acceptPr answer. */
-export function resolvePr(runs, p, integration = null) {
+export function resolvePr(runs, p) {
   const known = [...new Set(runs.map(campaignOf).filter(Boolean))];
-  const results = runs.filter((run) => ofItsTime(run, p)).map((run) => ({ run, a: acceptPr(integration ? { ...run, source_epoch: { ...(run.source_epoch ?? {}), integration_ref: integration } } : run, p, { known }) }));
+  const results = runs.filter((run) => ofItsTime(run, p)).map((run) => ({ run, a: acceptPr(run, p, { known }) }));
   const hits = results.filter((x) => x.a.item || x.a.stacked), strong = hits.filter((x) => EXPLICIT.has(x.a.how)), pool = strong.length ? strong : hits;
   if (pool.length === 1) return { run: pool[0].run, ...pool[0].a, results };
   if (pool.length > 1) return { run: null, cause: 'ambiguous', plans: pool.map((x) => x.run.run), note: `matches items in ${pool.length} plans: ${pool.map((x) => `${x.run.run} ${(x.a.item ?? x.a.stacked.head).ref}`).join(', ')}`, results };

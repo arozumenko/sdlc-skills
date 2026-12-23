@@ -15,8 +15,12 @@ Earlier states are pinned by commit, as `MAINTENANCE.md` describes.
 - Installer: `.agents/sdlc-skills.lock.json` names the factory and version of each role it writes, per host. A role file a run
   leaves alone keeps what was recorded before, so an older install is complete after `init --update`.
 
+- `delivery-monitor`: `report --trace` shows which factory wrote or took part in each merged change, what all steps cost by factory and phase,
+  and what the records cannot show. It gives facts and no verdict. `link` lets a project's own script record work the monitor cannot see.
+
 ### Changed
 
+- `delivery-monitor`: `report --trace` replaces `report --assess`. For one release `--assess` takes its old flags and prints the new report.
 - `delivery-monitor`: it no longer commits, pushes or sets up a telemetry repository. A project that relied on the automatic push
   commits the files itself. On a new install git ignores the step and diagnostic files; `install-hooks.mjs --records shared`
   makes them committable. In existing installs they stay committable. This holds on every host, and with tracking off.

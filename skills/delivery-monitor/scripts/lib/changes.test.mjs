@@ -70,9 +70,9 @@ test('direct commits: those on the default branch that no pull request brought, 
 
 test('pull requests come from gh, with every commit; a list that may be cut short is refused', () => {
   const list = [{ number: 7, title: 't', headRefName: 'h', baseRefName: 'main', state: 'MERGED', createdAt: iso(0), closedAt: iso(5), mergedAt: iso(5), mergeCommit: { oid: sha('9') }, headRefOid: sha('1') }], calls = [];
-  const exec = (cmd, args) => { calls.push(args.slice(0, 2).join(' ')); if (args[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' }, url: 'https://github.com/o/r' }); if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(args.includes('merged') ? list : []); return JSON.stringify({ data: { repository: { p7: { commits: { totalCount: 1, nodes: [{ commit: { oid: sha('1'), authoredDate: iso(0), message: 'one\n\nmore' } }] } } } } }); };
+  const exec = (cmd, args) => { calls.push(args.slice(0, 2).join(' ')); if (args[0] === 'repo') return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' }, url: 'https://github.com/o/r' }); if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(args.includes('merged') ? list : []); return JSON.stringify({ data: { repository: { defaultBranchRef: { target: { oid: sha('8') } }, p7: { commits: { totalCount: 1, nodes: [{ commit: { oid: sha('1'), authoredDate: iso(0), message: 'one\n\nmore' } }] } } } } }); };
   const r = readPullRequests('/x', { exec, since: iso(-60) });
-  assert.deepEqual(r, { repository: 'o/r', host: 'github.com', defaultBranch: 'main', prs: [{ number: 7, title: 't', head: 'h', base: 'main', state: 'MERGED', created: iso(0), ended: iso(5), mergeSha: sha('9'), commits: [{ sha: sha('1'), at: T, subject: 'one' }] }] });
+  assert.deepEqual(r, { repository: 'o/r', host: 'github.com', defaultBranch: 'main', tip: sha('8'), prs: [{ number: 7, title: 't', head: 'h', base: 'main', state: 'MERGED', created: iso(0), ended: iso(5), mergeSha: sha('9'), commits: [{ sha: sha('1'), at: T, subject: 'one' }] }] });
   assert.throws(() => readPullRequests('/x', { exec: (c, a) => (a[1] === 'list' ? JSON.stringify(Array(1000).fill(list[0])) : exec(c, a)), since: null }), /may be incomplete/);
   assert.throws(() => readPullRequests('/x', { exec: () => { throw new Error('no gh'); } }), /gh/);
 });
