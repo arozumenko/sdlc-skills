@@ -1,20 +1,20 @@
 // STDLIB ONLY. Changes (pull requests, and commits made straight to the default branch) and the steps that worked on them. A step and
 // a change join on a pull request number or a commit id, followed through what replaced it. A branch name alone never joins them.
 import { execFileSync } from 'node:child_process';
-import { git, gitOrThrow } from './git.mjs';
+import { git, gitOrThrow, isAncestor } from './git.mjs';
 import { cliError, sha256 } from './paths.mjs';
 
-const LIMIT = 1000, BATCH = 25;
+const LIMIT = 1000, BATCH = 25, FIELDS = 'number,title,headRefName,baseRefName,state,createdAt,closedAt,mergedAt,mergeCommit';
 const ghExec = (cmd, args, repo) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
 const ms = (x) => (x ? Date.parse(x) : NaN);
 
 /** `{repository, host, defaultBranch, prs}` from gh: pull requests merged or closed since `since`, and all open ones, each with every
- * commit. A full list is read again in slices of days. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
-export function readPullRequests(repo, { exec = ghExec, since = null, now = Date.now() } = {}) {
+ * commit. `also`: numbers to read whenever they were merged. A full list is read again in slices of days. Throws when gh cannot answer or a list may be cut short: a part of the changes is never shown as all of them. */
+export function readPullRequests(repo, { exec = ghExec, since = null, now = Date.now(), also = [] } = {}) {
   const gh = (...args) => { try { return JSON.parse(exec('gh', args, repo)); } catch (e) { throw cliError('USAGE', `gh ${args.slice(0, 2).join(' ')} failed (${String(e.stderr || e.message).trim().split('\n')[0]})`); } };
   const about = gh('repo', 'view', '--json', 'nameWithOwner,defaultBranchRef,url'), [owner, name] = about.nameWithOwner.split('/'), DAY = 86_400_000, day = (at) => new Date(at).toISOString().slice(0, 10);
   const read = (state, from, to) => {
-    const list = gh('pr', 'list', '--state', state, '--limit', String(LIMIT), '--json', 'number,title,headRefName,baseRefName,state,createdAt,closedAt,mergedAt,mergeCommit', ...(from == null ? [] : ['--search', `${state}:${day(from)}..${day(to)}`]));
+    const list = gh('pr', 'list', '--state', state, '--limit', String(LIMIT), '--json', FIELDS, ...(from == null ? [] : ['--search', `${state}:${day(from)}..${day(to)}`]));
     if (list.length < LIMIT) return list;
     // A list that is full may be cut short: read each half of its days.
     const half = from == null ? null : from + Math.floor((to - from) / DAY / 2) * DAY;
@@ -23,6 +23,7 @@ export function readPullRequests(repo, { exec = ghExec, since = null, now = Date
   };
   const from = Date.parse(day(since ? ms(since) : Date.UTC(2008, 0))), to = Date.parse(day(now)) + DAY;
   const found = [...read('merged', from, to), ...read('closed', from, to), ...read('open', null)];
+  for (const n of new Set(also)) if (!found.some((p) => p.number === n)) { try { found.push(gh('pr', 'view', String(n), '--json', FIELDS)); } catch { /* no such pull request: the reader shows what names it */ } }
   const prs = [...new Map(found.map((p) => [p.number, { number: p.number, title: p.title, head: p.headRefName, base: p.baseRefName, state: p.state, created: p.createdAt, ended: p.mergedAt ?? p.closedAt ?? null, mergeSha: p.mergeCommit?.oid ?? null, commits: [] }])).values()];
   const fields = (after) => `commits(first:100${after ? `,after:"${after}"` : ''}){totalCount pageInfo{hasNextPage endCursor} nodes{commit{oid authoredDate message}}}`;
   const ask = (body) => gh('api', 'graphql', '-f', `query=query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${body}}}`).data.repository;
@@ -42,6 +43,16 @@ export const branchRef = (repo, branch) => [`refs/remotes/origin/${branch}`, `re
 export function localDefaultBranch(repo) {
   const head = git(repo, ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD']); if (head) return head.replace(/^[^/]+\//, '');
   const named = ['main', 'master'].filter((b) => branchRef(repo, b)); return named.length === 1 ? named[0] : null;
+}
+
+/** What this checkout cannot say about the direct commits of `branch` since `since`: `{reason}` when it cannot list them all, `{until}` when it
+ * lacks a merge that GitHub has, so later ones may be missing; `{}` when nothing speaks against the list. */
+export function historyGap(repo, branch, prs, { since = null } = {}) {
+  const ref = branchRef(repo, branch); if (!ref) return { reason: `${branch} is not in this checkout` };
+  const times = (git(repo, ['log', '--first-parent', '--format=%ct', ref, '--']) ?? '').split('\n').filter(Boolean).map((t) => Number(t) * 1000); if (!times.length) return { reason: `the history of ${branch} cannot be read` };
+  if (git(repo, ['rev-parse', '--is-shallow-repository']) === 'true' && !(since && times.at(-1) <= ms(since))) return { reason: 'the clone is shallow: its history is cut short' };
+  const last = prs.filter((p) => p.state === 'MERGED' && p.base === branch && p.mergeSha).sort((a, b) => ms(b.ended) - ms(a.ended))[0];
+  return last && isAncestor(repo, last.mergeSha, ref) !== true ? { until: new Date(times[0]).toISOString() } : {};
 }
 
 /** `[{sha, at, authored, subject, shas}]`, oldest first: what reached `branch` without a pull request of `prs`. `shas`: the commit, and for a
@@ -69,7 +80,7 @@ export function linkSteps(steps, { repository, host = null, defaultBranch, prs, 
   for (const s of steps.values()) for (const e of s.evidence) if (e.t === 'replaced') push(next, e.from, e.to);
   // What a pull request into another branch became there is how its commits go on.
   for (const p of prs) if (p.state === 'MERGED' && p.base !== defaultBranch && p.mergeSha) for (const c of p.commits) push(next, c.sha, p.mergeSha);
-  const holds = new Map(); for (const p of prs) for (const c of p.commits) push(holds, c.sha, p); for (const d of direct) for (const x of d.shas) push(holds, x, d);
+  const holds = new Map(); for (const p of prs) { for (const c of p.commits) push(holds, c.sha, p); if (p.state === 'MERGED' && p.mergeSha) push(holds, p.mergeSha, p); } for (const d of direct) for (const x of d.shas) push(holds, x, d);
   const landed = (c) => c.shas != null || (c.state === 'MERGED' && c.base === defaultBranch);
   const reached = (sha) => { const seen = new Set([sha]), out = new Set(); for (const x of seen) { for (const c of holds.get(x) ?? []) out.add(c); for (const y of next.get(x) ?? []) seen.add(y); } return [...out]; };
   const byNumber = new Map(prs.map((p) => [p.number, p])), here = (repo) => repo == null || [repository, `${host}/${repository}`].some((r) => String(r).toLowerCase() === repo.toLowerCase());

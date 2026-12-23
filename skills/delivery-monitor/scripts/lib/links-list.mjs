@@ -1,27 +1,31 @@
 // STDLIB ONLY. `links --list`: every change with the steps that worked on it and what proves each link.
-import { branchRef, directCommits, linkSteps, localDefaultBranch, readPullRequests } from './changes.mjs';
+import { branchRef, directCommits, historyGap, linkSteps, localDefaultBranch, readPullRequests } from './changes.mjs';
 import { readLinks } from './links.mjs';
 import { shippedFactory } from './roster.mjs';
 
-const isMain = (s) => s.role == null && /:main\.[^:]*$/.test(s.step), BEFORE_DECLARED = 30 * 86_400_000;
+const isMain = (s) => s.role == null && /:main\.[^:]*$/.test(s.step);
 /** The role and factory of a step; `inferred` when only the shipped role list says which factory. */
 export function whoDid(s) {
   const known = s.factory != null, factory = known ? s.factory : s.disputed || s.capture === 'declared' ? null : shippedFactory(s.role);
   return { role: s.role, main_session: isMain(s), factory, factory_version: s.factory_version ?? null, inferred: !known && factory != null, ...(s.disputed && !known ? { disputed: true } : {}) };
 }
 /** Every change since the first recorded work (or `since`, when earlier) and every link. `source`: `pull requests`, or, when `partly` allows it
- * and they cannot be read, `commits`, or `no data` (with `reason`) when a list may be cut short or the default branch is not known.
+ * and they cannot be read, `commits`, or `no data` (with `reason`) when a list may be cut short or the default branch is not known. Its
+ * `direct_reason` says why the direct commits are not known, `direct_until` until when they are.
  * `first`: when the first recorded work was. */
 export function linkedWork(repo, { since = null, exec, partly = false } = {}) {
   const { steps, malformed } = readLinks(repo), ev = [...steps.values()].flatMap((s) => s.evidence), first = Math.min(...[...[...steps.values()].map((s) => Date.parse(s.at)), ...ev.map((e) => e.at)].filter(Number.isFinite));
-  // Work is declared by hand or script, perhaps after its change was merged.
-  const read = ev.some((e) => e.t === 'declared') ? first - BEFORE_DECLARED : first, from = Number.isFinite(first) ? new Date(Math.min(read, Date.parse(since ?? '') || read)).toISOString() : since;
+  // Work may be declared long after its change was merged: then the commit's own time or the pull request's number leads to it.
+  const told = ev.filter((e) => e.t === 'declared'), read = Math.min(first, ...told.map((e) => e.made).filter(Number.isFinite)), from = Number.isFinite(first) ? new Date(Math.min(read, Date.parse(since ?? '') || read)).toISOString() : since;
   const out = { source: { kind: 'pull requests' }, steps, malformed, first: Number.isFinite(first) ? first : null, from, prs: [], direct: [], links: [], repository: null, defaultBranch: null };
-  try { Object.assign(out, readPullRequests(repo, { ...(exec ? { exec } : {}), since: from })); } catch (e) {
+  try { Object.assign(out, readPullRequests(repo, { ...(exec ? { exec } : {}), since: from, also: told.map((e) => e.pr).filter(Number.isInteger) })); } catch (e) {
     if (!partly || !e.exit) throw e;
     const branch = localDefaultBranch(repo); if (e.incomplete || !branch) return { ...out, source: { kind: 'no data', reason: `${e.message}${branch ? '' : '; and git does not say which branch is the default one'}` } };
     out.source = { kind: 'commits', reason: e.message }; out.defaultBranch = branch;
   }
+  const gap = historyGap(repo, out.defaultBranch, out.prs, { since: from });
+  if (gap.reason && partly && out.source.kind === 'commits') return { ...out, source: { kind: 'no data', reason: `${out.source.reason}; and ${gap.reason}` } };
+  if (gap.reason) out.source.direct_reason = gap.reason; else if (gap.until) out.source.direct_until = gap.until;
   out.direct = directCommits(repo, out.defaultBranch, out.prs, { since: from });
   out.links = linkSteps(steps, out).map((l) => ({ ...l, ...whoDid(steps.get(l.step)) }));
   return out;
@@ -34,7 +38,7 @@ export function linksList(repo, { since = null, exec } = {}) {
   const w = linkedWork(repo, { since, exec }), used = new Set(w.links.flatMap((l) => l.evidence)), shown = (c) => c.state === 'OPEN' || since == null || whenOf(c) >= Date.parse(since);
   const own = [...w.steps.values()].filter((s) => !s.copy_of), proofs = (s) => s.evidence.filter((e) => e.t !== 'replaced');
   const unlinked = own.map((s) => ({ step: s.step, ...whoDid(s), evidence: proofs(s).filter((e) => !used.has(e)) })).filter((u) => u.evidence.length);
-  return { repository: w.repository, since: since ?? w.from, changes: [...w.prs, ...w.direct].filter(shown).sort((a, b) => whenOf(b) - whenOf(a)), links: w.links.filter((l) => shown(l.change)), unlinked, steps: own.length, no_evidence: own.filter((s) => !proofs(s).length).map((s) => ({ step: s.step, ...whoDid(s) })), branch_ref: branchRef(repo, w.defaultBranch), malformed: w.malformed };
+  return { repository: w.repository, since: since ?? w.from, changes: [...w.prs, ...w.direct].filter(shown).sort((a, b) => whenOf(b) - whenOf(a)), links: w.links.filter((l) => shown(l.change)), unlinked, steps: own.length, no_evidence: own.filter((s) => !proofs(s).length).map((s) => ({ step: s.step, ...whoDid(s) })), branch_ref: branchRef(repo, w.defaultBranch), ...(w.source.direct_reason ? { direct_reason: w.source.direct_reason } : {}), malformed: w.malformed };
 }
 
 const short = (sha) => (sha ?? '').slice(0, 7);
@@ -43,6 +47,7 @@ export const nameOf = (l) => (l.main_session ? 'main session' : `${l.role ?? 'un
 export function renderLinksList(d) {
   const by = new Map(); for (const l of d.links) by.set(l.change, [...(by.get(l.change) ?? []), l]);
   const out = [`LINKS changes=${d.changes.length} linked=${by.size} steps=${d.steps} with-links=${new Set(d.links.map((l) => l.step)).size} unlinked=${d.unlinked.length} without-evidence=${d.no_evidence.length} malformed=${d.malformed}${d.since ? ` since=${d.since}` : ''}`];
+  if (d.direct_reason) out.push(`Commits made straight to the default branch are not known: ${d.direct_reason}`);
   for (const c of d.changes) {
     out.push('', c.number != null ? `#${c.number} ${c.state.toLowerCase()}  ${c.title}` : `${short(c.sha)} direct  ${c.subject}`);
     for (const l of by.get(c) ?? []) out.push(`  ${l.kind.padEnd(9)}  ${nameOf(l)}  ${l.step}  ${l.evidence.map(proof).join('; ')}${l.shared ? '  (step shared with other changes)' : ''}`);

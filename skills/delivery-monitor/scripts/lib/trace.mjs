@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { peopleWithoutSteps } from './dispatches.mjs';
 import { effortRollup } from './effort.mjs';
 import { linkedWork, nameOf, whenOf, whoDid } from './links-list.mjs';
-import { linksOn } from './links.mjs';
+import { linksOn, readLinks } from './links.mjs';
 import { nowIso, resolveOwnerRepo } from './paths.mjs';
 import { readDiagnosticRecords } from './report.mjs';
 import { checkedPeriod, housekeepingTypes, NO_DATA, periodSteps, readProfile } from './steps.mjs';
@@ -17,11 +17,11 @@ const SEES = { claude: 'step and role', codex: 'step without role' };
 const isDeclared = (l) => l.evidence.every((e) => e.t === 'declared'), add = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
 const round = (n) => Math.round(n * 1e6) / 1e6;
 
-/** The first group of GROUPS that the links of a change support; `declared` when only declared links do. */
+/** The first group of GROUPS that the links of a change support; `only_declared` when no observed link does. */
 function groupOf(links) {
   const sure = links.filter((l) => l.kind !== 'unclear'), rules = [(l) => l.factory != null && l.kind === 'wrote', (l) => l.factory != null, (l) => !l.main_session, () => true];
-  for (const [i, rule] of rules.entries()) { const by = sure.filter(rule); if (by.length) return { group: GROUPS[i], declared: by.every(isDeclared) }; }
-  return links.length ? { group: 'unclear', declared: false } : null;
+  for (const [i, rule] of rules.entries()) { const by = sure.filter(rule); if (by.length) return { group: GROUPS[i], only_declared: by.every(isDeclared) }; }
+  return links.length ? { group: 'unclear', only_declared: false } : null;
 }
 /** Where a step's work went: the furthest of its changes. */
 function placeOf(links, defaultBranch) {
@@ -34,23 +34,25 @@ function workerOf(step, who) {
   return who.factory ?? (who.disputed ? 'factory disputed' : who.role ? 'agent of no known factory' : 'agent without a role');
 }
 
-/** `since` and `until` choose the changes by when they reached the default branch, and the steps by their start. Without `since`: from the first recorded work. */
+/** `since` and `until` choose the changes by when they reached the default branch, and the steps by their start. Without `since`: from the oldest record of any kind. */
 export function traceReport(repo, { since = null, until = null, exec, env = process.env, now = Date.now() } = {}) {
-  const period = checkedPeriod(since, until), lo = period.since ? Date.parse(period.since) : null, hi = period.until ? Date.parse(period.until) : Infinity, profile = readProfile(repo), on = linksOn(repo);
-  const work = linkedWork(repo, { since: period.since, exec, partly: true }), known = work.source.kind !== 'no data', linksOf = new Map(), byStep = new Map();
+  const asked = checkedPeriod(since, until), hi = asked.until ? Date.parse(asked.until) : Infinity, profile = readProfile(repo), on = linksOn(repo);
+  const measured = periodSteps(repo, asked), began = [...measured.steps.map((s) => Date.parse(s.started_at)), ...[...readLinks(repo).steps.values()].flatMap((s) => [Date.parse(s.at), ...s.evidence.map((e) => e.at)])].reduce((a, b) => (b < a ? b : a), Infinity);
+  const period = { since: asked.since ?? (began < hi ? new Date(began).toISOString() : null), until: asked.until }, lo = period.since ? Date.parse(period.since) : 0;
+  const work = linkedWork(repo, { since: period.since, exec, partly: true }), known = work.source.kind !== 'no data', listed = !work.source.direct_reason, linksOf = new Map(), byStep = new Map();
   for (const l of work.links) { linksOf.set(l.change, [...(linksOf.get(l.change) ?? []), l]); byStep.set(l.step, [...(byStep.get(l.step) ?? []), l]); }
 
   const housekeeping = new RegExp(`^(?:${housekeepingTypes(profile).join('|')})[:(]`, 'i'), landed = [...work.prs.filter((p) => p.state === 'MERGED' && p.base === work.defaultBranch), ...work.direct];
-  const why = (c) => (!on ? 'links are switched off (captureBranch)' : work.first == null ? 'no step is recorded' : whenOf(c) < work.first ? 'before the first recorded step' : null);
-  const changes = landed.filter((c) => whenOf(c) < hi && (whenOf(c) >= (lo ?? work.first ?? 0) || (lo == null && linksOf.has(c)))).sort((a, b) => whenOf(b) - whenOf(a)).map((c) => {
-    const links = linksOf.get(c) ?? [], reason = links.length ? null : why(c), g = groupOf(links) ?? { group: reason ? 'cannot link' : 'no link found', declared: false }, title = c.title ?? c.subject;
+  const why = (c) => (!on ? 'links are switched off (captureBranch)' : work.first == null ? 'no links are recorded' : whenOf(c) < work.first ? 'before links were recorded' : null);
+  const changes = landed.filter((c) => whenOf(c) < hi && (whenOf(c) >= lo || (asked.since == null && linksOf.has(c)))).sort((a, b) => whenOf(b) - whenOf(a)).map((c) => {
+    const links = linksOf.get(c) ?? [], reason = links.length ? null : why(c), g = groupOf(links) ?? { group: reason ? 'cannot link' : 'no link found', only_declared: false }, title = c.title ?? c.subject;
     return { ...(c.number != null ? { number: c.number, title } : { sha: c.sha, subject: title }), at: new Date(whenOf(c)).toISOString(), housekeeping: housekeeping.test(title), ...g, ...(reason ? { reason } : {}),
       links: links.map((l) => ({ step: l.step, role: l.role, main_session: l.main_session, factory: l.factory, factory_version: l.factory_version, inferred: l.inferred, ...(l.disputed ? { disputed: true } : {}), kind: l.kind, shared: l.shared, declared: isDeclared(l), evidence: l.evidence })) };
   });
-  const groups = Object.fromEntries(GROUPS.map((g) => { const own = changes.filter((c) => c.group === g); return [g, { pull_requests: own.filter((c) => c.number != null).length, direct_commits: own.filter((c) => c.number == null).length, housekeeping: own.filter((c) => c.housekeeping).length, declared: own.filter((c) => c.declared).length }]; }));
+  const groups = Object.fromEntries(GROUPS.map((g) => { const own = changes.filter((c) => c.group === g); return [g, { pull_requests: own.filter((c) => c.number != null).length, direct_commits: listed ? own.filter((c) => c.number == null).length : null, housekeeping: own.filter((c) => c.housekeeping).length, declared_links: own.reduce((n, c) => n + c.links.filter((l) => l.declared).length, 0), only_declared: own.filter((c) => c.only_declared).length }]; }));
   const per = new Map(); for (const c of changes) for (const f of new Set(c.links.filter((l) => l.factory && l.kind !== 'unclear').map((l) => l.factory))) { const p = per.get(f) ?? { factory: f, wrote: 0, took_part: 0 }; p[c.links.some((l) => l.factory === f && l.kind === 'wrote') ? 'wrote' : 'took_part']++; per.set(f, p); }
 
-  const measured = periodSteps(repo, period), places = Object.fromEntries(PLACES.map((p) => [p, 0])), rows = new Map(), wrote = new Set(work.links.filter((l) => l.shared).map((l) => l.step));
+  const places = Object.fromEntries(PLACES.map((p) => [p, 0])), rows = new Map(), wrote = new Set(work.links.filter((l) => l.shared).map((l) => l.step));
   const steps = measured.steps.map((s) => {
     const rec = work.steps.get(s.key), who = whoDid({ step: s.key, factory: null, ...rec, role: s.kind === 'sub-agent' ? rec?.role ?? s.role : null }), place = known ? placeOf(byStep.get(rec?.copy_of ?? s.key) ?? [], work.defaultBranch) : null; if (place) places[place]++;
     const worker = workerOf(s, who), phase = s.phase, key = `${worker}\0${phase}`, r = rows.get(key) ?? { who: worker, phase, steps: 0, inferred: 0, cost_usd: 0, tokens: 0, without_cost: 0 };
@@ -59,12 +61,12 @@ export function traceReport(repo, { since = null, until = null, exec, env = proc
   });
   let missing = null; try { missing = coverage(repo, { env }).missing_from_store; } catch { /* shown as unknown */ }
   const file = join(resolveOwnerRepo(repo), '.agents', 'sdlc-skills.lock.json'); let hosts = null; try { const lock = JSON.parse(readFileSync(file, 'utf8')); if (lock.v === 1 && Array.isArray(lock.targets)) hosts = lock.targets; } catch { /* no install record */ }
-  const diagnostics = readDiagnosticRecords(repo).filter((d) => { const at = Date.parse(d.at); return at >= (lo ?? 0) && at < hi; }), of = (kind) => diagnostics.filter((d) => d.kind === kind).length;
-  return { v: 'trace.v1', generated_at: nowIso(now), repository: work.repository, default_branch: work.defaultBranch, period: { since: period.since ?? (work.first ? new Date(work.first).toISOString() : null), until: period.until }, source: work.source,
-    totals: known ? { pull_requests: changes.filter((c) => c.number != null).length, direct_commits: changes.filter((c) => c.number == null).length, housekeeping: changes.filter((c) => c.housekeeping).length } : null,
+  const diagnostics = readDiagnosticRecords(repo).filter((d) => { const at = Date.parse(d.at); return at >= lo && at < hi; }), of = (kind) => diagnostics.filter((d) => d.kind === kind).length;
+  return { v: 'trace.v1', generated_at: nowIso(now), repository: work.repository, default_branch: work.defaultBranch, period, source: work.source,
+    totals: known ? { pull_requests: changes.filter((c) => c.number != null).length, direct_commits: listed ? changes.filter((c) => c.number == null).length : null, housekeeping: changes.filter((c) => c.housekeeping).length } : null,
     groups: known ? groups : null, factories: known ? [...per.values()].sort((a, b) => b.wrote - a.wrote || b.took_part - a.took_part || a.factory.localeCompare(b.factory)) : null, changes: known ? changes : null,
-    work: [...rows.values()].sort((a, b) => a.who.localeCompare(b.who) || b.steps - a.steps), places: known ? places : null, steps, time: effortRollup(repo, period), limits: { ...measured.limits, check_unavailable: of('budget-check-unavailable') },
-    gaps: { people_without_steps: peopleWithoutSteps(repo), hosts: hosts?.map((host) => ({ host, sees: SEES[host] ?? 'nothing' })) ?? null, transcripts_not_recorded: missing, steps_without_start: measured.no_start, steps_without_link_record: steps.filter((s) => s.kind !== 'codex' && !s.linked).length, links_failed: of('links-failed'), malformed_links: work.malformed } };
+    work: [...rows.values()].sort((a, b) => a.who.localeCompare(b.who) || b.steps - a.steps), places: known ? places : null, steps, time: effortRollup(repo, asked), limits: { ...measured.limits, check_unavailable: of('budget-check-unavailable') },
+    gaps: { people_without_steps: peopleWithoutSteps(repo), hosts: hosts?.map((host) => ({ host, sees: SEES[host] ?? 'nothing' })) ?? null, transcripts_not_recorded: missing, steps_without_start: measured.no_start, ...measured.unread, declared_without_change: [...work.steps.values()].filter((s) => s.capture === 'declared' && known && !byStep.has(s.step)).length, steps_without_link_record: steps.filter((s) => s.kind !== 'codex' && !s.linked).length, links_failed: of('links-failed'), malformed_links: work.malformed } };
 }
 
 const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map((h) => (/^(?:Who|Phase|Group|Factory|Place|Limit)$/.test(h) ? '---' : '---:')).join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`), ''];
@@ -81,8 +83,8 @@ export function renderTrace(d) {
   if (!d.changes) L.push(`no data: ${d.source.reason}`, '');
   else {
     if (commits) L.push(`Pull requests could not be read (${d.source.reason}). These are commits, not changes: one change may be several, and a squash merge cannot be linked to the work in it.`, '');
-    else L.push(`${count(d.totals.pull_requests, 'pull request')} and ${count(d.totals.direct_commits, 'commit')} made straight to the branch; ${d.totals.housekeeping} of them housekeeping by title. Each is in the first group that fits.`, '');
-    L.push(...table(['Group', ...(commits ? [] : ['Pull requests']), 'Direct commits', 'Of these, housekeeping', 'Known only because it was declared'], GROUPS.map((g) => [g, ...(commits ? [] : [d.groups[g].pull_requests]), d.groups[g].direct_commits, d.groups[g].housekeeping, d.groups[g].declared])));
+    else L.push(`${count(d.totals.pull_requests, 'pull request')}; commits made straight to the branch: ${d.totals.direct_commits ?? `no data (${d.source.direct_reason})`}${d.source.direct_until ? ` (known up to ${d.source.direct_until}, because this checkout lacks a later merge)` : ''}. ${d.totals.housekeeping} of them housekeeping by title. Each is in the first group that fits.`, '');
+    L.push(...table(['Group', ...(commits ? [] : ['Pull requests']), 'Direct commits', 'Of these, housekeeping', 'Declared links', 'Known only from those'], GROUPS.map((g) => [g, ...(commits ? [] : [d.groups[g].pull_requests]), d.groups[g].direct_commits ?? 'no data', d.groups[g].housekeeping, d.groups[g].declared_links, d.groups[g].only_declared])));
     L.push('"No link found" does not mean that the work was done by hand: a colleague\'s steps may be on another machine.', '');
     if (d.factories.length) L.push('### By factory', '', 'A change that several factories worked on counts for each of them, so do not add these up.', '', ...table(['Factory', 'Wrote', 'Took part'], d.factories.map((f) => [f.factory, f.wrote, f.took_part])));
   }
@@ -99,7 +101,9 @@ export function renderTrace(d) {
   L.push('## What this report cannot see', '', ...(g.people_without_steps ? [`- ${count(g.people_without_steps, 'person has', 'people have')} events here, but their steps are not on this machine.`] : []),
     ...(g.hosts == null ? ['- The install record names no hosts, so work on a host without records is not named here.'] : g.hosts.filter((h) => h.sees !== 'step and role').map((h) => (h.sees === 'nothing' ? `- ${h.host}: no step is recorded on this host.` : `- ${h.host}: a step has no role and no link; its runs are here only after \`backfill --codex\`.`))),
     ...(g.transcripts_not_recorded == null ? ['- Whether transcripts on disk are missing from the records is unknown.'] : g.transcripts_not_recorded ? [`- ${count(g.transcripts_not_recorded, 'transcript')} on disk not in the records; \`backfill --transcripts\` adds them.`] : []),
-    ...(g.steps_without_link_record ? [`- ${count(g.steps_without_link_record, 'step')} from before links were recorded; \`backfill --links\` recovers what is still on disk.`] : []),
+    ...(g.steps_without_link_record ? [`- ${count(g.steps_without_link_record, 'step')} without a link record: from before links were recorded, or the recording failed or was off. \`backfill --links\` recovers what is still on disk.`] : []),
+    ...(g.malformed_steps ? [`- ${count(g.malformed_steps, 'line')} of the step files cannot be read, so its cost is missing here.`] : []), ...(g.malformed_events ? [`- ${count(g.malformed_events, 'line')} of the event files cannot be read, so limits and tasks may be wrong.`] : []), ...(g.incomplete_steps ? [`- ${count(g.incomplete_steps, 'step')} whose recording failed, so its cost is missing or too low.`] : []),
+    ...(g.declared_without_change ? [`- ${count(g.declared_without_change, 'declared step names', 'declared steps name')} a change that was not found.`] : []),
     ...(g.links_failed ? [`- ${count(g.links_failed, 'time')} the links of a step could not be recorded (\`doctor\` says why).`] : []), ...(g.malformed_links ? [`- ${count(g.malformed_links, 'line')} of the links file cannot be read.`] : []), ...(g.steps_without_start ? [`- ${count(g.steps_without_start, 'step')} without a start time, left out.`] : []),
     '- When an agent commits edits that a person left in the folder, or squashes a person\'s branch, the commit counts as the agent\'s.', '- Work of a tool that a project starts itself is seen only when the project declares it (`link`).', '');
   if (d.changes?.length) { L.push(`## Every ${commits ? 'commit' : 'change'}`, ''); for (const g of GROUPS) { const own = d.changes.filter((c) => c.group === g); if (!own.length) continue; L.push(`### ${g[0].toUpperCase()}${g.slice(1)}`, '', ...own.map((c) => `- ${c.number != null ? `#${c.number}` : c.sha.slice(0, 7)} ${c.title ?? c.subject}${c.housekeeping ? ' [housekeeping]' : ''}${c.links.length ? `: ${whoWorked(c.links)}` : c.reason ? `: ${c.reason}` : ''}`), ''); } }
